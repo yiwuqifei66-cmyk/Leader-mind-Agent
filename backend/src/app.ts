@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import cookie from '@fastify/cookie'
 import Fastify, { LogController } from 'fastify'
 import type { FastifyRequest } from 'fastify'
+import type { ModelClient } from './agent/model-client.js'
 import type { AgentAdapter, Run } from './contracts.js'
 import { RequestError } from './contracts.js'
 import { openDatabase } from './database.js'
@@ -73,6 +74,7 @@ function authorizedAgent(header: string | undefined, token: string): boolean {
 export interface AppOptions {
   db?: DatabaseSync
   agent?: AgentAdapter
+  model?: ModelClient
   agentToken?: string
   chunkDelay?: number
   logger?: boolean
@@ -89,6 +91,7 @@ export function createApp(options: AppOptions = {}) {
   const store = new WorkbenchStore(db)
   const runs = new RunService(store, knowledge, {
     agent: options.agent,
+    model: options.model,
     chunkDelay: options.chunkDelay,
     onError(error, runId) {
       app.log.warn({ runId, code: error instanceof RequestError ? error.code : 'AGENT_FAILED' }, 'Run ended early')

@@ -6,7 +6,7 @@
 
 - 浏览器访问工作台后端，提交问题或读取业务记录。开发时使用同源 `/api` 请求，经 Vite 代理转发到 `http://127.0.0.1:3001/`。
 - 工作台后端保存对话、用户反馈和人工导入的教务资料，提供浏览器 API 和供 Agent 使用的内部接口。
-- Agent 组织上下文、选用资料、调用模型并生成输出。Agent 的资料搜索请求在服务端携带令牌。
+- 首版 Agent 在后端进程中组织上下文、检索资料并生成输出。默认使用确定性答复，可在启动时显式配置模型服务。
 
 ## 浏览器接口
 
@@ -74,7 +74,9 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 
 适配器签名为 `generate(input, onDelta, signal): Promise<AgentResult>`。`input` 包含 `runId`、`question` 与当前对话中最多八条之前的 `history`，每条包含 `question` 及可选 `answer`，按提问顺序排列。`onDelta` 接收要显示的文本片段，`signal` 用于响应取消。
 
-适配器完成后返回 `kind`、`title`、`steps`、可选 `followUp` 和 `referenceIds`。引用编号来自当前运行搜索结果。工作台根据编号生成浏览器可用的引用元数据。
+教务方法类问题先按问题和相关上下文检索。首轮未找到合适的资料时，Agent 改写检索词补查一次，并合并找到的片段。遇到具体学员或业务申请的实际状态，Agent 给出核实指引。资料或条件不足时，Agent 标明缺口或发起补问。
+
+适配器完成后返回 `kind`、`title`、`steps`、可选 `followUp` 和 `referenceIds`。引用编号由工作台在检索时签发，归属于当前运行。工作台核对引用是否可用，再生成浏览器预览所需的版本和片段信息。`answered` 需要至少一条可核验的引用。
 
 ```json
 {
@@ -86,7 +88,7 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 }
 ```
 
-真实 Agent 服务通过 `POST /internal/knowledge/search` 读取资料。请求头为 `Authorization: Bearer <WORKBENCH_AGENT_TOKEN>`。只有当前有效且正在运行的 `runId` 可用于搜索。服务端没有配置令牌时，内部 HTTP 接口不可用。本地模拟 Agent 在同一进程内调用同一搜索服务。
+单独部署的 Agent 可通过 `POST /internal/knowledge/search` 读取资料，请求头为 `Authorization: Bearer <WORKBENCH_AGENT_TOKEN>`。只有当前有效且正在运行的 `runId` 可用于搜索。服务端没有配置令牌时，内部 HTTP 接口不可用。同进程 Agent 直接调用同一搜索服务。
 
 ```json
 {
@@ -113,6 +115,12 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 }
 ```
 
+## 可选模型适配
+
+同进程 Agent 通过 `ModelClient.generate({ instructions, input, schema }, signal)` 接入可选模型。默认使用确定性答复。模型模式以非流式 Chat Completions 请求发送当前问题、必要上下文和本次检索片段，使用 `response_format: json_schema` 约束输出。服务需要在 `choices[0].message.content` 返回包含 `sufficient`、`title`、`steps` 和 `referenceIds` 的 JSON 字符串。
+
+Agent 验证和规范化结果后，再按 `AgentResult` 交回工作台。浏览器仍接收工作台发送的 SSE。结构无效或引用无法核验时，该运行以失败结束。开启方式与所需凭据见[可选模型接入](RUNBOOK.md#可选模型接入)。
+
 ## 教务资料导入
 
 导入 UTF-8 Markdown 文件时，在首部的 `---` 之间逐行填写 `id`、`version`、`title`、`source` 和 `status`。`id` 与 `version` 可用 1–80 位字母、数字、点、下划线或连字符，以字母或数字开头。`status` 取 `sample` 或 `reviewed`。资料正文用标题划分段落，导入后由搜索与引用预览接口使用。
@@ -138,6 +146,6 @@ status: sample
 ## 联调步骤
 
 1. 在独立的开发数据库导入模拟或脱敏资料。
-2. 先用本地演示模式验证页面、业务数据和流式事件。
-3. 使用约定的 JSON 和 SSE 样例替换演示 Agent，核对正常回复、缺失资料、失败输出和引用。
+2. 用默认本地 Agent 验证页面、资料检索、流式事件和版本化引用。
+3. 通过可控输入或模型替身核对正常回复、资料缺口、失败输出和引用，再单独登记实际模型服务的接入结果。
 4. 重启后端后查询同一对话和资料，确认持久化结果。

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { createMockAgent } from './agent.js'
-import type { SearchMatch } from './agent.js'
+import { createAcademicAgent } from './agent/index.js'
+import type { ModelClient } from './agent/model-client.js'
+import type { SearchMatch } from './agent/retrieval.js'
 import { RequestError } from './contracts.js'
 import type { AgentAdapter, AgentResult, Answer, Citation, Run } from './contracts.js'
 import type { KnowledgeStore } from './knowledge.js'
@@ -31,9 +32,11 @@ export class RunService {
   constructor(
     private readonly store: WorkbenchStore,
     private readonly knowledge: KnowledgeStore,
-    options: { agent?: AgentAdapter; chunkDelay?: number; onError: (error: unknown, runId: string) => void },
+    options: { agent?: AgentAdapter; model?: ModelClient; chunkDelay?: number; onError: (error: unknown, runId: string) => void },
   ) {
-    this.agent = options.agent ?? createMockAgent(this.search.bind(this), options.chunkDelay)
+    this.agent = options.agent ?? createAcademicAgent({
+      search: this.search.bind(this), model: options.model, chunkDelay: options.chunkDelay,
+    })
     this.onError = options.onError
   }
 

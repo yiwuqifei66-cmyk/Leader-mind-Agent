@@ -1,0 +1,177 @@
+import type { AgentInput } from '../contracts.js'
+
+type Intent = 'method' | 'actual_record'
+type Scene = 'trial' | 'review_relation' | 'handover' | 'training' | 'refund' | 'schedule' | 'profile' | 'general'
+type Format = 'online' | 'offline'
+type Conditions = { campus?: string; format?: Format }
+
+export interface AgentContext extends Conditions {
+  intent: Intent
+  scene: Scene
+  question: string
+  topicQuestion: string
+  requestsLocalRule: boolean
+  primaryQuery: string
+  fallbackQuery: string
+}
+
+const trial = /咨询|试听|公开课|试课|试(?:一|1)节课|先听(?:一|1)节|体验(?:一|1)?(?:节)?课|课程介绍/
+const review = /咨询审核|公开课审核|试听审核|两道审核|两次审核/
+const training = /后备教务|新人|培养|带教|演练|情景练习|实操|评分|考核|独立(?:开展|做|处理)|转正/
+const correction = /更正|纠正|说错|其实|应该是|不是|改成|改为|改到|换成|换到|换为|改线上|改线下|实际是|(?:改|换)[\p{Script=Han}a-z\d]{1,8}校区/iu
+const fallbackTerms: Record<Scene, string> = {
+  trial: '公开课审核 试听名额 课程介绍 预约核对 线上线下',
+  review_relation: '咨询审核 公开课审核 各查什么 交接 确认岗位',
+  handover: '试听交接 已说明课程 学员顾虑 待核实 负责岗位 接手',
+  training: '后备教务 新人培养 模拟演练 独立开展 咨询审核 实操口径',
+  refund: '退款审核 退费材料 审批 节点 核实流程',
+  schedule: '教务排班 班次确认 开班交接 课程安排',
+  profile: '学员档案 学生信息 交接记录 维护方法',
+  general: '',
+}
+
+function getScene(question: string): Scene {
+  if (review.test(question) && /两(?:道|次|项)|区别|关系|先后|衔接|一样|相同|一回事|重复|各查|分别|谁确认|先做/.test(question)) {
+    return 'review_relation'
+  }
+  if (/退款|退费/.test(question)) return 'refund'
+  if (/排班|分班|编班|开班|调班|入班/.test(question)) return 'schedule'
+  if (training.test(question)) return 'training'
+  if (/交接|移交|接手|转交/.test(question)) return 'handover'
+  if (/学员档案|学生档案|学员信息|学生信息|学生画像|学员画像/.test(question)) return 'profile'
+  if (trial.test(question)) return 'trial'
+  return 'general'
+}
+
+function isActualRecord(question: string): boolean {
+  const entity = /学员|学生|订单|退款|退费|报名|报了|到课|试听|试课|预约|档案|课程|签到|出勤|班级|工作号|微信|考核/
+  const lookup = /(?:帮我|给我|替我)(?:查|找|看看)|查一下|查查|查出|查找|导出|列出|现在到哪|到哪(?:一|个)?步|到哪了|现在.*(?:状态|进度|阶段)|到账了吗|是否到账|报了(?:什么|哪)|什么时候到账|(?:谁|哪些|哪几位).*(?:报名了|试听了|没来|未到课|缺课|没有报名|(?:先|最先|优先)联系|已退款)|(?:今天|昨天|本周|上周).{0,12}(?:有多少|成功了几|还剩)/
+  const person = /(?:某|这|那)(?:位|个|名)?(?:学员|学生)|[\p{Script=Han}]{1,3}(?:同学|老师)|张三|李四|王五|小明|小红|(?:这|那|某)(?:一)?(?:笔|单)(?:退款|退费|订单)/u
+  const status = /进度|状态|报了|退了|退到|到账|到课|还剩|处理完|档案|记录|(?:试听|预约).*(?:几点|哪天|什么时候|哪个校区|成功|约上|结果)|排在哪个班|已经确认/
+  if (/(?<!\d)1[3-9]\d{9}(?!\d)|(?:学员|订单|退款|报名|工单)(?:号|编号|单号)\s*[:：]?\s*[\da-z-]{3,}/i.test(question)) {
+    return true
+  }
+  if (/(?:怎么|如何|怎样)(?:去|先|核实)?(?:查|查阅|查询|查看|核对|确认|处理|办理|判断)|去哪(?:儿|里)?(?:查|核对|核实)|查询方法|核对(?:流程|什么|哪些)|(?:什么|哪些)(?:资料|材料)|查看流程/.test(question)) {
+    return false
+  }
+  if (!entity.test(question)) return false
+  if (person.test(question) && status.test(question)) return true
+  return !/流程|制度|政策|规定|办法|规则|审核标准|判断标准|处理步骤|材料清单|表单模板/.test(question)
+    && lookup.test(question)
+}
+
+function getCampus(question: string): string | undefined {
+  const campuses: string[] = []
+  for (const match of question.matchAll(/校区\s*(?:是|为|改成|改为|换成|[:：])\s*([\p{Script=Han}a-z\d]{1,20})|([\p{Script=Han}a-z\d]{1,12})校区/giu)) {
+    const raw = match[1] ?? match[2]
+    if (!raw || /^(?:不是|并非|不在)/.test(raw) || /(?:不是|并非|不在)\s*$/.test(question.slice(0, match.index))) {
+      continue
+    }
+    const name = raw
+      .replace(/^(?:(?:我想|想请|请问(?:一下)?|想问(?:一下)?|(?:帮我|给我)(?:查一下|查|找)|这次(?:用|是|选)?|此次|我们在|我在|学员在|所在|首先|从|在|到|就|原来|最初|实际是|是|和|与|选(?:择)?|换(?:到|成|为)?|改(?:到|成|为)?|更正)+)/, '')
+      .split(/线上|线下|试听|公开课|咨询审核/)[0]
+    if (!name || /^(?:各(?:个)?|每个|多个|不同|某(?:个)?|哪(?:个|一|些)?|什么|同一|这(?:个)?|那(?:个)?|该|本|对应|适用|所属|具体)$|哪|核对|确认|补充|需要|说明|没有|未知|和校区/.test(name)) {
+      continue
+    }
+    campuses.push(match[2] ? `${name}校区` : name)
+  }
+  if (new Set(campuses).size > 1 && !correction.test(question)) return undefined
+  return campuses.at(-1)
+    ?? /^(?:是|选|改为|改成|换到)?\s*([东西南北中a-z]区)[。！!\s]*$/i.exec(question)?.[1]
+}
+
+function getFormat(question: string): Format | undefined {
+  const selected = Array.from(question.matchAll(/(?:改(?:为|成|做)?|换(?:为|成|做)?|更正为|而是|实际是|确定为)\s*(线上|线下)/g)).at(-1)?.[1]
+  if (selected) return selected === '线上' ? 'online' : 'offline'
+
+  const mentions = Array.from(question.matchAll(/线上|线下/g)).filter((match) =>
+    !/(?:不是|并非|不做|不走|不要|不考虑)\s*$/.test(question.slice(0, match.index)),
+  )
+  const formats = new Set(mentions.map(([word]) => word))
+  if (formats.size !== 1) return undefined
+  return formats.has('线上') ? 'online' : 'offline'
+}
+
+function getConditions(question: string): Conditions {
+  return { campus: getCampus(question), format: getFormat(question) }
+}
+
+function isConditionReply(question: string): boolean {
+  const { campus, format } = getConditions(question)
+  if ((!campus && !format) || question.length > 64
+    || /怎么|如何|哪些|什么|哪一|多少|为什么|请问|区别|流程|规则|要求|处理|报名|退款|排班|带教|新人|档案|交接|审核/.test(question)) {
+    return false
+  }
+  const detail = campus ? question.replaceAll(campus, '') : question
+  return detail
+    .replace(/(?:[\p{Script=Han}a-z\d]{1,12})校区|[东西南北中a-z]区|校区|线上|线下|试听|试课|公开课|场景|(?:试听|授课)?形式|模式|这次|此次|本次|原来|刚才|之前|说错了|更正|纠正|补充|谢谢|好的|实际|其实|应该|不是|不对|而是|我是说|我在|我选|选|改(?:成|为|到)?|换(?:成|为|到)?|是|为|在|用|的|和|呢|了|哈/giu, '')
+    .replace(/[\p{P}\p{Z}\s]/gu, '') === ''
+}
+
+function topicTrail(input: AgentInput, question: string): string[] {
+  const history = input.history
+  const correcting = correction.test(question)
+  if (!isConditionReply(question)) return [question]
+
+  const trail = [question]
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const turn = history[index]
+    if (!turn || (turn.answer?.kind !== 'needs_more_info'
+      && !(correcting && turn.answer?.kind === 'answered'))) break
+
+    const earlier = turn.question.trim()
+    trail.unshift(earlier)
+    if (!isConditionReply(earlier)) return trail
+  }
+
+  return [question]
+}
+
+function asksLocalRule(question: string, campus?: string): boolean {
+  const local = campus || /(?:本|各|该|不同|每个|具体|指定|某个|这个|所在)校区|校区(?:间|之间|专属|细则)/.test(question)
+  return Boolean(local && /规定|政策|要求|规则|标准|口径|门槛|准入|专属|特殊|区别|差异|不同|流程|预约条件|材料清单/.test(question))
+}
+
+function formatLabel(format?: Format): string {
+  if (format === 'online') return '线上'
+  if (format === 'offline') return '线下'
+  return ''
+}
+
+export function prepareContext(input: AgentInput): AgentContext {
+  const question = input.question.trim()
+  const trail = topicTrail(input, question)
+  const topicQuestion = trail[0] ?? question
+  const conditions: Conditions = {}
+  for (const text of trail) {
+    const next = getConditions(text)
+    if (next.campus) conditions.campus = next.campus
+    if (next.format) conditions.format = next.format
+  }
+
+  const scene = getScene(topicQuestion)
+  const intent = isActualRecord(question) || isActualRecord(topicQuestion) ? 'actual_record' : 'method'
+  const original = getConditions(topicQuestion)
+  const format = formatLabel(conditions.format)
+  let searchQuestion = topicQuestion
+  if (original.campus && conditions.campus && original.campus !== conditions.campus) {
+    searchQuestion = searchQuestion.replaceAll(original.campus, conditions.campus)
+  }
+  if (original.format && conditions.format && original.format !== conditions.format) {
+    searchQuestion = searchQuestion.replaceAll(formatLabel(original.format), format)
+  }
+  const details = [conditions.campus, format].filter((value): value is string => Boolean(value))
+  const trialAliases = scene === 'trial' && !/试听|咨询审核|公开课/.test(topicQuestion) ? '预约试听 咨询审核' : ''
+  const fallback = fallbackTerms[scene]
+    || searchQuestion.replace(/帮我|请问|麻烦|一下|怎么|如何|什么|哪些|应该|可以/g, ' ').replace(/\s+/g, ' ').trim()
+  return {
+    intent,
+    scene,
+    question,
+    topicQuestion,
+    ...conditions,
+    requestsLocalRule: asksLocalRule(topicQuestion, original.campus),
+    primaryQuery: [searchQuestion, trialAliases, ...details.filter((value) => !searchQuestion.includes(value))].filter(Boolean).join(' '),
+    fallbackQuery: [fallback || searchQuestion, ...details.filter((value) => !fallback.includes(value))].join(' '),
+  }
+}

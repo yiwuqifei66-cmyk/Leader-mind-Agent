@@ -17,9 +17,35 @@ npm run dev
 | 环境变量 | 用途 |
 | --- | --- |
 | `WORKBENCH_DB_PATH` | 指定 SQLite 文件位置，默认使用仓库根目录的 `.data/workbench.sqlite`。开发与测试可使用不同路径。 |
-| `WORKBENCH_AGENT_TOKEN` | 供 Agent 服务调用内部知识接口。未配置时不开放该接口，本地模拟 Agent 仍可运行。 |
+| `WORKBENCH_AGENT_TOKEN` | 供外部 Agent 服务调用内部知识接口。未配置时不开放该接口，同进程 Agent 仍可使用本地检索。 |
 
 环境变量在启动后端前设置。令牌由调用双方保管，避免写入项目文档、浏览器配置或 Git。
+
+## 可选模型接入
+
+默认使用本地确定性 Agent，所有资料查询均在本机完成。需要对接模型时，在启动服务的 PowerShell 进程中配置以下变量。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `WORKBENCH_MODEL_URL` | 模型服务的完整 URL，路径以 `/chat/completions` 结尾。使用 HTTPS，或使用 `localhost`、`127.0.0.1`、`[::1]` 的 HTTP 地址。 |
+| `WORKBENCH_MODEL_ID` | 模型服务识别的模型 ID。 |
+| `WORKBENCH_MODEL_API_KEY` | 仅后端使用的模型接口密钥。访问非回环地址时必填。 |
+
+启用时必须同时配置 URL 和模型 ID。模型端点应支持 Chat Completions 的 JSON Schema 结构化输出。以下示例用于已启动兼容服务的本机，模型 ID 请替换为服务识别的值。
+
+```powershell
+$env:WORKBENCH_MODEL_URL = 'http://127.0.0.1:8080/v1/chat/completions'
+$env:WORKBENCH_MODEL_ID = 'your-local-model-id'
+Remove-Item Env:WORKBENCH_MODEL_API_KEY -ErrorAction SilentlyContinue
+npm run dev
+```
+
+模型模式会向配置的服务发送当前问题、必要上下文和本次检索的资料片段。对接远端时使用允许发给该模型服务的资料。恢复默认模式时先停止服务，再删除下列环境变量并重启。
+
+```powershell
+Remove-Item Env:WORKBENCH_MODEL_URL, Env:WORKBENCH_MODEL_ID, Env:WORKBENCH_MODEL_API_KEY -ErrorAction SilentlyContinue
+npm run dev
+```
 
 ## 导入教务资料
 
@@ -47,4 +73,5 @@ npm test
 
 - 页面打不开时，先查看 Vite 输出的地址与端口。页面打开但 API 请求失败时，检查后端启动日志和端口 `3001`。
 - 发生资料查询失败时，核对导入命令结果、数据库路径与当前服务的配置。Agent 内部接口鉴权失败时，核对两边的令牌配置及运行是否仍处于 `running`。
+- 已启用模型时，如遇启动或生成失败，核对端点、模型 ID、密钥和模型服务日志。使用本地脱敏资料复测模型的返回结构及引用。
 - 本地开发库由一个后端实例使用。备份时先停止后端并确认资料导入已经结束，再复制 SQLite 数据文件。恢复时将配置指向恢复副本，再重启并核对原有对话与引用。
