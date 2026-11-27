@@ -1,8 +1,8 @@
 import type { AgentInput } from '../contracts.js'
 
-type Intent = 'method' | 'actual_record'
+type Intent = 'method' | 'trial_rule' | 'actual_record'
 type Scene = 'trial' | 'review_relation' | 'handover' | 'training' | 'refund' | 'schedule' | 'profile' | 'general'
-type Format = 'online' | 'offline'
+export type Format = 'online' | 'offline'
 type Conditions = { campus?: string; format?: Format }
 
 export interface AgentContext extends Conditions {
@@ -10,7 +10,7 @@ export interface AgentContext extends Conditions {
   scene: Scene
   question: string
   topicQuestion: string
-  requestsLocalRule: boolean
+  asksWhetherCanBook: boolean
   primaryQuery: string
   fallbackQuery: string
 }
@@ -20,7 +20,7 @@ const review = /咨询审核|公开课审核|试听审核|两道审核|两次审
 const training = /后备教务|新人|培养|带教|演练|情景练习|实操|评分|考核|独立(?:开展|做|处理)|转正/
 const correction = /更正|纠正|说错|其实|应该是|不是|改成|改为|改到|换成|换到|换为|改线上|改线下|实际是|(?:改|换)[\p{Script=Han}a-z\d]{1,8}校区/iu
 const fallbackTerms: Record<Scene, string> = {
-  trial: '公开课审核 试听名额 课程介绍 预约核对 线上线下',
+  trial: '公开课审核 试听名额 课程介绍 预约核对',
   review_relation: '咨询审核 公开课审核 各查什么 交接 确认岗位',
   handover: '试听交接 已说明课程 学员顾虑 待核实 负责岗位 接手',
   training: '后备教务 新人培养 模拟演练 独立开展 咨询审核 实操口径',
@@ -47,7 +47,7 @@ function isActualRecord(question: string): boolean {
   const entity = /学员|学生|订单|退款|退费|报名|报了|到课|试听|试课|预约|档案|课程|签到|出勤|班级|工作号|微信|考核/
   const lookup = /(?:帮我|给我|替我)(?:查|找|看看)|查一下|查查|查出|查找|导出|列出|现在到哪|到哪(?:一|个)?步|到哪了|现在.*(?:状态|进度|阶段)|到账了吗|是否到账|报了(?:什么|哪)|什么时候到账|(?:谁|哪些|哪几位).*(?:报名了|试听了|没来|未到课|缺课|没有报名|(?:先|最先|优先)联系|已退款)|(?:今天|昨天|本周|上周).{0,12}(?:有多少|成功了几|还剩)/
   const person = /(?:某|这|那)(?:位|个|名)?(?:学员|学生)|[\p{Script=Han}]{1,3}(?:同学|老师)|张三|李四|王五|小明|小红|(?:这|那|某)(?:一)?(?:笔|单)(?:退款|退费|订单)/u
-  const status = /进度|状态|报了|退了|退到|到账|到课|还剩|处理完|档案|记录|(?:试听|预约).*(?:几点|哪天|什么时候|哪个校区|成功|约上|结果)|排在哪个班|已经确认/
+  const status = /进度|状态|报了|退了|退到|到账|到课|还剩|处理完|档案|记录|(?:试听|预约).*(?:几点|哪天|什么时候|哪个校区|成功|结果)|约上|约好|排在哪个班|已经确认/
   if (/(?<!\d)1[3-9]\d{9}(?!\d)|(?:学员|订单|退款|报名|工单)(?:号|编号|单号)\s*[:：]?\s*[\da-z-]{3,}/i.test(question)) {
     return true
   }
@@ -60,7 +60,7 @@ function isActualRecord(question: string): boolean {
     && lookup.test(question)
 }
 
-function getCampus(question: string): string | undefined {
+export function getCampus(question: string): string | undefined {
   const campuses: string[] = []
   for (const match of question.matchAll(/校区\s*(?:是|为|改成|改为|换成|[:：])\s*([\p{Script=Han}a-z\d]{1,20})|([\p{Script=Han}a-z\d]{1,12})校区/giu)) {
     const raw = match[1] ?? match[2]
@@ -104,7 +104,7 @@ function isConditionReply(question: string): boolean {
   }
   const detail = campus ? question.replaceAll(campus, '') : question
   return detail
-    .replace(/(?:[\p{Script=Han}a-z\d]{1,12})校区|[东西南北中a-z]区|校区|线上|线下|试听|试课|公开课|场景|(?:试听|授课)?形式|模式|这次|此次|本次|原来|刚才|之前|说错了|更正|纠正|补充|谢谢|好的|实际|其实|应该|不是|不对|而是|我是说|我在|我选|选|改(?:成|为|到)?|换(?:成|为|到)?|是|为|在|用|的|和|呢|了|哈/giu, '')
+    .replace(/(?:[\p{Script=Han}a-z\d]{1,12})校区|[东西南北中a-z]区|校区|线上|线下|试听|试课|公开课|场景|(?:试听|授课)?形式|模式|这次|此次|本次|原来|之前|(?:我(?:刚才?)?)?说错了|刚才|更正|纠正|补充|谢谢|好的|实际|其实|应该|不是|不对|而是|我是说|我在|我选|选|改(?:成|为|到)?|换(?:成|为|到)?|是|为|在|用|的|和|呢|了|哈/giu, '')
     .replace(/[\p{P}\p{Z}\s]/gu, '') === ''
 }
 
@@ -116,23 +116,26 @@ function topicTrail(input: AgentInput, question: string): string[] {
   const trail = [question]
   for (let index = history.length - 1; index >= 0; index -= 1) {
     const turn = history[index]
-    if (!turn || (turn.answer?.kind !== 'needs_more_info'
-      && !(correcting && turn.answer?.kind === 'answered'))) break
+    if (!turn?.answer || (turn.answer.kind !== 'needs_more_info'
+      && !(correcting && (turn.answer.kind === 'answered' || turn.answer.kind === 'insufficient')))) break
 
     const earlier = turn.question.trim()
     trail.unshift(earlier)
-    if (!isConditionReply(earlier)) return trail
+    if (!isConditionReply(earlier)) return getScene(earlier) === 'trial' ? trail : [question]
   }
 
   return [question]
 }
 
-function asksLocalRule(question: string, campus?: string): boolean {
+const bookingQuestion = /(?:能(?:不能|否)?|可(?:不可以|以|否)?|是否(?:能|可以))\s*(?:直接)?(?:排|安排|预约|办)|直接(?:排|安排|预约)(?:吗|行吗|可以吗)/u
+
+function asksTrialRule(question: string, campus?: string): boolean {
+  if (bookingQuestion.test(question) || /(?:要不要|需不需要|是否需要|是否要|要|需要|用不用)先?(?:审批|审核)|走什么审批|审批后才能/.test(question)) return true
   const local = campus || /(?:本|各|该|不同|每个|具体|指定|某个|这个|所在)校区|校区(?:间|之间|专属|细则)/.test(question)
   return Boolean(local && /规定|政策|要求|规则|标准|口径|门槛|准入|专属|特殊|区别|差异|不同|流程|预约条件|材料清单/.test(question))
 }
 
-function formatLabel(format?: Format): string {
+export function formatLabel(format?: Format): string {
   if (format === 'online') return '线上'
   if (format === 'offline') return '线下'
   return ''
@@ -150,8 +153,9 @@ export function prepareContext(input: AgentInput): AgentContext {
   }
 
   const scene = getScene(topicQuestion)
-  const intent = isActualRecord(question) || isActualRecord(topicQuestion) ? 'actual_record' : 'method'
   const original = getConditions(topicQuestion)
+  const intent = isActualRecord(question) || isActualRecord(topicQuestion) ? 'actual_record'
+    : scene === 'trial' && asksTrialRule(topicQuestion, original.campus) ? 'trial_rule' : 'method'
   const format = formatLabel(conditions.format)
   let searchQuestion = topicQuestion
   if (original.campus && conditions.campus && original.campus !== conditions.campus) {
@@ -162,15 +166,15 @@ export function prepareContext(input: AgentInput): AgentContext {
   }
   const details = [conditions.campus, format].filter((value): value is string => Boolean(value))
   const trialAliases = scene === 'trial' && !/试听|咨询审核|公开课/.test(topicQuestion) ? '预约试听 咨询审核' : ''
-  const fallback = fallbackTerms[scene]
+  const fallback = (intent === 'trial_rule' ? '预约试听 安排试听 审批 公开课审核' : fallbackTerms[scene])
     || searchQuestion.replace(/帮我|请问|麻烦|一下|怎么|如何|什么|哪些|应该|可以/g, ' ').replace(/\s+/g, ' ').trim()
   return {
     intent,
     scene,
     question,
     topicQuestion,
+    asksWhetherCanBook: intent === 'trial_rule' && bookingQuestion.test(topicQuestion),
     ...conditions,
-    requestsLocalRule: asksLocalRule(topicQuestion, original.campus),
     primaryQuery: [searchQuestion, trialAliases, ...details.filter((value) => !searchQuestion.includes(value))].filter(Boolean).join(' '),
     fallbackQuery: [fallback || searchQuestion, ...details.filter((value) => !fallback.includes(value))].join(' '),
   }

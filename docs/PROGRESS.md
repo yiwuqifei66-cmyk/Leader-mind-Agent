@@ -1,6 +1,6 @@
 # Leader 智能体项目进度
 
-更新日期 2026-11-27 · 首版 Agent 本地验收通过
+更新日期 2026-11-27 · 试听问答证据判定 P0 本地验收通过
 
 ## 当前进展
 
@@ -46,3 +46,23 @@
 - `npm run check`、`npm run build` 和 23 项 `npm test` 通过。用模拟模型响应验证了引用必须来自本次检索，无效输出不会推给前端。
 - 浏览器验证了「试课」同义问法、连续补充校区和试听形式、SSE、打开原文、资料不足、实际状态核实指引及刷新恢复。
 - 待办为选定实际模型服务并用同一套脱敏样例联调，之后安排教务业务验收。
+
+## 试听问答证据判定 P0
+
+- 实施范围为 Agent 的意图分流、多轮条件、审批依据与逐步引文校验。保留工作台答复和 SSE 契约，先用脱敏片段验证范围字段。
+- 基线复现：同一条通用清单导致通用题多补问、武汉线上办理题误标 `answered`。原有 23 项测试通过。
+- 本地通过 `npm run check`、`npm run build` 和 28 项 `npm test`，包括 SQLite 与 SSE 接口联调，以及历史、重连、引用预览、新版和撤回的回归。
+
+| 脱敏验收题 | 实际结果 | 对应片段 |
+| --- | --- | --- |
+| 预约试听前要核对什么？ | `answered`，给清单和引用，无需补问。 | `consultation/1/p1`。SQLite 联调用 `consultation-review/1/p1`。 |
+| 这个线上试听能直接排吗？ | `needs_more_info`，先给准备项，只问校区。 | `consultation/1/p1` |
+| 补武汉校区，再改为线下 | 补校区后保留线上，仍为 `insufficient`。改线下后找到模拟审批条款，返回 `answered`。 | `consultation/1/p1`、`wuhan-offline/1/p1` |
+| 武汉线上能直接排吗？只有通用清单、样例或不适用条款 | `insufficient`，给准备项和核实方向。第二轮若找到明确允许直接安排的适用条款，返回 `answered`。 | `consultation/1/p1`、`wuhan-online/1/p1`。SQLite 缺规则联调用 `consultation-review/1/p1`。 |
+| 两条适用规则对是否先审批有冲突 | `insufficient`，列出两条原文及引用。 | `all-campus/1/p1`、`wuhan-online/1/p1` |
+| 资料只写无需先审批 | 审批问题可回答。能否直接办理仍为 `insufficient`。 | `approval-exemption/1/p1` |
+| 模型凭真实引用追加提前 24 小时要求 | 输出校验失败，未发送答复增量。 | `consultation/1/p1` 的有效摘录无法证明该要求。 |
+| 某个学员已经约上了吗？ | `needs_verification`，指向试听预约记录。 | 无资料引用。 |
+| 发布新版或撤回旧版 | 新答复引用启用版，历史引用原版。撤回后旧版预览返回 404。 | `consultation-review/1/p1`、`consultation-review/2/p1` |
+
+- 正式审批分支用带 `scope` 的测试片段验证。实际知识搜索的范围字段、生成期间资料撤回的服务端校验、真实模型和教务业务验收待联调。

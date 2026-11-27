@@ -1,11 +1,18 @@
 import type { KnowledgePassage } from '../knowledge.js'
-import type { AgentContext } from './context.js'
+import type { AgentContext, Format } from './context.js'
+import { approvalSteps, fitsKnownScope, preparationSteps } from './evidence.js'
 
-export type SearchMatch = KnowledgePassage & { referenceId: string }
+export type SearchMatch = KnowledgePassage & {
+  referenceId: string
+  scope?: {
+    campus?: { kind: 'all' | 'unknown' } | { kind: 'specific'; names: string[] }
+    format?: Format | 'any' | 'unknown'
+  }
+}
 export type Search = (runId: string, query: string, signal: AbortSignal) => SearchMatch[] | Promise<SearchMatch[]>
 
 const sceneEvidence = {
-  trial: /预约试听|试听预约|试听(?:前|条件|名额|核对)|咨询审核/,
+  trial: /(?:预约|安排|线上|线下)试听|试听(?:预约|前|条件|名额|核对|审批)|咨询审核/,
   review_relation: /审核.{0,16}(?:关系|衔接|区别|区分|独立步骤)|两道审核/,
   handover: /交接|移交|接手/,
   training: /新人|带教|后备|演练|实操/,
@@ -34,12 +41,7 @@ function matchScore(context: AgentContext, hit: SearchMatch): number {
     && !/试听(?:前|预约|准备|核对)|预约试听/.test(hit.section)) return 0
 
   const relevance = anchor.test(hit.section) ? 3 : anchor.test(heading) ? 2 : 1
-  const campusBonus = context.requestsLocalRule && context.campus && text.includes(context.campus) ? 3 : 0
-  return relevance + campusBonus
-}
-
-function refersToCampus(hit: SearchMatch, campus: string): boolean {
-  return `${hit.title} ${hit.section} ${hit.text}`.includes(campus)
+  return relevance
 }
 
 export async function retrieveEvidence(context: AgentContext, search: Search, runId: string, signal: AbortSignal) {
@@ -49,6 +51,7 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
     if (!query) return
     signal.throwIfAborted()
     for (const hit of await search(runId, query, signal)) {
+      if (!fitsKnownScope(context, hit)) continue
       const key = JSON.stringify([hit.documentId, hit.version, hit.passageId])
       const score = matchScore(context, hit)
       if (score > 0 && !hits.has(key)) hits.set(key, { hit, score })
@@ -57,17 +60,14 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
   }
 
   await collect(context.primaryQuery)
-  const campus = context.campus
-  const hasScopedEvidence = campus ? [...hits.values()].some(({ hit }) => refersToCampus(hit, campus)) : false
-  const shouldRephrase = !hits.size || (context.requestsLocalRule && !hasScopedEvidence)
-    || (context.scene !== 'general' && ![...hits.values()].some(({ score }) => score >= 3))
+  const firstHits = [...hits.values()]
+  const hasUsefulEvidence = firstHits.some(({ hit }) => context.intent === 'trial_rule'
+    ? approvalSteps(context, hit).some((step) => !context.asksWhetherCanBook || step.approval === 'required' || step.allowsDirectBooking)
+    : preparationSteps(context, hit).length > 0)
+  const shouldRephrase = !hasUsefulEvidence
+    || (context.scene !== 'general' && !firstHits.some(({ score }) => score >= 3))
   if (shouldRephrase && context.fallbackQuery !== context.primaryQuery) await collect(context.fallbackQuery)
 
-  const passages = [...hits.values()].sort((left, right) => right.score - left.score
-    || Number(right.hit.status === 'reviewed') - Number(left.hit.status === 'reviewed'))
-    .slice(0, 5).map(({ hit }) => hit)
-  return {
-    passages,
-    hasCampusEvidence: campus ? passages.some((hit) => refersToCampus(hit, campus)) : false,
-  }
+  return [...hits.values()].sort((left, right) => right.score - left.score
+    || Number(right.hit.status === 'reviewed') - Number(left.hit.status === 'reviewed')).map(({ hit }) => hit)
 }

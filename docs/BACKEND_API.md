@@ -117,9 +117,9 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 
 ## 可选模型适配
 
-同进程 Agent 通过 `ModelClient.generate({ instructions, input, schema }, signal)` 接入可选模型。默认使用确定性答复。模型模式以非流式 Chat Completions 请求发送当前问题、必要上下文和本次检索片段，使用 `response_format: json_schema` 约束输出。服务需要在 `choices[0].message.content` 返回包含 `sufficient`、`title`、`steps` 和 `referenceIds` 的 JSON 字符串。
+同进程 Agent 通过 `ModelClient.generate({ instructions, input, schema }, signal)` 接入可选模型。默认使用确定性答复。模型模式用非流式 Chat Completions 和严格 `response_format: json_schema`，发送问题、必要上下文及已筛选的可引用原文。服务在 `choices[0].message.content` 返回 JSON 字符串，格式为 `{"steps":[{"referenceId":"<本次候选引用编号>","quote":"<候选中的一段完整原文>"}]}`。没有适用原文时返回 `{"steps":[]}`。
 
-Agent 验证和规范化结果后，再按 `AgentResult` 交回工作台。浏览器仍接收工作台发送的 SSE。结构无效或引用无法核验时，该运行以失败结束。开启方式与所需凭据见[可选模型接入](RUNBOOK.md#可选模型接入)。
+Agent 核对每个编号和完整原文后才发送文本，并汇总实际使用的编号。状态、标题、补问和核实指引由本地代码生成，试听审批结论由本地代码依据已审核、适用的明确条款判定。浏览器仍接收现有 `AgentResult` 对应的 SSE。结构无效或引文无法核验时，该运行以失败结束。开启方式与所需凭据见[可选模型接入](RUNBOOK.md#可选模型接入)。
 
 ## 教务资料导入
 
