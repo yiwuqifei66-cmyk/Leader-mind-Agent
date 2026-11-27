@@ -479,21 +479,50 @@ button > svg { flex: none; }
 .send-button[aria-disabled="true"]:enabled { cursor: default; }
 .send-button[aria-disabled="true"]:enabled:hover { background: var(--green-dark); }
 
-.empty-chat {
-  display: grid;
-  justify-items: start;
+.chat-transcript:has(.empty-chat) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
   gap: 14px;
-  margin: clamp(28px, 10vh, 124px) 0 0 calc(var(--avatar-size) + var(--chat-gap));
+  padding-block-end: clamp(30px, 9vh, 88px);
 }
-.empty-chat h2 { margin: 0; font-size: clamp(20px, 2vw, 29px); }
+.empty-chat {
+  width: min(100%, 720px);
+  margin: auto;
+  text-align: center;
+}
+.welcome-mark {
+  display: grid;
+  place-items: center;
+  width: clamp(56px, 5.6vw, 84px);
+  aspect-ratio: 1;
+  margin: 0 auto 16px;
+  border-radius: 24%;
+  background: var(--mint);
+  color: var(--green-dark);
+}
+.welcome-mark svg { width: 55%; height: auto; }
+.empty-chat h2 { margin: 0; font-size: clamp(22px, 2vw, 30px); }
+.empty-chat p { margin: 5px 0 0; color: var(--subtle); }
+.example-questions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 24px;
+}
 .example-question {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--wash);
-  min-height: 44px;
-  padding: 9px 14px;
+  min-height: 52px;
+  padding: 10px 13px;
   text-align: start;
 }
+.example-question svg { color: var(--green-dark); }
 .example-question:hover { border-color: var(--green); color: var(--green-dark); }
 
 .workbench-dialog {
@@ -576,6 +605,10 @@ button > svg { flex: none; }
   .reference-toggle { gap: 6px; padding: 6px 9px; font-size: 14px; }
   .reference-toggle svg { width: 18px; height: 18px; }
   .chat-transcript { padding-top: 18px; padding-bottom: 20px; }
+  .chat-transcript:has(.empty-chat) { padding-block-end: 30px; }
+  .empty-chat { max-width: 400px; }
+  .example-questions { grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 18px; }
+  .example-question { min-height: 44px; }
   .answer-card { padding: 16px 14px 19px; border-radius: 13px; }
   .answer-followup { margin-top: 20px; }
   .composer {

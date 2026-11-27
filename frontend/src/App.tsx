@@ -2,9 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import {
   Bot,
+  BookOpen,
+  CalendarClock,
   Check,
   ChevronRight,
   CircleAlert,
+  ClipboardCheck,
   Copy,
   FileText,
   PanelRight,
@@ -21,6 +24,12 @@ import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
 import { useStreamingText } from './useStreamingText'
 import { citationKey, sendFeedback } from './workbenchApi'
 import type { CitationReference } from './workbenchApi'
+
+const exampleQuestions = [
+  { icon: ClipboardCheck, question: '预约试听前要核对什么？' },
+  { icon: CalendarClock, question: '线上试听能直接安排吗？' },
+  { icon: BookOpen, question: '来一道咨询审核练习题' },
+]
 
 function BrandMark() {
   return (
@@ -372,16 +381,20 @@ export function App() {
                   <p className="view-label" role="status">正在加载对话…</p>
                 ) : !workbench.detailError && (
                   <div className="empty-chat">
-                    <span className="avatar avatar-agent"><Bot aria-hidden="true" /></span>
+                    <span className="welcome-mark"><Bot aria-hidden="true" /></span>
                     <h2>开始新的对话</h2>
-                    <button type="button" className="example-question" onClick={() => {
-                      setDraft('学员来咨询，预约试听前要核对什么？')
-                      composerRef.current?.focus()
-                    }}>学员来咨询，预约试听前要核对什么？</button>
-                    <button type="button" className="example-question" onClick={() => {
-                      setDraft('来一道咨询审核练习题')
-                      composerRef.current?.focus()
-                    }}>来一道咨询审核练习题</button>
+                    <p>可以问教务流程、试听核对和新人练习。</p>
+                    <div className="example-questions">
+                      {exampleQuestions.map(({ icon: Icon, question }) => (
+                        <button key={question} type="button" className="example-question" onClick={() => {
+                          setDraft(question)
+                          composerRef.current?.focus()
+                        }}>
+                          <Icon size={20} aria-hidden="true" />
+                          {question}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
                 <span className="sr-only" role="status">{isGenerating ? '正在生成回答' : exchanges.length ? '回答已完成' : ''}</span>
