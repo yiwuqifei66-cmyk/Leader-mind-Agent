@@ -1,0 +1,279 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { RequestError } from './contracts.js'
+import type {
+  AgentInput, Answer, ApiError, Conversation, ConversationSummary, PassageKey, Run, Submission,
+} from './contracts.js'
+
+type Row = {
+  id: string; conversation_id: string; message_id: string; status: Run['status']; sequence: number;
+  text: string; answer: string | null; error: string | null;
+}
+
+type ReferenceRow = PassageKey & { referenceId: string }
+type MessageRow = { id: string; question: string; rowid: number }
+
+export function notFound(): RequestError {
+  return new RequestError(404, 'NOT_FOUND', '找不到这条记录。')
+}
+
+function toRun(row: Row): Run {
+  return {
+    id: row.id,
+    conversationId: row.conversation_id,
+    messageId: row.message_id,
+    status: row.status,
+    sequence: row.sequence,
+    text: row.text,
+    ...(row.answer ? { answer: JSON.parse(row.answer) as Answer } : {}),
+    ...(row.error ? { error: JSON.parse(row.error) as ApiError } : {}),
+  }
+}
+
+export class WorkbenchStore {
+  constructor(private readonly db: DatabaseSync) {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS conversations (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL REFERENCES sessions(id),
+        title TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS conversations_session ON conversations(session_id, updated_at);
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY NOT NULL,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        request_id TEXT NOT NULL,
+        question TEXT NOT NULL,
+        UNIQUE(conversation_id, request_id)
+      );
+      CREATE TABLE IF NOT EXISTS runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        message_id TEXT NOT NULL REFERENCES messages(id),
+        retry_of TEXT UNIQUE REFERENCES runs(id),
+        status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed')),
+        sequence INTEGER NOT NULL DEFAULT 0,
+        text TEXT NOT NULL DEFAULT '',
+        answer_id TEXT UNIQUE,
+        answer TEXT,
+        error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS runs_message ON runs(message_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS runs_active_conversation
+        ON runs(conversation_id) WHERE status = 'running';
+      CREATE TABLE IF NOT EXISTS run_references (
+        id TEXT PRIMARY KEY NOT NULL,
+        run_id TEXT NOT NULL REFERENCES runs(id),
+        document_id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        passage_id TEXT NOT NULL,
+        published INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(run_id, document_id, version, passage_id)
+      );
+      CREATE INDEX IF NOT EXISTS run_references_preview
+        ON run_references(document_id, version, passage_id) WHERE published = 1;
+      CREATE TABLE IF NOT EXISTS feedback (
+        id TEXT PRIMARY KEY NOT NULL,
+        answer_id TEXT UNIQUE NOT NULL REFERENCES runs(answer_id),
+        reason TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `)
+  }
+
+  recoverInterruptedRuns(): void {
+    const error: ApiError = { code: 'INTERRUPTED', message: '服务已重启，之前的回复中断了。可以重试。' }
+    this.db.prepare(`UPDATE runs SET status = 'failed', sequence = sequence + 1, error = ?
+      WHERE status = 'running'`).run(JSON.stringify(error))
+  }
+
+  hasSession(id: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM sessions WHERE id = ?').get(id))
+  }
+
+  createSession(id: string): void {
+    this.db.prepare('INSERT INTO sessions (id) VALUES (?)').run(id)
+  }
+
+  listConversations(sessionId: string): ConversationSummary[] {
+    return this.db.prepare(`SELECT id, title, updated_at AS updatedAt FROM conversations
+      WHERE session_id = ? AND EXISTS (SELECT 1 FROM messages WHERE conversation_id = conversations.id)
+      ORDER BY updated_at DESC, rowid DESC`).all(sessionId).map((row) => ({
+        id: String(row.id), title: String(row.title), updatedAt: String(row.updatedAt),
+      }))
+  }
+
+  createConversation(sessionId: string, id: string): Conversation {
+    this.db.prepare(`INSERT INTO conversations (id, session_id, title, updated_at)
+      VALUES (?, ?, '新对话', ?) ON CONFLICT(id) DO NOTHING`).run(id, sessionId, new Date().toISOString())
+    return this.conversation(sessionId, id)
+  }
+
+  conversation(sessionId: string, id: string): Conversation {
+    const summary = this.db.prepare(`SELECT id, title, updated_at AS updatedAt FROM conversations
+      WHERE id = ? AND session_id = ?`).get(id, sessionId) as ConversationSummary | undefined
+    if (!summary) throw notFound()
+    const messages = this.db.prepare(`SELECT id, question, rowid FROM messages
+      WHERE conversation_id = ? ORDER BY rowid`).all(id) as MessageRow[]
+    return { ...summary, exchanges: messages.map((message) => ({
+      id: message.id, question: message.question, run: this.latestRun(message.id),
+    })) }
+  }
+
+  submit(sessionId: string, conversationId: string, requestId: string, question: string): { submission: Submission; start: boolean } {
+    return this.transaction(() => {
+      if (!this.db.prepare('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?').get(conversationId, sessionId)) {
+        throw notFound()
+      }
+      const existing = this.db.prepare(`SELECT id, question FROM messages WHERE conversation_id = ? AND request_id = ?`)
+        .get(conversationId, requestId) as MessageRow | undefined
+      if (existing) {
+        if (question !== existing.question) throw new RequestError(409, 'REQUEST_CONFLICT', '这个发送编号已用于另一条提问。')
+        const first = this.db.prepare('SELECT id FROM runs WHERE message_id = ? AND retry_of IS NULL').get(existing.id) as { id: string }
+        return { submission: { messageId: existing.id, runId: first.id }, start: false }
+      }
+
+      this.ensureIdle(conversationId)
+      const messageId = randomUUID()
+      const firstMessage = !this.db.prepare('SELECT 1 FROM messages WHERE conversation_id = ?').get(conversationId)
+      this.db.prepare(`INSERT INTO messages (id, conversation_id, request_id, question) VALUES (?, ?, ?, ?)`)
+        .run(messageId, conversationId, requestId, question)
+      const title = Array.from(question.replace(/\s+/gu, ' ')).slice(0, 60).join('')
+      this.db.prepare(`UPDATE conversations SET updated_at = ?, title = CASE WHEN ? THEN ? ELSE title END WHERE id = ?`)
+        .run(new Date().toISOString(), Number(firstMessage), title, conversationId)
+      return { submission: this.insertRun(conversationId, messageId), start: true }
+    })
+  }
+
+  retry(sessionId: string, id: string): { submission: Submission; start: boolean } {
+    return this.transaction(() => {
+      const run = this.ownedRun(sessionId, id)
+      const existing = this.db.prepare('SELECT id FROM runs WHERE retry_of = ?').get(id) as { id: string } | undefined
+      if (existing) return { submission: { messageId: run.messageId, runId: existing.id }, start: false }
+      const current = this.db.prepare('SELECT id FROM messages WHERE conversation_id = ? ORDER BY rowid DESC LIMIT 1')
+        .get(run.conversationId) as { id: string }
+      if (run.status !== 'failed' || current.id !== run.messageId) {
+        throw new RequestError(409, 'NOT_RETRYABLE', '只能重试当前对话中最近一条中断的提问。')
+      }
+      this.ensureIdle(run.conversationId)
+      return { submission: this.insertRun(run.conversationId, run.messageId, run.id), start: true }
+    })
+  }
+
+  ownedRun(sessionId: string, id: string): Run {
+    const row = this.db.prepare(`SELECT runs.* FROM runs JOIN conversations ON conversations.id = runs.conversation_id
+      WHERE runs.id = ? AND conversations.session_id = ?`).get(id, sessionId) as Row | undefined
+    if (!row) throw notFound()
+    return toRun(row)
+  }
+
+  hasActiveRun(id: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM runs WHERE id = ? AND status = 'running'`).get(id))
+  }
+
+  agentInput(runId: string): AgentInput {
+    const run = this.run(runId)
+    const message = this.db.prepare('SELECT id, question, rowid FROM messages WHERE id = ?').get(run.messageId) as MessageRow
+    const earlier = this.db.prepare(`SELECT id, question, rowid FROM messages WHERE conversation_id = ? AND rowid < ?
+      ORDER BY rowid DESC LIMIT 8`).all(run.conversationId, message.rowid) as MessageRow[]
+    return {
+      runId,
+      question: message.question,
+      history: earlier.reverse().map((entry) => {
+        const { answer } = this.latestRun(entry.id)
+        return { question: entry.question, ...(answer ? { answer } : {}) }
+      }),
+    }
+  }
+
+  append(id: string, text: string): number | undefined {
+    const row = this.db.prepare(`UPDATE runs SET sequence = sequence + 1, text = text || ?
+      WHERE id = ? AND status = 'running' RETURNING sequence`).get(text, id) as { sequence: number } | undefined
+    return row?.sequence
+  }
+
+  complete(id: string, answer: Answer, referenceIds: string[]): Run {
+    return this.transaction(() => {
+      const updated = this.db.prepare(`UPDATE runs SET status = 'completed', sequence = sequence + 1, answer_id = ?, answer = ?
+        WHERE id = ? AND status = 'running'`).run(answer.id, JSON.stringify(answer), id)
+      if (updated.changes) {
+        const publish = this.db.prepare('UPDATE run_references SET published = 1 WHERE run_id = ? AND id = ?')
+        for (const ref of referenceIds) publish.run(id, ref)
+      }
+      return this.run(id)
+    })
+  }
+
+  fail(id: string, error: ApiError): Run {
+    this.db.prepare(`UPDATE runs SET status = 'failed', sequence = sequence + 1, error = ?
+      WHERE id = ? AND status = 'running'`).run(JSON.stringify(error), id)
+    return this.run(id)
+  }
+
+  registerReference(runId: string, passage: PassageKey): string {
+    const reference = this.db.prepare(`INSERT INTO run_references (id, run_id, document_id, version, passage_id)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id, document_id, version, passage_id)
+      DO UPDATE SET id = run_references.id RETURNING id`)
+      .get(randomUUID(), runId, passage.documentId, passage.version, passage.passageId) as { id: string }
+    return reference.id
+  }
+
+  reference(runId: string, referenceId: string): ReferenceRow | undefined {
+    return this.db.prepare(`SELECT id AS referenceId, document_id AS documentId, version, passage_id AS passageId
+      FROM run_references WHERE run_id = ? AND id = ?`).get(runId, referenceId) as ReferenceRow | undefined
+  }
+
+  canPreview(sessionId: string, passage: PassageKey): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM run_references AS refs
+      JOIN runs ON runs.id = refs.run_id JOIN conversations ON conversations.id = runs.conversation_id
+      WHERE refs.published = 1 AND conversations.session_id = ? AND refs.document_id = ?
+      AND refs.version = ? AND refs.passage_id = ?`).get(sessionId, passage.documentId, passage.version, passage.passageId))
+  }
+
+  saveFeedback(sessionId: string, answerId: string, reason: string): { feedbackId: string } {
+    if (!this.db.prepare(`SELECT 1 FROM runs JOIN conversations ON conversations.id = runs.conversation_id
+      WHERE runs.answer_id = ? AND conversations.session_id = ?`).get(answerId, sessionId)) throw notFound()
+    return this.db.prepare(`INSERT INTO feedback (id, answer_id, reason, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT (answer_id) DO UPDATE SET reason = excluded.reason, updated_at = excluded.updated_at RETURNING id AS feedbackId`)
+      .get(randomUUID(), answerId, reason, new Date().toISOString()) as { feedbackId: string }
+  }
+
+  private ensureIdle(conversationId: string): void {
+    if (this.db.prepare(`SELECT 1 FROM runs WHERE conversation_id = ? AND status = 'running'`).get(conversationId)) {
+      throw new RequestError(409, 'RUN_ACTIVE', '这段对话还有一条回复正在生成。')
+    }
+  }
+
+  private insertRun(conversationId: string, messageId: string, retryOf: string | null = null): Submission {
+    const runId = randomUUID()
+    this.db.prepare(`INSERT INTO runs (id, conversation_id, message_id, retry_of, status)
+      VALUES (?, ?, ?, ?, 'running')`).run(runId, conversationId, messageId, retryOf)
+    return { messageId, runId }
+  }
+
+  private run(id: string): Run {
+    const row = this.db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as Row | undefined
+    if (!row) throw notFound()
+    return toRun(row)
+  }
+
+  private latestRun(messageId: string): Run {
+    return toRun(this.db.prepare('SELECT * FROM runs WHERE message_id = ? ORDER BY rowid DESC LIMIT 1').get(messageId) as Row)
+  }
+
+  private transaction<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = work()
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+}

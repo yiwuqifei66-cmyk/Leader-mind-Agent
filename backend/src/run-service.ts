@@ -1,0 +1,136 @@
+import { randomUUID } from 'node:crypto'
+import { createMockAgent } from './agent.js'
+import type { SearchMatch } from './agent.js'
+import { RequestError } from './contracts.js'
+import type { AgentAdapter, AgentResult, Answer, Citation, Run } from './contracts.js'
+import type { KnowledgeStore } from './knowledge.js'
+import { notFound, type WorkbenchStore } from './workbench-store.js'
+
+type RunEvent =
+  | { type: 'delta'; payload: { sequence: number; text: string } }
+  | { type: 'final' | 'failed'; payload: Run }
+
+type Listener = (event: RunEvent) => void
+
+const answerKinds = new Set(['answered', 'needs_more_info', 'insufficient', 'needs_verification'])
+
+function validateResult(result: AgentResult): void {
+  if (!result || !answerKinds.has(result.kind) || typeof result.title !== 'string' || !result.title.trim()
+    || !Array.isArray(result.steps) || !result.steps.every((step) => typeof step === 'string')
+    || (result.followUp !== undefined && typeof result.followUp !== 'string')
+    || !Array.isArray(result.referenceIds) || !result.referenceIds.every((id) => typeof id === 'string')) {
+    throw new Error('Invalid agent result')
+  }
+}
+
+export class RunService {
+  private readonly listeners = new Map<string, Set<Listener>>()
+  private readonly active = new Map<string, { controller: AbortController; task: Promise<void> }>()
+  private readonly agent: AgentAdapter
+
+  constructor(
+    private readonly store: WorkbenchStore,
+    private readonly knowledge: KnowledgeStore,
+    options: { agent?: AgentAdapter; chunkDelay?: number; onError: (error: unknown, runId: string) => void },
+  ) {
+    this.agent = options.agent ?? createMockAgent(this.search.bind(this), options.chunkDelay)
+    this.onError = options.onError
+  }
+
+  private readonly onError: (error: unknown, runId: string) => void
+
+  search(runId: string, query: string): SearchMatch[] {
+    if (!this.store.hasActiveRun(runId)) throw notFound()
+    return this.knowledge.search(query).map((passage) => ({
+      ...passage, referenceId: this.store.registerReference(runId, passage),
+    }))
+  }
+
+  visibleRun(run: Run): Run {
+    if (!run.answer) return run
+    const citations = run.answer.citations.filter((cite) => this.knowledge.preview(cite.documentId, cite.version, cite.passageId))
+    return { ...run, answer: { ...run.answer, citations } }
+  }
+
+  subscribe(runId: string, listener: Listener): () => void {
+    const listeners = this.listeners.get(runId) ?? new Set<Listener>()
+    this.listeners.set(runId, listeners)
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+      if (listeners.size === 0) this.listeners.delete(runId)
+    }
+  }
+
+  start(runId: string): void {
+    const controller = new AbortController()
+    const task = Promise.resolve().then(() => this.execute(runId, controller)).finally(() => this.active.delete(runId))
+    this.active.set(runId, { controller, task })
+    void task.catch((error: unknown) => this.onError(error, runId))
+  }
+
+  async stop(): Promise<void> {
+    const active = [...this.active.values()]
+    for (const { controller } of active) {
+      controller.abort(new RequestError(503, 'INTERRUPTED', '服务停止，回复已中断。可以稍后重试。'))
+    }
+    await Promise.allSettled(active.map(({ task }) => task))
+  }
+
+  private async execute(id: string, controller: AbortController): Promise<void> {
+    const { signal } = controller
+    const timeout = setTimeout(() => controller.abort(new RequestError(504, 'AGENT_TIMEOUT', '回复超时，请重试。')), 45_000)
+    let removeAbortListener = () => {}
+    let length = 0
+    try {
+      signal.throwIfAborted()
+      const aborted = new Promise<never>((_resolve, reject) => {
+        const onAbort = () => reject(signal.reason)
+        signal.addEventListener('abort', onAbort, { once: true })
+        removeAbortListener = () => signal.removeEventListener('abort', onAbort)
+      })
+      const result = await Promise.race([aborted, this.agent.generate(this.store.agentInput(id), (text) => {
+        if (signal.aborted || !text) return
+        length += text.length
+        if (length > 32_000) {
+          controller.abort(new Error('Agent response exceeded limit'))
+          return
+        }
+        const sequence = this.store.append(id, text)
+        if (sequence !== undefined) this.emit(id, { type: 'delta', payload: { sequence, text } })
+      }, signal)])
+      validateResult(result)
+
+      const { kind, title, steps, followUp, referenceIds } = result
+      const citations: Citation[] = []
+      const verified: string[] = []
+      for (const referenceId of new Set(referenceIds)) {
+        const reference = this.store.reference(id, referenceId)
+        if (!reference) continue
+        const passage = this.knowledge.preview(reference.documentId, reference.version, reference.passageId)
+        if (!passage) continue
+        const { documentId, version, passageId, title, section, status } = passage
+        citations.push({ documentId, version, passageId, title, section, status })
+        verified.push(referenceId)
+      }
+      // Material-backed answers must carry a verifiable citation. Other terminal kinds can ask for clarification.
+      if (kind === 'answered' && citations.length === 0) {
+        throw new RequestError(502, 'UNVERIFIED_ANSWER', '答复的资料依据暂时无法核实，请重试。')
+      }
+      const answer: Answer = { id: randomUUID(), kind, title, steps, ...(followUp ? { followUp } : {}), citations }
+      this.emit(id, { type: 'final', payload: this.store.complete(id, answer, verified) })
+    } catch (error) {
+      this.onError(error, id)
+      const failure = error instanceof RequestError ? { code: error.code, message: error.message }
+        : { code: 'AGENT_FAILED', message: '回复生成失败，请重试。' }
+      this.emit(id, { type: 'failed', payload: this.store.fail(id, failure) })
+    } finally {
+      clearTimeout(timeout)
+      removeAbortListener()
+    }
+  }
+
+  private emit(id: string, event: RunEvent): void {
+    for (const listener of this.listeners.get(id) ?? []) listener(event)
+  }
+}

@@ -1,0 +1,356 @@
+import assert from 'node:assert/strict'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, rmdirSync } from 'node:fs'
+import type { ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import test from 'node:test'
+import { createApp } from '../src/app.js'
+import type { AgentAdapter, Citation, Conversation, Run, Submission } from '../src/contracts.js'
+import { openDatabase } from '../src/database.js'
+import { KnowledgeStore } from '../src/knowledge.js'
+import { WorkbenchStore } from '../src/workbench-store.js'
+
+type App = ReturnType<typeof createApp>
+const question = '学员来咨询，预约试听前要核对什么？'
+
+function sample(version: 1 | 2): string {
+  return readFileSync(new URL(`../fixtures/knowledge/consultation-review.v${version}.md`, import.meta.url), 'utf8')
+}
+
+async function newSession(app: App): Promise<string> {
+  const response = await app.inject({ method: 'POST', url: '/api/workbench/session' })
+  assert.equal(response.statusCode, 200)
+  const header = response.headers['set-cookie']
+  assert.equal(typeof header, 'string')
+  assert.match(String(header), /HttpOnly/i)
+  assert.match(String(header), /SameSite=Strict/i)
+  const firstPair = String(header).split(';')[0]
+  assert.match(firstPair ?? '', /^leader_session=[A-Za-z0-9_-]{43}$/)
+  return firstPair!
+}
+
+async function newConversation(app: App, cookie: string): Promise<string> {
+  const id = randomUUID()
+  const response = await app.inject({ method: 'POST', url: '/api/conversations', headers: { cookie }, payload: { id } })
+  assert.equal(response.statusCode, 200)
+  assert.equal(response.json<Conversation>().id, id)
+  return id
+}
+
+async function submit(app: App, cookie: string, conversationId: string, requestId = randomUUID(), prompt = question) {
+  return app.inject({
+    method: 'POST', url: `/api/conversations/${conversationId}/messages`, headers: { cookie },
+    payload: { requestId, question: prompt },
+  })
+}
+
+async function getRun(app: App, cookie: string, runId: string) {
+  const response = await app.inject({ url: `/api/runs/${runId}`, headers: { cookie } })
+  assert.equal(response.statusCode, 200)
+  return response.json<Run>()
+}
+
+async function untilFinished(app: App, cookie: string, runId: string): Promise<Run> {
+  const deadline = Date.now() + 5_000
+  while (Date.now() < deadline) {
+    const run = await getRun(app, cookie, runId)
+    if (run.status !== 'running') return run
+    await delay(10)
+  }
+  assert.fail('The run did not reach a terminal state')
+}
+
+function previewPath({ documentId, version, passageId }: Citation): string {
+  return `/api/knowledge/${documentId}/preview?${new URLSearchParams({ version, passageId })}`
+}
+
+test('isolates anonymous histories, runs, streams, previews and feedback, and deduplicates sends', async () => {
+  const db = openDatabase(':memory:')
+  const app = createApp({ db, chunkDelay: 0 })
+  try {
+    new KnowledgeStore(db).importMarkdown(sample(1))
+    const owner = await newSession(app)
+    const visitor = await newSession(app)
+    assert.notEqual(owner, visitor)
+
+    const conversationId = await newConversation(app, owner)
+    const requestId = randomUUID()
+    const first = await submit(app, owner, conversationId, requestId)
+    const duplicate = await submit(app, owner, conversationId, requestId)
+    assert.equal(first.statusCode, 202)
+    assert.equal(duplicate.statusCode, 202)
+    assert.deepEqual(duplicate.json<Submission>(), first.json<Submission>())
+    const conflict = await submit(app, owner, conversationId, requestId, '另一条提问')
+    assert.equal(conflict.statusCode, 409)
+    assert.equal(conflict.json().error.code, 'REQUEST_CONFLICT')
+
+    const { runId } = first.json<Submission>()
+    const completed = await untilFinished(app, owner, runId)
+    assert.equal(completed.status, 'completed')
+    const answer = completed.answer
+    assert.ok(answer)
+    const citation = answer.citations[0]
+    assert.ok(citation)
+    assert.equal(citation.version, '1')
+    const ownerHistory = await app.inject({ url: `/api/conversations/${conversationId}`, headers: { cookie: owner } })
+    assert.equal(ownerHistory.json<Conversation>().exchanges.length, 1)
+    const otherHistory = await app.inject({ url: '/api/conversations', headers: { cookie: visitor } })
+    assert.deepEqual(otherHistory.json(), { conversations: [] })
+    for (const url of [
+      `/api/conversations/${conversationId}`,
+      `/api/runs/${runId}`,
+      `/api/runs/${runId}/events`,
+      previewPath(citation),
+    ]) {
+      assert.equal((await app.inject({ url })).statusCode, 404)
+      assert.equal((await app.inject({ url, headers: { cookie: visitor } })).statusCode, 404)
+    }
+
+    const preview = await app.inject({ url: previewPath(citation), headers: { cookie: owner } })
+    assert.equal(preview.statusCode, 200)
+    assert.match(preview.json().text, /预约试听前/)
+    const feedback = (cookie: string, reason: string) => app.inject({
+      method: 'POST', url: `/api/messages/${answer.id}/feedback`, headers: { cookie }, payload: { reason },
+    })
+    assert.equal((await feedback(visitor, '另一会话')).statusCode, 404)
+    const saved = await feedback(owner, '请核对适用校区。')
+    assert.equal(saved.statusCode, 200)
+    const updated = await feedback(owner, '请补充适用校区。')
+    assert.deepEqual(updated.json(), saved.json())
+    assert.equal(db.prepare('SELECT reason FROM feedback WHERE answer_id = ?').get(answer.id)?.reason, '请补充适用校区。')
+  } finally {
+    await app.close()
+    db.close()
+  }
+})
+
+test('uses the newly imported version for new answers and keeps the old preview attached to history', async () => {
+  const db = openDatabase(':memory:')
+  const app = createApp({ db, chunkDelay: 0 })
+  try {
+    const knowledge = new KnowledgeStore(db)
+    knowledge.importMarkdown(sample(1))
+    const cookie = await newSession(app)
+    const conversationId = await newConversation(app, cookie)
+    const first = (await submit(app, cookie, conversationId)).json<Submission>()
+    const original = await untilFinished(app, cookie, first.runId)
+    const firstCitation = original.answer?.citations[0]
+    assert.ok(firstCitation)
+    assert.equal(firstCitation.version, '1')
+
+    knowledge.importMarkdown(sample(2))
+    const second = (await submit(app, cookie, conversationId)).json<Submission>()
+    const revised = await untilFinished(app, cookie, second.runId)
+    const secondCitation = revised.answer?.citations[0]
+    assert.ok(secondCitation)
+    assert.equal(secondCitation.version, '2')
+    assert.match(revised.answer?.steps.join('\n') ?? '', /试听待核实清单/)
+
+    const history = await app.inject({ url: `/api/conversations/${conversationId}`, headers: { cookie } })
+    assert.equal(history.statusCode, 200)
+    assert.deepEqual(
+      history.json<Conversation>().exchanges.map(({ run }) => run.answer?.citations[0]?.version),
+      ['1', '2'],
+    )
+    const oldPreview = await app.inject({ url: previewPath(firstCitation), headers: { cookie } })
+    const newPreview = await app.inject({ url: previewPath(secondCitation), headers: { cookie } })
+    assert.equal(oldPreview.statusCode, 200)
+    assert.equal(newPreview.statusCode, 200)
+    assert.doesNotMatch(oldPreview.json().text, /试听待核实清单/)
+    assert.match(newPreview.json().text, /试听待核实清单/)
+
+    knowledge.withdraw(firstCitation.documentId, firstCitation.version)
+    assert.equal((await app.inject({ url: previewPath(firstCitation), headers: { cookie } })).statusCode, 404)
+    assert.deepEqual((await getRun(app, cookie, first.runId)).answer?.citations, [])
+  } finally {
+    await app.close()
+    db.close()
+  }
+})
+
+function readEvents(body: string) {
+  return body.split('\n\n').flatMap((frame) => {
+    const event = frame.match(/^event: (.+)$/m)?.[1]
+    const data = frame.match(/^data: (.+)$/m)?.[1]
+    return event && data ? [{ event, data: JSON.parse(data) as Run | { sequence: number; text: string } }] : []
+  })
+}
+
+async function waitForHeaders(response: ServerResponse) {
+  for (let attempt = 0; attempt < 100 && !response.headersSent; attempt += 1) await delay(10)
+  assert.equal(response.headersSent, true)
+}
+
+test('SSE reconnect sends the stored text snapshot and never reruns the Agent', { timeout: 8_000 }, async () => {
+  const firstDelta = Promise.withResolvers<void>()
+  const firstDeltaSent = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const opened = [Promise.withResolvers<ServerResponse>(), Promise.withResolvers<ServerResponse>()]
+  let streamCount = 0
+  let attempts = 0
+  const agent: AgentAdapter = {
+    async generate(_input, onDelta) {
+      attempts += 1
+      await firstDelta.promise
+      onDelta('第一段')
+      firstDeltaSent.resolve()
+      await finish.promise
+      onDelta('第二段')
+      return { kind: 'insufficient', title: '资料待补', steps: ['参考步骤'], referenceIds: [] }
+    },
+  }
+  const db = openDatabase(':memory:')
+  const app = createApp({ db, agent })
+  try {
+    app.addHook('onRequest', (request, reply, done) => {
+      if (request.url.endsWith('/events')) opened[streamCount++]?.resolve(reply.raw)
+      done()
+    })
+    const cookie = await newSession(app)
+    const conversationId = await newConversation(app, cookie)
+    const { runId } = (await submit(app, cookie, conversationId)).json<Submission>()
+    const subscribe = () => app.inject({ url: `/api/runs/${runId}/events`, headers: { cookie } })
+
+    const initial = subscribe()
+    const initialResponse = await opened[0]!.promise
+    await waitForHeaders(initialResponse)
+    firstDelta.resolve()
+    await firstDeltaSent.promise
+    const disconnected = assert.rejects(initial, { code: 'LIGHT_ECONNRESET' })
+    initialResponse.emit('close')
+    await disconnected
+    assert.match(String(initialResponse.getHeader('content-type')), /^text\/event-stream/)
+    const beforeReconnect = await getRun(app, cookie, runId)
+    assert.equal(beforeReconnect.status, 'running')
+    assert.equal(beforeReconnect.sequence, 1)
+    assert.equal(beforeReconnect.text, '第一段')
+
+    const resumed = subscribe()
+    await waitForHeaders(await opened[1]!.promise)
+    finish.resolve()
+    const [snapshot, delta, terminal] = readEvents((await resumed).body)
+    assert.equal(snapshot?.event, 'snapshot')
+    assert.equal(snapshot?.data.sequence, 1)
+    assert.equal(snapshot?.data.text, '第一段')
+    assert.deepEqual(delta, { event: 'delta', data: { sequence: 2, text: '第二段' } })
+    assert.equal(terminal?.event, 'final')
+    assert.equal(terminal?.data.sequence, 3)
+    assert.equal(terminal?.data.text, '第一段第二段')
+    assert.equal((await getRun(app, cookie, runId)).status, 'completed')
+    assert.equal(attempts, 1)
+  } finally {
+    firstDelta.resolve()
+    finish.resolve()
+    await app.close()
+    db.close()
+  }
+})
+
+test('a reopened database preserves history and an interrupted run can be retried', async (testCase) => {
+  const directory = mkdtempSync(join(tmpdir(), 'leader-workbench-'))
+  const path = join(directory, 'test.sqlite')
+  testCase.after(() => {
+    for (const suffix of ['', '-wal', '-shm']) rmSync(`${path}${suffix}`, { force: true })
+    rmdirSync(directory)
+  })
+  const token = 'prior-session-token'
+  const session = createHash('sha256').update(token).digest('hex')
+  const cookie = `leader_session=${token}`
+  const conversationId = randomUUID()
+  const initialDb = openDatabase(path)
+  let previous: Submission
+  let original: Submission
+  try {
+    const oldStore = new WorkbenchStore(initialDb)
+    new KnowledgeStore(initialDb).importMarkdown(sample(1))
+    oldStore.createSession(session)
+    oldStore.createConversation(session, conversationId)
+    previous = oldStore.submit(session, conversationId, randomUUID(), '此前的问题').submission
+    oldStore.complete(previous.runId, {
+      id: randomUUID(), kind: 'insufficient', title: '此前的回答', steps: ['资料待补齐'], citations: [],
+    }, [])
+    original = oldStore.submit(session, conversationId, randomUUID(), question).submission
+    oldStore.append(original.runId, '先前的答复片段')
+  } finally {
+    initialDb.close()
+  }
+
+  const db = openDatabase(path)
+  const app = createApp({ db, chunkDelay: 0 })
+  try {
+    await app.listen({ host: '127.0.0.1', port: 0 })
+    assert.equal((await getRun(app, cookie, previous.runId)).answer?.title, '此前的回答')
+    const interrupted = await getRun(app, cookie, original.runId)
+    assert.equal(interrupted.status, 'failed')
+    assert.equal(interrupted.error?.code, 'INTERRUPTED')
+    assert.equal(interrupted.text, '先前的答复片段')
+    const retry = () => app.inject({ method: 'POST', url: `/api/runs/${original.runId}/retry`, headers: { cookie } })
+    const response = await retry()
+    assert.equal(response.statusCode, 202)
+    const next = response.json<Submission>()
+    assert.equal(next.messageId, original.messageId)
+    assert.notEqual(next.runId, original.runId)
+    assert.deepEqual((await retry()).json(), next)
+    assert.equal((await untilFinished(app, cookie, next.runId)).status, 'completed')
+    const history = await app.inject({ url: `/api/conversations/${conversationId}`, headers: { cookie } })
+    const exchanges = history.json<Conversation>().exchanges
+    assert.deepEqual(exchanges.map(({ id, run }) => [id, run.id]), [[previous.messageId, previous.runId], [next.messageId, next.runId]])
+  } finally {
+    await app.close()
+    db.close()
+  }
+})
+
+test('internal retrieval requires the Agent token and a live run, and publishes verified citations only at completion', { timeout: 8_000 }, async () => {
+  const agentToken = 'test-only-agent-token'
+  const reference = Promise.withResolvers<string>()
+  const db = openDatabase(':memory:')
+  const app = createApp({
+    db,
+    agentToken,
+    agent: {
+      async generate() {
+        const referenceId = await reference.promise
+        return {
+          kind: 'answered', title: '有依据的答复', steps: ['核对现行流程'], referenceIds: [referenceId],
+          debug: '适配器内部字段',
+        }
+      },
+    },
+  })
+  try {
+    new KnowledgeStore(db).importMarkdown(sample(1))
+    const cookie = await newSession(app)
+    const conversationId = await newConversation(app, cookie)
+    const { runId } = (await submit(app, cookie, conversationId)).json<Submission>()
+    const search = (authorization: string | undefined, id = runId) => app.inject({
+      method: 'POST', url: '/internal/knowledge/search',
+      headers: authorization ? { authorization } : {},
+      payload: { runId: id, query: question },
+    })
+    assert.equal((await search(undefined)).statusCode, 401)
+    assert.equal((await search('Bearer invalid-token')).statusCode, 401)
+    const credential = `Bearer ${agentToken}`
+    assert.equal((await search(credential, randomUUID())).statusCode, 404)
+    const found = await search(credential)
+    assert.equal(found.statusCode, 200)
+    const hit = found.json<{ matches: (Citation & { referenceId: string })[] }>().matches[0]
+    assert.ok(hit)
+    assert.equal(hit.documentId, 'consultation-review')
+    assert.equal((await app.inject({ url: previewPath(hit), headers: { cookie } })).statusCode, 404)
+
+    reference.resolve(hit.referenceId)
+    const completed = await untilFinished(app, cookie, runId)
+    assert.equal(completed.status, 'completed')
+    assert.equal(completed.answer?.citations[0]?.passageId, hit.passageId)
+    assert.ok(!('debug' in completed.answer!))
+    assert.equal((await app.inject({ url: previewPath(hit), headers: { cookie } })).statusCode, 200)
+    assert.equal((await search(credential)).statusCode, 404)
+  } finally {
+    reference.resolve('')
+    await app.close()
+    db.close()
+  }
+})

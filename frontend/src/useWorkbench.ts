@@ -1,0 +1,385 @@
+import { useEffect, useRef, useState } from "react";
+import { practiceAnswer, practicePrompt, requestsPractice } from "./demo";
+import type { Exchange } from "./demo";
+import { readLegacyHistory } from "./legacyHistory";
+import {
+  createConversation,
+  ensureSession,
+  errorMessage,
+  getConversation,
+  getConversations,
+  getRun,
+  retryRun,
+  sendMessage,
+  subscribeRun,
+  WorkbenchRequestError,
+} from "./workbenchApi";
+import type { CitationReference, ConversationDetail, ConversationSummary, Run } from "./workbenchApi";
+
+export type DisplayAnswer = {
+  id?: string;
+  title: string;
+  steps: string[];
+  followUp?: string;
+  citations: CitationReference[];
+};
+
+export type DisplayExchange = {
+  id: string;
+  question: string;
+  status: "running" | "completed" | "failed";
+  answer?: DisplayAnswer;
+  text?: string;
+  runId?: string;
+  restoredCharacters?: number;
+  error?: string;
+  retryable?: boolean;
+  retrying?: boolean;
+};
+
+type Selection = { kind: "server" | "legacy" | "practice"; id: string };
+type PendingSend = { requestId: string; question: string; error?: string };
+type RetryState = { messageId: string; error?: string };
+type Connection = "connecting" | "ready" | "offline";
+type DetailLoad = { id: string; error?: string };
+type VisibleRun = Run & { restoredCharacters?: number };
+type VisibleConversation = ConversationSummary & {
+  exchanges: { id: string; question: string; run: VisibleRun }[];
+};
+type Details = Record<string, VisibleConversation>;
+
+function draftSelection(): Selection {
+  return { kind: "server", id: crypto.randomUUID() };
+}
+
+function localDisplay({ id, question, answer }: Exchange): DisplayExchange {
+  return {
+    id,
+    question,
+    status: "completed",
+    answer: {
+      title: answer.title,
+      steps: answer.steps,
+      followUp: answer.followUp,
+      citations: answer.citation ? [answer.citation] : [],
+    },
+  };
+}
+
+function updateRun(
+  details: Details,
+  conversationId: string,
+  runId: string,
+  update: (run: VisibleRun) => VisibleRun,
+): Details {
+  const current = details[conversationId];
+  if (!current) return details;
+  return {
+    ...details,
+    [conversationId]: {
+      ...current,
+      exchanges: current.exchanges.map((exchange) =>
+        exchange.run.id === runId ? { ...exchange, run: update(exchange.run) } : exchange),
+    },
+  };
+}
+
+function restoreRun(run: Run): VisibleRun {
+  return run.status === "running"
+    ? { ...run, restoredCharacters: Array.from(run.text).length }
+    : run;
+}
+
+function restoreConversation(conversation: ConversationDetail): VisibleConversation {
+  return {
+    ...conversation,
+    exchanges: conversation.exchanges.map((exchange) => ({ ...exchange, run: restoreRun(exchange.run) })),
+  };
+}
+
+function acknowledgedRun(conversationId: string, messageId: string, runId: string): Run {
+  return { id: runId, conversationId, messageId, status: "running", sequence: -1, text: "" };
+}
+
+export function useWorkbench() {
+  const [legacyHistory] = useState(readLegacyHistory);
+  const [selection, setSelection] = useState(draftSelection);
+  const [history, setHistory] = useState<ConversationSummary[]>([]);
+  const [details, setDetails] = useState<Details>({});
+  const [connection, setConnection] = useState<Connection>("connecting");
+  const [connectionError, setConnectionError] = useState("");
+  const [connectionAttempt, setConnectionAttempt] = useState(0);
+  const [detailLoad, setDetailLoad] = useState<DetailLoad | null>(null);
+  const [detailAttempt, setDetailAttempt] = useState(0);
+  const [pendingSends, setPendingSends] = useState<Record<string, PendingSend | undefined>>({});
+  const [retryStates, setRetryStates] = useState<Record<string, RetryState | undefined>>({});
+  const [practice, setPractice] = useState<Exchange[]>([]);
+  const [interruptedRun, setInterruptedRun] = useState<string | null>(null);
+  const [streamAttempt, setStreamAttempt] = useState(0);
+  const automaticInitialSelection = useRef(true);
+  const pendingOperations = useRef(new Set<string>());
+
+  const serverId = selection.kind === "server" ? selection.id : undefined;
+  const currentDetail = serverId ? details[serverId] : undefined;
+  const currentSend = serverId ? pendingSends[serverId] : undefined;
+  const currentRetry = serverId ? retryStates[serverId] : undefined;
+  const needsDetail = Boolean(serverId && history.some((entry) => entry.id === serverId)
+    && !currentDetail && !currentSend);
+  const runningRunId = currentDetail?.exchanges.find(
+    (exchange) => exchange.run.status === "running",
+  )?.run.id;
+
+  useEffect(() => {
+    let current = true;
+    void ensureSession().then(getConversations).then(({ conversations }) => {
+      if (!current) return;
+      setHistory(conversations);
+      setConnection("ready");
+      if (automaticInitialSelection.current && conversations[0]) {
+        setSelection({ kind: "server", id: conversations[0].id });
+      }
+      automaticInitialSelection.current = false;
+    }).catch((error: unknown) => {
+      if (!current) return;
+      setConnectionError(errorMessage(error));
+      setConnection("offline");
+    });
+    return () => { current = false; };
+  }, [connectionAttempt]);
+
+  useEffect(() => {
+    if (!serverId || !needsDetail || connection !== "ready") return;
+    let current = true;
+    void getConversation(serverId).then((conversation) => {
+      if (!current) return;
+      setDetails((value) => ({ ...value, [serverId]: restoreConversation(conversation) }));
+      setDetailLoad(null);
+    }).catch((error: unknown) => {
+      if (current) setDetailLoad({ id: serverId, error: errorMessage(error) });
+    });
+    return () => { current = false; };
+  }, [serverId, needsDetail, connection, detailAttempt]);
+
+  useEffect(() => {
+    if (!serverId || !runningRunId) return;
+
+    const conversationId = serverId;
+    const runId = runningRunId;
+    let cancelled = false;
+    let failures = 0;
+    let closeStream: (() => void) | undefined;
+    let timeout: number | undefined;
+
+    function applySnapshot(incoming: Run) {
+      if (incoming.id !== runId || incoming.conversationId !== conversationId) return;
+      setInterruptedRun(null);
+      const restored = restoreRun(incoming);
+      setDetails((value) => updateRun(value, conversationId, runId, (run) =>
+        incoming.sequence >= run.sequence ? restored : run));
+    }
+
+    function connect() {
+      try {
+        closeStream = subscribeRun(runId, applySnapshot, ({ sequence, text }) => {
+          setDetails((value) => updateRun(value, conversationId, runId, (run) =>
+            sequence > run.sequence ? { ...run, sequence, text: run.text + text } : run));
+        }, recover);
+      } catch {
+        recover();
+      }
+    }
+
+    function recover() {
+      if (cancelled) return;
+      setInterruptedRun(runId);
+      failures += 1;
+      if (failures > 3) return;
+      timeout = window.setTimeout(() => {
+        void getRun(runId).then((run) => {
+          if (cancelled) return;
+          applySnapshot(run);
+          if (run.status === "running") connect();
+        }).catch(recover);
+      }, failures * 700);
+    }
+
+    connect();
+    return () => {
+      cancelled = true;
+      closeStream?.();
+      window.clearTimeout(timeout);
+    };
+  }, [serverId, runningRunId, streamAttempt]);
+
+  function reconnect() {
+    setConnection("connecting");
+    setConnectionError("");
+    setConnectionAttempt((attempt) => attempt + 1);
+  }
+
+  function reloadDetail() {
+    setDetailLoad(null);
+    setDetailAttempt((attempt) => attempt + 1);
+  }
+
+  function newConversation() {
+    automaticInitialSelection.current = false;
+    setDetailLoad(null);
+    setSelection(draftSelection());
+  }
+
+  function selectConversation(id: string, kind: "server" | "legacy") {
+    automaticInitialSelection.current = false;
+    setDetailLoad(null);
+    setSelection({ kind, id });
+  }
+
+  async function submitRemote(id: string, submission: PendingSend) {
+    pendingOperations.current.add(id);
+    setPendingSends((value) => ({ ...value, [id]: { ...submission, error: undefined } }));
+    try {
+      const conversation = details[id] ?? await createConversation(id);
+      const { messageId, runId } = await sendMessage(id, submission.requestId, submission.question);
+      // Reload the canonical transcript because another tab can write to this conversation.
+      const synced = await getConversation(id, AbortSignal.timeout(1250)).catch(() => undefined);
+      const fallbackTitle = conversation.exchanges.length === 0
+        ? Array.from(submission.question.replace(/\s+/gu, " ")).slice(0, 60).join("")
+        : conversation.title;
+      const title = synced?.title ?? fallbackTitle;
+      const updatedAt = synced?.updatedAt ?? new Date().toISOString();
+
+      setDetails((value) => {
+        if (synced) return { ...value, [id]: restoreConversation(synced) };
+        const latest = value[id] ?? conversation;
+        const previous = latest.exchanges.find((exchange) => exchange.id === messageId);
+        const exchanges = previous ? latest.exchanges : [...latest.exchanges, {
+          id: messageId,
+          question: submission.question,
+          run: acknowledgedRun(id, messageId, runId),
+        }];
+        return { ...value, [id]: { id, title, updatedAt, exchanges } };
+      });
+      setHistory((value) => [{ id, title, updatedAt }, ...value.filter((entry) => entry.id !== id)]);
+      setPendingSends((value) => ({ ...value, [id]: undefined }));
+    } catch (error) {
+      setPendingSends((value) => ({ ...value, [id]: { ...submission, error: errorMessage(error) } }));
+      if (error instanceof WorkbenchRequestError && error.code === "RUN_ACTIVE") {
+        const synced = await getConversation(id, AbortSignal.timeout(1250)).catch(() => undefined);
+        if (synced) setDetails((value) => ({ ...value, [id]: restoreConversation(synced) }));
+      }
+    } finally {
+      pendingOperations.current.delete(id);
+    }
+  }
+
+  function sendQuestion(rawQuestion: string): boolean {
+    const question = rawQuestion.trim();
+    if (!question || selection.kind === "legacy") return false;
+    automaticInitialSelection.current = false;
+
+    if (requestsPractice(question) || selection.kind === "practice") {
+      const previous = selection.kind === "practice" ? practice : [];
+      const entry: Exchange = {
+        id: crypto.randomUUID(),
+        question,
+        answer: requestsPractice(question) ? practicePrompt : practiceAnswer,
+      };
+      setPractice([...previous, entry]);
+      setSelection({ kind: "practice", id: "current-page-practice" });
+      return true;
+    }
+
+    if (!serverId || connection !== "ready" || runningRunId || needsDetail
+      || currentSend || pendingOperations.current.has(serverId)) return false;
+    void submitRemote(serverId, { requestId: crypto.randomUUID(), question });
+    return true;
+  }
+
+  async function retryExchange(id: string) {
+    if (!serverId || connection !== "ready" || pendingOperations.current.has(serverId)) return;
+
+    if (currentSend?.requestId === id && currentSend.error) {
+      await submitRemote(serverId, currentSend);
+      return;
+    }
+
+    const exchange = currentDetail?.exchanges.at(-1);
+    if (exchange?.id !== id || exchange.run.status !== "failed" || runningRunId || currentSend) return;
+
+    pendingOperations.current.add(serverId);
+    setRetryStates((value) => ({ ...value, [serverId]: { messageId: id } }));
+    try {
+      const { messageId, runId } = await retryRun(exchange.run.id);
+      setDetails((value) => updateRun(value, serverId, exchange.run.id, () =>
+        acknowledgedRun(serverId, messageId, runId)));
+      setRetryStates((value) => ({ ...value, [serverId]: undefined }));
+    } catch (error) {
+      // The server may have accepted a retry before its response disconnected.
+      const latest = await getConversation(serverId, AbortSignal.timeout(1250)).catch(() => undefined);
+      const latestExchange = latest?.exchanges.find((item) => item.id === id);
+      if (latest && latestExchange && latestExchange.run.id !== exchange.run.id) {
+        setDetails((value) => ({ ...value, [serverId]: restoreConversation(latest) }));
+        setRetryStates((value) => ({ ...value, [serverId]: undefined }));
+      } else {
+        setRetryStates((value) => ({ ...value, [serverId]: { messageId: id, error: errorMessage(error) } }));
+      }
+    } finally {
+      pendingOperations.current.delete(serverId);
+    }
+  }
+
+  const latestMessageId = currentDetail?.exchanges.at(-1)?.id;
+  const exchanges: DisplayExchange[] = (currentDetail?.exchanges ?? []).map(({ id, question, run }) => {
+    const retry = currentRetry?.messageId === id ? currentRetry : undefined;
+    return {
+      id,
+      question,
+      status: run.status,
+      answer: run.answer,
+      text: run.text,
+      runId: run.id,
+      restoredCharacters: run.restoredCharacters,
+      error: retry?.error ?? run.error?.message,
+      retryable: run.status === "failed" && id === latestMessageId && !currentSend,
+      retrying: Boolean(retry && !retry.error),
+    };
+  });
+
+  if (currentSend) {
+    exchanges.push({
+      id: currentSend.requestId,
+      question: currentSend.question,
+      status: currentSend.error ? "failed" : "running",
+      error: currentSend.error,
+      retryable: Boolean(currentSend.error),
+    });
+  }
+
+  const legacy = selection.kind === "legacy"
+    ? legacyHistory.find((entry) => entry.id === selection.id) : undefined;
+  const pendingHistory = Object.entries(pendingSends).flatMap(([id, pending]) =>
+    pending && !history.some((entry) => entry.id === id) ? [{ id, title: pending.question }] : []);
+
+  return {
+    activeId: selection.id,
+    view: selection.kind,
+    exchanges: legacy ? legacy.exchanges.map(localDisplay)
+      : selection.kind === "practice" ? practice.map(localDisplay) : exchanges,
+    conversations: [...pendingHistory, ...history],
+    legacyHistory,
+    connection,
+    connectionError,
+    detailLoading: needsDetail && detailLoad?.id !== serverId,
+    detailError: detailLoad?.id === serverId ? detailLoad?.error : undefined,
+    isSending: Boolean(runningRunId || (currentSend && !currentSend.error) || (currentRetry && !currentRetry.error)),
+    hasUnacceptedQuestion: Boolean(currentSend?.error),
+    streamInterrupted: Boolean(runningRunId && interruptedRun === runningRunId),
+    reconnect,
+    reloadDetail,
+    resumeStream: () => setStreamAttempt((attempt) => attempt + 1),
+    newConversation,
+    selectConversation,
+    sendQuestion,
+    retryExchange,
+  };
+}

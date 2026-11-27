@@ -1,0 +1,21 @@
+{
+  "name": "leader-teaching-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "workspaces": ["backend", "frontend"],
+  "scripts": {
+    "dev": "concurrently --kill-others --names backend,frontend \"npm run dev -w @leader/backend\" \"npm run dev -w @leader/frontend\"",
+    "check": "npm run check --workspaces",
+    "build": "npm run build --workspaces",
+    "test": "npm run test -w @leader/backend",
+    "knowledge:import": "npm run knowledge:import -w @leader/backend --",
+    "knowledge:seed": "npm run knowledge:seed -w @leader/backend"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}
