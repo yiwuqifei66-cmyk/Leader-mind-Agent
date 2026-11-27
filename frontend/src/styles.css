@@ -287,12 +287,12 @@ button > svg { flex: none; }
 
 .chat-view {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto auto;
   min-width: 0;
   min-height: 0;
 }
 .chat-scroll {
-  grid-area: 1 / 1;
+  grid-row: 1;
   overflow: auto;
   min-height: 0;
   min-width: 0;
@@ -411,7 +411,7 @@ button > svg { flex: none; }
 .answer-error p, .workbench-notice p { margin: 0; }
 .workbench-notice { padding: 12px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--wash); }
 .view-label, .readonly-conversation { margin: 0; color: var(--subtle); font-size: 14px; }
-.readonly-conversation { padding: 14px var(--chat-pad); border-top: 1px solid var(--line); }
+.readonly-conversation { grid-row: 3; padding: 14px var(--chat-pad); border-top: 1px solid var(--line); }
 
 .citation-row {
   display: grid;
@@ -468,10 +468,9 @@ button > svg { flex: none; }
 }
 .button-secondary:hover:enabled { border-color: var(--green); background: var(--wash); }
 .jump-latest {
-  z-index: 1;
-  grid-area: 1 / 1;
-  place-self: end center;
-  margin-block-end: 12px;
+  grid-row: 2;
+  justify-self: center;
+  margin: 4px 0 6px;
   border-radius: 24px;
   color: var(--green-dark);
   font-size: 14px;
@@ -483,6 +482,7 @@ button > svg { flex: none; }
 .button-primary:disabled { opacity: .58; }
 
 .composer {
+  grid-row: 3;
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(108px, 10.55vw, 159px);
   align-items: end;

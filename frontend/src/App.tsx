@@ -36,6 +36,11 @@ function isNearLatest(scroller: HTMLDivElement) {
   return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
 }
 
+function scrollToLatest(scroller: HTMLDivElement) {
+  scroller.scrollTop = scroller.scrollHeight
+  return scroller.scrollTop
+}
+
 function BrandMark() {
   return (
     <svg className="brand-mark" aria-hidden="true" viewBox="0 0 42 42">
@@ -184,6 +189,7 @@ export function App() {
   const referenceTriggerRef = useRef<HTMLElement | null>(null)
   const referenceRestoreFocusRef = useRef<HTMLElement | null>(null)
   const stickToBottom = useRef(false)
+  const lastScrollTop = useRef(0)
   const exchanges = workbench.exchanges
   const streaming = exchanges.find((exchange) => exchange.status === 'running')
   const streamingText = useStreamingText(streaming?.runId, streaming?.text ?? '', streaming?.restoredCharacters ?? 0)
@@ -216,6 +222,14 @@ export function App() {
     else referenceToggleRef.current?.focus({ preventScroll: true })
   }, [referenceOpen])
 
+  useLayoutEffect(() => {
+    const scroller = chatScrollRef.current
+    if (!showLatest && stickToBottom.current && scroller?.clientHeight) {
+      // Hiding the button makes the transcript taller; track the bottom after that layout.
+      lastScrollTop.current = scrollToLatest(scroller)
+    }
+  }, [showLatest])
+
   useEffect(() => {
     const scroller = chatScrollRef.current
     const transcript = transcriptRef.current
@@ -224,7 +238,7 @@ export function App() {
     const observer = new ResizeObserver(() => {
       // On narrow screens the transcript has no layout while the reference panel is open.
       if (scroller.clientHeight === 0) return
-      if (stickToBottom.current) scroller.scrollTop = scroller.scrollHeight
+      if (stickToBottom.current) lastScrollTop.current = scrollToLatest(scroller)
       setShowLatest(!isNearLatest(scroller))
     })
     observer.observe(scroller)
@@ -252,6 +266,7 @@ export function App() {
 
   function resetChatView() {
     stickToBottom.current = false
+    lastScrollTop.current = 0
     setShowLatest(false)
     setDraft('')
     setReferenceOpen(false)
@@ -265,7 +280,6 @@ export function App() {
     const scroller = chatScrollRef.current
     if (!scroller) return
     stickToBottom.current = true
-    scroller.scrollTop = scroller.scrollHeight
     scroller.focus({ preventScroll: true })
     setShowLatest(false)
   }
@@ -376,8 +390,11 @@ export function App() {
               onScroll={({ currentTarget }) => {
                 if (currentTarget.clientHeight === 0) return
                 const nearLatest = isNearLatest(currentTarget)
-                stickToBottom.current = nearLatest
-                setShowLatest(!nearLatest)
+                const top = currentTarget.scrollTop
+                // The bottom can move as a reply grows. Only upward scrolling pauses following.
+                if (nearLatest || top < lastScrollTop.current) stickToBottom.current = nearLatest
+                lastScrollTop.current = top
+                setShowLatest(!stickToBottom.current && !nearLatest)
               }}
             >
               <div className="chat-transcript" ref={transcriptRef}>
