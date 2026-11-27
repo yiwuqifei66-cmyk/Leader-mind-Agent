@@ -288,12 +288,14 @@ button > svg { flex: none; }
   min-height: 0;
 }
 .chat-scroll {
+  grid-area: 1 / 1;
   overflow: auto;
   min-height: 0;
   min-width: 0;
   scrollbar-color: #b5c8d1 transparent;
   scrollbar-width: thin;
 }
+.chat-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .chat-transcript {
   display: grid;
   gap: clamp(27px, 2.9vw, 44px);
@@ -450,6 +452,16 @@ button > svg { flex: none; }
   font-size: clamp(14px, 1.25vw, 19px);
 }
 .button-secondary:hover { border-color: var(--green); background: var(--wash); }
+.jump-latest {
+  z-index: 1;
+  grid-area: 1 / 1;
+  place-self: end center;
+  margin-block-end: 12px;
+  border-radius: 24px;
+  color: var(--green-dark);
+  font-size: 14px;
+  font-weight: 700;
+}
 .button-primary { padding: 8px 15px; font-size: 15px; }
 .button-primary:hover:enabled, .send-button:hover:enabled, .new-conversation:hover { background: #0a6b62; }
 .button-primary:disabled { opacity: .58; }

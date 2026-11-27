@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import {
+  ArrowDown,
   Bot,
   BookOpen,
   CalendarClock,
@@ -30,6 +31,10 @@ const exampleQuestions = [
   { icon: CalendarClock, question: '线上试听能直接安排吗？' },
   { icon: BookOpen, question: '来一道咨询审核练习题' },
 ]
+
+function isNearLatest(scroller: HTMLDivElement) {
+  return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
+}
 
 function BrandMark() {
   return (
@@ -163,19 +168,20 @@ function ExchangeView({
 export function App() {
   const workbench = useWorkbench()
   const [draft, setDraft] = useState('')
+  const [showLatest, setShowLatest] = useState(false)
   const [referenceOpen, setReferenceOpen] = useState(false)
   const [selectedReferenceKey, setSelectedReferenceKey] = useState<string | null>(null)
   const [feedbackMessageId, setFeedbackMessageId] = useState<string | null>(null)
   const [toast, setToast] = useState<{ message: string; copiedId?: string } | null>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const chatScrollRef = useRef<HTMLDivElement>(null)
+  const transcriptRef = useRef<HTMLDivElement>(null)
   const referenceToggleRef = useRef<HTMLButtonElement>(null)
   const referenceHeadingRef = useRef<HTMLHeadingElement>(null)
   const referenceTriggerRef = useRef<HTMLElement | null>(null)
   const referenceRestoreFocusRef = useRef<HTMLElement | null>(null)
   const stickToBottom = useRef(false)
   const exchanges = workbench.exchanges
-  const latest = exchanges.at(-1)
   const streaming = exchanges.find((exchange) => exchange.status === 'running')
   const streamingText = useStreamingText(streaming?.runId, streaming?.text ?? '', streaming?.restoredCharacters ?? 0)
   const isGenerating = workbench.isSending
@@ -209,8 +215,19 @@ export function App() {
 
   useEffect(() => {
     const scroller = chatScrollRef.current
-    if (scroller && stickToBottom.current) scroller.scrollTop = scroller.scrollHeight
-  }, [exchanges.length, latest?.status, latest?.text, streamingText])
+    const transcript = transcriptRef.current
+    if (!scroller || !transcript) return
+
+    const observer = new ResizeObserver(() => {
+      // On narrow screens the transcript has no layout while the reference panel is open.
+      if (scroller.clientHeight === 0) return
+      if (stickToBottom.current) scroller.scrollTop = scroller.scrollHeight
+      setShowLatest(!isNearLatest(scroller))
+    })
+    observer.observe(scroller)
+    observer.observe(transcript)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     if (!toast) return
@@ -232,12 +249,22 @@ export function App() {
 
   function resetChatView() {
     stickToBottom.current = false
+    setShowLatest(false)
     setDraft('')
     setReferenceOpen(false)
     setSelectedReferenceKey(null)
     referenceTriggerRef.current = null
     referenceRestoreFocusRef.current = null
     if (chatScrollRef.current) chatScrollRef.current.scrollTop = 0
+  }
+
+  function jumpToLatest() {
+    const scroller = chatScrollRef.current
+    if (!scroller) return
+    stickToBottom.current = true
+    scroller.scrollTop = scroller.scrollHeight
+    scroller.focus({ preventScroll: true })
+    setShowLatest(false)
   }
 
   function startConversation() {
@@ -340,12 +367,17 @@ export function App() {
             <div
               className="chat-scroll"
               ref={chatScrollRef}
+              role="region"
+              aria-label="对话内容"
+              tabIndex={-1}
               onScroll={({ currentTarget }) => {
-                stickToBottom.current =
-                  currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight < 80
+                if (currentTarget.clientHeight === 0) return
+                const nearLatest = isNearLatest(currentTarget)
+                stickToBottom.current = nearLatest
+                setShowLatest(!nearLatest)
               }}
             >
-              <div className="chat-transcript">
+              <div className="chat-transcript" ref={transcriptRef}>
                 {workbench.view === 'server' && workbench.connection === 'offline' && (
                   <div className="workbench-notice" role="status">
                     <p>{workbench.connectionError}</p>
@@ -400,6 +432,12 @@ export function App() {
                 <span className="sr-only" role="status">{isGenerating ? '正在生成回答' : exchanges.length ? '回答已完成' : ''}</span>
               </div>
             </div>
+            {showLatest && (
+              <button className="button-secondary jump-latest" type="button" onClick={jumpToLatest}>
+                <ArrowDown size={18} aria-hidden="true" />
+                回到最新
+              </button>
+            )}
             {workbench.view === 'legacy' ? (
               <p className="readonly-conversation">旧版浏览器记录 · 仅供查阅</p>
             ) : <form className="composer" onSubmit={submitQuestion}>
