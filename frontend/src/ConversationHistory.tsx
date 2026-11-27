@@ -38,7 +38,7 @@ export function ConversationHistory({ conversations, legacyHistory, activeId, ac
       </h2>
       <div className="history-groups">
         {conversations.length > 0 ? renderHistory(conversations, "server")
-          : <p className="history-empty">暂无服务端对话。</p>}
+          : <p className="history-empty">暂无历史对话</p>}
         {legacyHistory.length > 0 && (
           <section className="history-legacy" aria-labelledby="legacy-history-title">
             <h3 id="legacy-history-title">旧版浏览器记录</h3>

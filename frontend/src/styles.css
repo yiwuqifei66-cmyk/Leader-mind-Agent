@@ -36,6 +36,10 @@ body { margin: 0; min-width: 0; }
 button, textarea { font: inherit; }
 button { color: inherit; cursor: pointer; }
 button:disabled { cursor: default; }
+button:enabled {
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease;
+}
+button:enabled:active { box-shadow: inset 0 0 0 1px #102b3633; }
 button:focus-visible, textarea:focus-visible, summary:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
@@ -106,10 +110,10 @@ button > svg { flex: none; }
 .new-conversation {
   display: flex;
   width: calc(100% - 18px);
-  margin: clamp(13px, 1.3vw, 20px) 9px clamp(23px, 2.35vw, 36px);
+  margin: clamp(10px, .9vw, 14px) 9px clamp(15px, 1.55vw, 24px);
   padding: 8px;
   min-height: clamp(46px, 3.61vw, 55px);
-  background: linear-gradient(110deg, #247e76, #187a70);
+  background: linear-gradient(110deg, #ffffff0d, transparent) #187a70;
   box-shadow: inset 0 0 0 1px #0b615a33;
   font-size: clamp(17px, 1.5vw, 23px);
 }
@@ -462,7 +466,7 @@ button > svg { flex: none; }
   color: var(--ink);
   font-size: clamp(14px, 1.25vw, 19px);
 }
-.button-secondary:hover { border-color: var(--green); background: var(--wash); }
+.button-secondary:hover:enabled { border-color: var(--green); background: var(--wash); }
 .jump-latest {
   z-index: 1;
   grid-area: 1 / 1;
@@ -474,7 +478,8 @@ button > svg { flex: none; }
   font-weight: 700;
 }
 .button-primary { padding: 8px 15px; font-size: 15px; }
-.button-primary:hover:enabled, .send-button:hover:enabled, .new-conversation:hover { background: #0a6b62; }
+:is(.button-primary, .send-button, .new-conversation):hover:enabled { background-color: #0a6b62; }
+:is(.button-primary, .send-button, .new-conversation):active:enabled { background-color: #064a43; }
 .button-primary:disabled { opacity: .58; }
 
 .composer {
@@ -624,7 +629,7 @@ button > svg { flex: none; }
   .history-heading svg { width: 15px; height: 15px; }
   .history-list { display: flex; flex-wrap: nowrap; overflow: auto; }
   .history-list li { flex: 0 0 auto; max-width: min(80%, 240px); }
-  .history-entry { min-height: 38px; padding: 5px 9px; font-size: 13px; }
+  .history-entry { padding: 5px 9px; font-size: 13px; }
   .history-empty { padding: 4px; font-size: 13px; }
   .history-groups { display: flex; align-items: center; gap: 5px; }
   .history-groups > .history-list, .history-legacy { flex: 0 0 auto; }
@@ -669,5 +674,6 @@ button > svg { flex: none; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }
+  button:enabled { transition: none; }
   .generating-dot { animation: none; }
 }
