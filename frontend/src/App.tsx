@@ -132,7 +132,7 @@ function ExchangeView({
               </>
             ) : status === 'running' ? (
               streamingText ? <p className="streaming-answer">{streamingText}</p>
-                : <p className="generating"><span className="generating-dot" /> 正在整理回答…</p>
+                : <p className="generating"><span className="generating-dot" aria-hidden="true" /> 正在整理回答…</p>
             ) : text ? <p className="streaming-answer">{text}</p> : <p>回答暂不可用。</p>}
           </section>
           {status === 'completed' && answer && (
@@ -179,8 +179,9 @@ export function App() {
   const streaming = exchanges.find((exchange) => exchange.status === 'running')
   const streamingText = useStreamingText(streaming?.runId, streaming?.text ?? '', streaming?.restoredCharacters ?? 0)
   const isGenerating = workbench.isSending
-  const localPracticeAllowed = workbench.view === 'practice' || requestsPractice(draft.trim())
-  const sendDisabled = isGenerating || (!localPracticeAllowed && (
+  const questionToSend = draft.trim()
+  const localPracticeAllowed = workbench.view === 'practice' || requestsPractice(questionToSend)
+  const sendDisabled = !questionToSend || isGenerating || (!localPracticeAllowed && (
     workbench.connection !== 'ready' || workbench.detailLoading || Boolean(workbench.detailError) || workbench.hasUnacceptedQuestion
   ))
   const citations = new Map<string, CitationReference>()
@@ -254,8 +255,7 @@ export function App() {
   }
 
   function send() {
-    const question = draft.trim()
-    if (!question || sendDisabled || !workbench.sendQuestion(question)) return
+    if (sendDisabled || !workbench.sendQuestion(questionToSend)) return
     stickToBottom.current = true
     setDraft('')
   }
@@ -414,7 +414,7 @@ export function App() {
                 maxLength={6000}
                 rows={1}
               />
-              <button type="submit" className="send-button" disabled={sendDisabled} aria-disabled={!draft.trim() || sendDisabled}>
+              <button type="submit" className="send-button" disabled={sendDisabled}>
                 <Send aria-hidden="true" size={28} />
                 {isGenerating ? '生成中' : '发送'}
               </button>

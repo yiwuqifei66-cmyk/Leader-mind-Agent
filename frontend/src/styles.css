@@ -389,7 +389,17 @@ button > svg { flex: none; }
 }
 .answer-followup p { margin: 0; font-size: var(--body-size); line-height: 1.6; }
 .generating { display: flex; gap: 9px; align-items: center; margin: 0; color: var(--subtle); font-size: 16px; }
-.generating-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--green); }
+.generating-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--green);
+  animation: generating-pulse 1.6s ease-in-out infinite;
+}
+@keyframes generating-pulse {
+  50% { transform: scale(.72); opacity: .5; }
+}
 .streaming-answer { margin: 0; font-size: var(--body-size); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer-error, .workbench-notice { display: grid; justify-items: start; gap: 8px; font-size: 15px; }
 .answer-error p, .workbench-notice p { margin: 0; }
@@ -475,9 +485,7 @@ button > svg { flex: none; }
   font-size: clamp(17px, 1.67vw, 25px);
   white-space: nowrap;
 }
-.send-button:disabled { background: #567a75; }
-.send-button[aria-disabled="true"]:enabled { cursor: default; }
-.send-button[aria-disabled="true"]:enabled:hover { background: var(--green-dark); }
+.send-button:disabled { border-color: var(--line); background: #edf1f3; color: var(--subtle); }
 
 .chat-transcript:has(.empty-chat) {
   display: flex;
@@ -634,4 +642,5 @@ button > svg { flex: none; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }
+  .generating-dot { animation: none; }
 }
