@@ -65,7 +65,10 @@ function CitationRow({
         <strong>{citation.title}</strong>
         <span>{citation.section}</span>
       </span>
-      <ChevronRight className="citation-arrow" size={24} aria-hidden="true" />
+      <span className="citation-action">
+        查看原文
+        <ChevronRight size={17} aria-hidden="true" />
+      </span>
     </button>
   )
 }

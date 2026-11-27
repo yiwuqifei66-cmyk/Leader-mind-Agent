@@ -411,6 +411,7 @@ button > svg { flex: none; }
 
 .citation-row {
   display: grid;
+  grid-template-areas: "icon text action";
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: clamp(10px, 1.17vw, 18px);
@@ -424,6 +425,7 @@ button > svg { flex: none; }
 }
 .citation-row:hover { border-color: #93b5bf; background: #edf5f8; }
 .citation-icon {
+  grid-area: icon;
   display: grid;
   place-items: center;
   width: clamp(39px, 3.48vw, 53px);
@@ -433,10 +435,19 @@ button > svg { flex: none; }
   color: var(--blue);
 }
 .citation-icon svg { width: 60%; height: auto; }
-.citation-text { display: grid; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
+.citation-text { grid-area: text; display: grid; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
 .citation-text strong { font-size: clamp(16px, 1.44vw, 22px); line-height: 1.34; }
 .citation-text span { color: var(--subtle); font-size: clamp(13px, 1.22vw, 18px); }
-.citation-arrow { color: var(--subtle); }
+.citation-action {
+  grid-area: action;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--green-dark);
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+}
 .answer-actions { display: flex; flex-wrap: wrap; gap: clamp(9px, 1.05vw, 16px); }
 .button-secondary {
   display: inline-flex;
@@ -646,10 +657,14 @@ button > svg { flex: none; }
   :root { --avatar-size: 32px; --chat-gap: 9px; --chat-pad: 12px; }
   .question-bubble { padding-inline: 12px; }
   .answer-card h2 { font-size: 20px; }
-  .citation-row { gap: 8px; padding-inline: 10px; }
+  .citation-row {
+    grid-template-areas: "icon text" ". action";
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 4px 8px;
+    padding-inline: 10px;
+  }
   .citation-icon { width: 34px; }
   .citation-text strong { text-wrap: balance; }
-  .citation-arrow { width: 17px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
