@@ -540,12 +540,12 @@ export function App() {
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={typeQuestion}
-                placeholder="输入你的问题，也可以补充当前情况"
+                placeholder="输入问题…"
                 maxLength={6000}
                 rows={1}
               />
               <button type="submit" className="send-button" disabled={sendDisabled}>
-                <Send aria-hidden="true" size={28} />
+                <Send aria-hidden="true" size={20} />
                 {isGenerating ? '生成中' : '发送'}
               </button>
             </form>}

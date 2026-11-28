@@ -518,35 +518,42 @@ button > svg { flex: none; }
 .button-primary:disabled { opacity: .58; }
 
 .composer {
+  --composer-control-height: 50px;
   grid-row: 3;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(85px, 10.55vw, 159px);
+  grid-template-columns: minmax(0, 1fr) 96px;
   align-items: end;
-  gap: clamp(9px, .94vw, 14px);
-  padding: 14px clamp(16px, 1.84vw, 28px) clamp(17px, 2.24vw, 34px) clamp(18px, 2.2vw, 33px);
+  gap: 10px;
+  padding: 12px var(--chat-pad) clamp(14px, 2vw, 28px);
   background: var(--paper);
 }
 .composer textarea {
   display: block;
   width: 100%;
-  height: clamp(52px, 4.71vw, 71px);
   min-width: 0;
+  min-height: var(--composer-control-height);
+  max-height: 146px;
+  field-sizing: content;
   resize: none;
-  padding: clamp(13px, 1.27vw, 19px) clamp(13px, 1.64vw, 25px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: 12px 14px;
   border: 1px solid var(--line-strong);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--paper);
   color: var(--ink);
   caret-color: var(--green-dark);
-  font-size: clamp(16px, 1.48vw, 22px);
-  line-height: 1.38;
+  font-size: 16px;
+  line-height: 24px;
 }
 .composer textarea::placeholder { color: #526979; opacity: 1; }
 .composer textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .send-button {
-  min-height: clamp(50px, 4.48vw, 68px);
-  margin-bottom: 1px;
-  font-size: clamp(17px, 1.67vw, 25px);
+  min-height: var(--composer-control-height);
+  gap: 6px;
+  padding-inline: 8px;
+  border-radius: 12px;
+  font-size: 16px;
   white-space: nowrap;
 }
 .send-button:disabled { border-color: var(--line); background: #edf1f3; color: var(--subtle); }
