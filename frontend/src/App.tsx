@@ -16,6 +16,7 @@ import {
   PanelRight,
   Plus,
   Send,
+  Settings,
   UserRound,
 } from 'lucide-react'
 import { requestsPractice } from './demo'
@@ -202,7 +203,7 @@ function ExchangeView({
 export function App({ initialPreferences }: { initialPreferences: WorkbenchPreferences }) {
   const workbench = useWorkbench()
   const [preferences, setPreferences] = useState(initialPreferences)
-  const [personalCenterOpen, setPersonalCenterOpen] = useState(false)
+  const [personalCenterSection, setPersonalCenterSection] = useState<'profile' | 'settings' | null>(null)
   const { nickname, rememberSidebars, theme, sidebars } = preferences
   const { sidebarOpen, sidebarWidth, referenceOpen, referenceWidth } = sidebars
   const [draft, setDraft] = useState('')
@@ -421,7 +422,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
 
   return (
     <div className="workbench" onKeyDown={(event) => {
-      if (event.key === 'Escape' && referenceOpen && !feedbackMessageId && !personalCenterOpen) {
+      if (event.key === 'Escape' && referenceOpen && !feedbackMessageId && !personalCenterSection) {
         event.preventDefault()
         closeReferencePanel()
       }
@@ -462,16 +463,6 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
             <PanelRight size={18} aria-hidden="true" />
             <span className="panel-toggle-label">资料栏</span>
           </button>
-          <button
-            className="panel-toggle personal-toggle"
-            type="button"
-            aria-label="个人中心"
-            aria-haspopup="dialog"
-            title="个人中心"
-            onClick={() => setPersonalCenterOpen(true)}
-          >
-            <UserRound size={20} aria-hidden="true" />
-          </button>
         </div>
       </header>
 
@@ -489,6 +480,29 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
               activeKind={workbench.view}
               onOpen={openConversation}
             />
+            <footer className="sidebar-footer">
+              <button
+                className="sidebar-profile"
+                type="button"
+                aria-label={`个人中心：${nickname}`}
+                aria-haspopup="dialog"
+                title={`个人中心：${nickname}`}
+                onClick={() => setPersonalCenterSection('profile')}
+              >
+                <span className="personal-avatar"><UserRound size={18} aria-hidden="true" /></span>
+                <span className="sidebar-nickname">{nickname}</span>
+              </button>
+              <button
+                className="sidebar-settings"
+                type="button"
+                aria-label="设置"
+                aria-haspopup="dialog"
+                title="设置"
+                onClick={() => setPersonalCenterSection('settings')}
+              >
+                <Settings size={20} aria-hidden="true" />
+              </button>
+            </footer>
           </aside>
           {sidebarOpen && (
             <PanelResizeHandle side="left" panelId={conversationSidebarId} label="调整对话栏宽度" width={sidebarWidth} limits={sidebarLimits} onResize={(width) => updateSidebarLayout({ sidebarWidth: width })} />
@@ -620,15 +634,16 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
       </div>
 
       <div className={toast ? 'toast' : 'sr-only'} role="status">{toast?.message}</div>
-      {personalCenterOpen && (
+      {personalCenterSection && (
         <PersonalCenter
+          initialSection={personalCenterSection}
           nickname={nickname}
           rememberSidebars={rememberSidebars}
           theme={theme}
           onSaveNickname={(value) => setPreferences((current) => ({ ...current, nickname: value }))}
           onRememberSidebars={(value) => setPreferences((current) => ({ ...current, rememberSidebars: value }))}
           onChangeTheme={(value) => setPreferences((current) => ({ ...current, theme: value }))}
-          onClose={() => setPersonalCenterOpen(false)}
+          onClose={() => setPersonalCenterSection(null)}
         />
       )}
       {feedbackMessageId && <FeedbackDialog onClose={() => setFeedbackMessageId(null)} onSubmit={submitFeedback} />}

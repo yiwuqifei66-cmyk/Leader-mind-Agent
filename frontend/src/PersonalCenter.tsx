@@ -1,11 +1,12 @@
 import { Moon, Sun, UserRound } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { WorkbenchDialog } from './WorkbenchDialogs'
 import { nicknameLimit } from './workbenchPreferences'
 import type { WorkbenchTheme } from './workbenchPreferences'
 
 interface PersonalCenterProps {
+  initialSection: 'profile' | 'settings'
   nickname: string
   rememberSidebars: boolean
   theme: WorkbenchTheme
@@ -21,6 +22,7 @@ const themes = [
 ] as const
 
 export function PersonalCenter({
+  initialSection,
   nickname,
   rememberSidebars,
   theme,
@@ -33,6 +35,7 @@ export function PersonalCenter({
   const themeGroup = useId()
   const rememberLabel = useId()
   const rememberDescription = useId()
+  const memorySwitch = useRef<HTMLInputElement>(null)
   const [nicknameDraft, setNicknameDraft] = useState(nickname)
   const [nicknameSaved, setNicknameSaved] = useState(false)
   const normalizedNickname = nicknameDraft.trim()
@@ -47,7 +50,7 @@ export function PersonalCenter({
   }
 
   return (
-    <WorkbenchDialog title="个人中心" onClose={onClose}>
+    <WorkbenchDialog title="个人中心" onClose={onClose} initialFocus={initialSection === 'settings' ? memorySwitch : undefined}>
       <section className="personal-profile" aria-label="个人信息">
         <div className="personal-identity">
           <span className="personal-avatar"><UserRound size={24} aria-hidden="true" /></span>
@@ -80,6 +83,7 @@ export function PersonalCenter({
           <span id={rememberDescription}>刷新后恢复两侧栏的宽度和展开状态。</span>
         </span>
         <input
+          ref={memorySwitch}
           className="personal-switch"
           type="checkbox"
           role="switch"
