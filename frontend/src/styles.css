@@ -397,7 +397,12 @@ button > svg { flex: none; }
   font-size: var(--body-size);
   line-height: 1.48;
 }
-.answer-stack { display: grid; gap: clamp(12px, 1.37vw, 21px); min-width: 0; }
+.answer-stack {
+  display: grid;
+  gap: clamp(12px, 1.37vw, 21px);
+  min-width: 0;
+  container: answer-stack / inline-size;
+}
 .answer-card {
   padding: clamp(18px, 1.55vw, 24px) clamp(17px, 1.62vw, 25px) clamp(20px, 2.15vw, 33px);
   border: 1px solid var(--line);
@@ -529,6 +534,15 @@ button > svg { flex: none; }
 }
 .citation-action svg { transition: transform .18s var(--motion-ease); }
 .citation-row:is(:hover, :focus-visible) .citation-action svg { transform: translateX(2px); }
+@container answer-stack (max-width: 300px) {
+  .citation-row {
+    grid-template-areas: "icon text" ". action";
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 5px;
+    padding-inline: 10px;
+  }
+  .citation-action { justify-self: start; }
+}
 .answer-actions { display: flex; flex-wrap: wrap; gap: clamp(9px, 1.05vw, 16px); }
 .button-secondary {
   display: inline-flex;
