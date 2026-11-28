@@ -1,7 +1,7 @@
-import { createConfiguredModel } from './agent/model-client.js'
 import { createApp } from './app.js'
+import { loadWorkbenchModel } from './model-config.js'
 
-const app = createApp({ logger: true, model: createConfiguredModel() })
+const app = createApp({ logger: true, model: loadWorkbenchModel() })
 
 async function shutdown() {
   try {

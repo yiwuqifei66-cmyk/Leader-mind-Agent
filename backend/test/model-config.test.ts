@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import type { ModelClient } from '../src/agent/model-client.js'
+import { createApp } from '../src/app.js'
+import type { Run, Submission } from '../src/contracts.js'
+import { openDatabase } from '../src/database.js'
+import { KnowledgeStore } from '../src/knowledge.js'
+import { loadWorkbenchModel } from '../src/model-config.js'
+
+function modelConfigFixture(t: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), 'leader-model-config-'))
+  const configFile = join(directory, 'model.env')
+  const warnings: string[] = []
+  const env: NodeJS.ProcessEnv = {}
+  t.after(() => {
+    rmSync(configFile, { force: true })
+    rmdirSync(directory)
+  })
+  return {
+    directory,
+    configFile,
+    warnings,
+    env,
+    load: (override: NodeJS.ProcessEnv = env) => loadWorkbenchModel({
+      configFile, env: override, warn: (message) => warnings.push(message),
+    }),
+  }
+}
+
+test('a missing or blank local model file keeps the default without a warning', (t) => {
+  const fixture = modelConfigFixture(t)
+  assert.equal(fixture.load(), undefined)
+  writeFileSync(fixture.configFile, '')
+  assert.equal(fixture.load(), undefined)
+  writeFileSync(fixture.configFile, '# Optional model settings\r\n  \r\n', 'utf8')
+  assert.equal(fixture.load(), undefined)
+  assert.deepEqual(fixture.warnings, [])
+})
+
+async function askWorkbench(model: ModelClient | undefined) {
+  const db = openDatabase(':memory:')
+  const app = createApp({ db, model, chunkDelay: 0 })
+  try {
+    const sample = new URL('../fixtures/knowledge/consultation-review.v1.md', import.meta.url)
+    new KnowledgeStore(db).importMarkdown(readFileSync(sample, 'utf8'))
+    const session = await app.inject({ method: 'POST', url: '/api/workbench/session' })
+    const cookie = String(session.headers['set-cookie']).split(';')[0]
+    assert.ok(cookie)
+    const id = randomUUID()
+    const headers = { cookie }
+    await app.inject({ method: 'POST', url: '/api/conversations', headers, payload: { id } })
+    const sent = await app.inject({
+      method: 'POST', url: `/api/conversations/${id}/messages`, headers,
+      payload: { requestId: randomUUID(), question: '预约试听前要核对什么？' },
+    })
+    assert.equal(sent.statusCode, 202)
+    const { runId } = sent.json<Submission>()
+    const events = await app.inject({ url: `/api/runs/${runId}/events`, headers })
+    assert.match(events.body, /event: final/u)
+    const result = await app.inject({ url: `/api/runs/${runId}`, headers })
+    const run = result.json<Run>()
+    assert.equal(run.status, 'completed')
+    assert.equal(run.answer?.kind, 'answered')
+    const citation = run.answer?.citations[0]
+    assert.equal(citation?.documentId, 'consultation-review')
+    assert.equal(citation?.version, '1')
+    assert.equal(citation?.passageId, 'p1')
+    return events.body
+  } finally {
+    await app.close()
+    db.close()
+  }
+}
+
+test('file errors warn without secrets and keep the workbench usable', async (t) => {
+  const fixture = modelConfigFixture(t)
+  const secret = 'synthetic-file-secret'
+  writeFileSync(fixture.configFile, `WORKBENCH_MODEL_API_KEY=${secret}\n`, 'utf8')
+  assert.equal(fixture.load(), undefined)
+  assert.match(fixture.warnings.at(-1) ?? '', /缺少 WORKBENCH_MODEL_URL、WORKBENCH_MODEL_ID/u)
+
+  writeFileSync(fixture.configFile, [
+    `WORKBENCH_MODEL_URL=https://user:${secret}@example.test/v1/chat/completions`,
+    'WORKBENCH_MODEL_ID=fixture',
+    `WORKBENCH_MODEL_API_KEY=${secret}`,
+  ].join('\n'), 'utf8')
+  const model = fixture.load()
+  assert.equal(model, undefined)
+  assert.match(fixture.warnings.at(-1) ?? '', /配置无效.*本地规则/u)
+  assert.ok(!(await askWorkbench(model)).includes(secret))
+
+  writeFileSync(fixture.configFile, Buffer.from([0xff]))
+  assert.equal(fixture.load(), undefined)
+  assert.match(fixture.warnings.at(-1) ?? '', /UTF-8/u)
+
+  const unreadable = loadWorkbenchModel({
+    configFile: fixture.directory, env: {}, warn: (message) => fixture.warnings.push(message),
+  })
+  assert.equal(unreadable, undefined)
+  assert.match(fixture.warnings.at(-1) ?? '', /无法读取/u)
+  assert.ok(fixture.warnings.every((message) => !message.includes(secret)))
+})
+
+test('file settings take effect at startup and PowerShell settings override them as a group', async (t) => {
+  const fixture = modelConfigFixture(t)
+  const calls: Array<{ path?: string; model: string; authorization?: string }> = []
+  const server = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    calls.push({ path: request.url, model: body.model, authorization: request.headers.authorization })
+    const { passages } = JSON.parse(body.messages[1].content)
+    const { referenceId, quotes } = passages[0]
+    response.setHeader('content-type', 'application/json')
+    response.end(JSON.stringify({
+      choices: [{ finish_reason: 'stop', message: {
+        content: JSON.stringify({ steps: [{ referenceId, quote: quotes[0] }] }),
+      } }],
+    }))
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  t.after(() => new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve())
+  }))
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const endpoint = `http://127.0.0.1:${address.port}`
+  const fileKey = 'synthetic-file-key'
+  writeFileSync(fixture.configFile, '\uFEFF' + [
+    `WORKBENCH_MODEL_URL=${endpoint}/file/chat/completions`,
+    'WORKBENCH_MODEL_ID=file-model',
+    `WORKBENCH_MODEL_API_KEY=${fileKey}`,
+    'WORKBENCH_EXTRA_SETTING=synthetic',
+  ].join('\r\n'), 'utf8')
+
+  const fileModel = fixture.load()
+  assert.ok(fileModel)
+  assert.deepEqual(fixture.env, {})
+  assert.ok(!(await askWorkbench(fileModel)).includes(fileKey))
+  assert.deepEqual(calls[0], {
+    path: '/file/chat/completions', model: 'file-model', authorization: `Bearer ${fileKey}`,
+  })
+  assert.throws(() => fixture.load({ WORKBENCH_MODEL_ID: 'partial-shell-model' }), /WORKBENCH_MODEL_URL/u)
+  const shellModel = fixture.load({
+    WORKBENCH_MODEL_URL: `${endpoint}/shell/chat/completions`,
+    WORKBENCH_MODEL_ID: 'shell-model',
+  })
+  assert.ok(shellModel)
+  await askWorkbench(shellModel)
+  assert.deepEqual(calls[1], {
+    path: '/shell/chat/completions', model: 'shell-model', authorization: undefined,
+  })
+
+  writeFileSync(fixture.configFile, [
+    `WORKBENCH_MODEL_URL=${endpoint}/updated/chat/completions`,
+    'WORKBENCH_MODEL_ID=updated-model',
+  ].join('\n'), 'utf8')
+  const restartedModel = fixture.load()
+  assert.ok(restartedModel)
+  await askWorkbench(fileModel)
+  await askWorkbench(restartedModel)
+  assert.deepEqual(calls.slice(2), [calls[0], {
+    path: '/updated/chat/completions', model: 'updated-model', authorization: undefined,
+  }])
+  assert.deepEqual(fixture.warnings, [])
+})

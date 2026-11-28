@@ -23,7 +23,7 @@ npm run dev
 
 ## 可选模型接入
 
-默认使用本地确定性 Agent，所有资料查询均在本机完成。需要对接模型时，在启动服务的 PowerShell 进程中配置以下变量。
+默认使用本地规则答复，资料查询在本机完成。要接入模型，请在仓库根目录创建 UTF-8 文件 `.data/model.env`，填写以下配置。该文件由 Git 忽略，仅供后端启动时读取。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -31,7 +31,16 @@ npm run dev
 | `WORKBENCH_MODEL_ID` | 模型服务识别的模型 ID。 |
 | `WORKBENCH_MODEL_API_KEY` | 仅后端使用的模型接口密钥。访问非回环地址时必填。 |
 
-启用时必须同时配置 URL 和模型 ID。模型端点应支持 Chat Completions 的 JSON Schema 结构化输出。以下示例用于已启动兼容服务的本机，模型 ID 请替换为服务识别的值。
+启用时必须同时配置 URL 和模型 ID。模型端点应支持 Chat Completions 的 JSON Schema 结构化输出。以下是本机模型服务的 `.data/model.env` 示例，请填入实际地址和模型 ID。使用远程模型时，在本机文件中另加 `WORKBENCH_MODEL_API_KEY`。
+
+```dotenv
+WORKBENCH_MODEL_URL=http://127.0.0.1:8080/v1/chat/completions
+WORKBENCH_MODEL_ID=your-local-model-id
+```
+
+保存文件后，下次启动后端时生效。文件缺失或为空时使用本地规则。文件无法读取或配置无效时，终端会提示问题并继续使用本地规则，提示中不会显示密钥。
+
+也可以沿用现有的 PowerShell 方式。三项模型变量中任一项非空时，后端只使用 PowerShell 中的整组配置。缺项时沿用原有校验错误，文件不会补齐环境变量。下面是本机服务示例。
 
 ```powershell
 $env:WORKBENCH_MODEL_URL = 'http://127.0.0.1:8080/v1/chat/completions'
@@ -40,7 +49,7 @@ Remove-Item Env:WORKBENCH_MODEL_API_KEY -ErrorAction SilentlyContinue
 npm run dev
 ```
 
-模型模式会向配置的服务发送当前问题、必要上下文和本次检索的资料片段。对接远端时使用允许发给该模型服务的资料。恢复默认模式时先停止服务，再删除下列环境变量并重启。
+模型模式会向配置的服务发送当前问题、必要上下文和本次检索的资料片段。对接远端时使用允许发给该模型服务的资料。要恢复本地规则，先停后端，移走或清空 `.data/model.env`，删除下列模型环境变量，再重新启动。
 
 ```powershell
 Remove-Item Env:WORKBENCH_MODEL_URL, Env:WORKBENCH_MODEL_ID, Env:WORKBENCH_MODEL_API_KEY -ErrorAction SilentlyContinue
@@ -73,5 +82,5 @@ npm test
 
 - 页面打不开时，先查看 Vite 输出的地址与端口。页面打开但 API 请求失败时，检查后端启动日志和端口 `3001`。
 - 发生资料查询失败时，核对导入命令结果、数据库路径与当前服务的配置。Agent 内部接口鉴权失败时，核对两边的令牌配置及运行是否仍处于 `running`。
-- 已启用模型时，如遇启动或生成失败，核对端点、模型 ID、密钥和模型服务日志。使用本地脱敏资料复测模型的返回结构及引用。
+- 如果终端提示配置文件回退，核对 `.data/model.env` 的内容和编码。若提示 PowerShell 配置不完整，清除残留的模型环境变量或补齐整组。连接错误和服务端鉴权失败会在实际生成时出现，可用脱敏资料复测结构化输出及引用。
 - 本地开发库由一个后端实例使用。备份时先停止后端并确认资料导入已经结束，再复制 SQLite 数据文件。恢复时将配置指向恢复副本，再重启并核对原有对话与引用。
