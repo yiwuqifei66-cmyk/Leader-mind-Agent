@@ -1,7 +1,7 @@
 import type { AgentInput } from '../contracts.js'
 
 type Intent = 'method' | 'trial_rule' | 'actual_record'
-type Scene = 'trial' | 'review_relation' | 'handover' | 'training' | 'refund' | 'schedule' | 'profile' | 'general'
+type Scene = 'trial' | 'review_relation' | 'handover' | 'morning_reading' | 'training' | 'refund' | 'schedule' | 'profile' | 'general'
 export type Format = 'online' | 'offline'
 type Conditions = { campus?: string; format?: Format }
 
@@ -15,14 +15,16 @@ export interface AgentContext extends Conditions {
   fallbackQuery: string
 }
 
-const trial = /咨询|试听|公开课|试课|试(?:一|1)节课|先听(?:一|1)节|体验(?:一|1)?(?:节)?课|课程介绍/
+const trial = /咨询|试听|公开课|试课|试(?:一|1)节课|先听(?:一|1)节|体验(?:(?:一|1)节课?|(?:一|1)?课)|课程介绍/
 const review = /咨询审核|公开课审核|试听审核|两道审核|两次审核/
 const training = /后备教务|新人|培养|带教|演练|情景练习|实操|评分|考核|独立(?:开展|做|处理)|转正/
-const correction = /更正|纠正|说错|其实|应该是|不是|改成|改为|改到|换成|换到|换为|改线上|改线下|实际是|(?:改|换)[\p{Script=Han}a-z\d]{1,8}校区/iu
+const correction = /更正|纠正|说错|其实|应该是|不是|改成|改为|改到|换成|换到|换为|改(?:线上|线下|远程)|实际是|(?:改|换)[\p{Script=Han}a-z\d]{1,8}校区/iu
+const morningReading = /晨读|带读/u
 const fallbackTerms: Record<Scene, string> = {
   trial: '公开课审核 试听名额 课程介绍 预约核对',
   review_relation: '咨询审核 公开课审核 各查什么 交接 确认岗位',
   handover: '试听交接 已说明课程 学员顾虑 待核实 负责岗位 接手',
+  morning_reading: '晨读 带读 交接 到课 记录',
   training: '后备教务 新人培养 模拟演练 独立开展 咨询审核 实操口径',
   refund: '退款审核 退费材料 审批 节点 核实流程',
   schedule: '教务排班 班次确认 开班交接 课程安排',
@@ -37,6 +39,7 @@ function getScene(question: string): Scene {
   if (/退款|退费/.test(question)) return 'refund'
   if (/排班|分班|编班|开班|调班|入班/.test(question)) return 'schedule'
   if (training.test(question)) return 'training'
+  if (morningReading.test(question)) return 'morning_reading'
   if (/交接|移交|接手|转交/.test(question)) return 'handover'
   if (/学员档案|学生档案|学员信息|学生信息|学生画像|学员画像/.test(question)) return 'profile'
   if (trial.test(question)) return 'trial'
@@ -56,6 +59,7 @@ function isActualRecord(question: string): boolean {
   }
   if (!entity.test(question)) return false
   if (person.test(question) && status.test(question)) return true
+  if (/(?:哪些|哪几|多少)(?:笔|件|个)?(?:退款|退费)(?:单|申请|记录)?(?:已经|目前|还)?(?:超时|逾期|未处理|没处理)/u.test(question)) return true
   return !/流程|制度|政策|规定|办法|规则|审核标准|判断标准|处理步骤|材料清单|表单模板/.test(question)
     && lookup.test(question)
 }
@@ -80,16 +84,23 @@ export function getCampus(question: string): string | undefined {
     ?? /^(?:是|选|改为|改成|换到)?\s*([东西南北中a-z]区)[。！!\s]*$/i.exec(question)?.[1]
 }
 
-function getFormat(question: string): Format | undefined {
-  const selected = Array.from(question.matchAll(/(?:改(?:为|成|做)?|换(?:为|成|做)?|更正为|而是|实际是|确定为)\s*(线上|线下)/g)).at(-1)?.[1]
-  if (selected) return selected === '线上' ? 'online' : 'offline'
+const onlineWords = /线上|远程/gu
+const offlineWords = /线下|到店/gu
 
-  const mentions = Array.from(question.matchAll(/线上|线下/g)).filter((match) =>
+function mentionedFormat(word: string): Format {
+  return word === '线上' || word === '远程' ? 'online' : 'offline'
+}
+
+function getFormat(question: string): Format | undefined {
+  const selected = Array.from(question.matchAll(/(?:改(?:为|成|做)?|换(?:为|成|做)?|更正为|而是|实际是|确定为)\s*(线上|线下|远程|到店)/g)).at(-1)?.[1]
+  if (selected) return mentionedFormat(selected)
+
+  const mentions = Array.from(question.matchAll(/线上|线下|远程|到店/g)).filter((match) =>
     !/(?:不是|并非|不做|不走|不要|不考虑)\s*$/.test(question.slice(0, match.index)),
   )
-  const formats = new Set(mentions.map(([word]) => word))
+  const formats = new Set(mentions.map(([word]) => mentionedFormat(word)))
   if (formats.size !== 1) return undefined
-  return formats.has('线上') ? 'online' : 'offline'
+  return formats.has('online') ? 'online' : 'offline'
 }
 
 function getConditions(question: string): Conditions {
@@ -104,7 +115,7 @@ function isConditionReply(question: string): boolean {
   }
   const detail = campus ? question.replaceAll(campus, '') : question
   return detail
-    .replace(/(?:[\p{Script=Han}a-z\d]{1,12})校区|[东西南北中a-z]区|校区|线上|线下|试听|试课|公开课|场景|(?:试听|授课)?形式|模式|这次|此次|本次|原来|之前|(?:我(?:刚才?)?)?说错了|刚才|更正|纠正|补充|谢谢|好的|实际|其实|应该|不是|不对|而是|我是说|我在|我选|选|改(?:成|为|到)?|换(?:成|为|到)?|是|为|在|用|的|和|呢|了|哈/giu, '')
+    .replace(/(?:[\p{Script=Han}a-z\d]{1,12})校区|[东西南北中a-z]区|校区|线上|线下|远程|到店|试听|试课|公开课|场景|(?:试听|授课)?形式|模式|这次|此次|本次|原来|之前|(?:我(?:刚才?)?)?说错了|刚才|更正|纠正|补充|谢谢|好的|实际|其实|应该|不是|不对|而是|我是说|我在|我选|选|改(?:成|为|到(?!店))?|换(?:成|为|到(?!店))?|是|为|在|用|的|和|呢|了|哈/giu, '')
     .replace(/[\p{P}\p{Z}\s]/gu, '') === ''
 }
 
@@ -127,7 +138,7 @@ function topicTrail(input: AgentInput, question: string): string[] {
   return [question]
 }
 
-const bookingQuestion = /(?:能(?:不能|否)?|可(?:不可以|以|否)?|是否(?:能|可以))\s*(?:直接)?(?:排|安排|预约|办)|直接(?:排|安排|预约)(?:吗|行吗|可以吗)/u
+const bookingQuestion = /(?:能(?:不能|否)?|可(?:不可以|以|否)?|是否(?:能|可以))\s*(?:直接|先)?(?:排|安排|预约|办|(?:占|留)(?:一?个)?(?:位|名额))|直接(?:排|安排|预约)(?:吗|行吗|可以吗)/u
 
 function asksTrialRule(question: string, campus?: string): boolean {
   if (bookingQuestion.test(question) || /(?:要不要|需不需要|是否需要|是否要|要|需要|用不用)先?(?:审批|审核)|走什么审批|审批后才能/.test(question)) return true
@@ -162,7 +173,7 @@ export function prepareContext(input: AgentInput): AgentContext {
     searchQuestion = searchQuestion.replaceAll(original.campus, conditions.campus)
   }
   if (original.format && conditions.format && original.format !== conditions.format) {
-    searchQuestion = searchQuestion.replaceAll(formatLabel(original.format), format)
+    searchQuestion = searchQuestion.replace(original.format === 'online' ? onlineWords : offlineWords, format)
   }
   const details = [conditions.campus, format].filter((value): value is string => Boolean(value))
   const trialAliases = scene === 'trial' && !/试听|咨询审核|公开课/.test(topicQuestion) ? '预约试听 咨询审核' : ''

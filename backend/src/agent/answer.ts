@@ -144,7 +144,12 @@ export async function generateAnswer(
   }
   signal.throwIfAborted()
 
-  if (!evidence.length) return { kind: 'insufficient', title: '现有资料不足', steps: [noEvidenceStep], referenceIds: [] }
+  if (!evidence.length) {
+    const gap = context.scene === 'morning_reading'
+      ? '现有资料缺少晨读或带读的处理依据。请向负责该环节的岗位核实流程、交接要求和记录方式。'
+      : noEvidenceStep
+    return { kind: 'insufficient', title: '现有资料不足', steps: [gap], referenceIds: [] }
+  }
   const source = passages.find((hit) => hit.referenceId === evidence[0]?.referenceId)
   const title = context.scene === 'trial' ? '预约试听前的核对清单' : source?.section.slice(0, 160) || '教务处理参考'
   return makeAnswer('answered', title, evidence, passages)

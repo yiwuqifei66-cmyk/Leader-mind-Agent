@@ -15,6 +15,7 @@ const sceneEvidence = {
   trial: /(?:预约|安排|线上|线下)试听|试听(?:预约|前|条件|名额|核对|审批)|咨询审核/,
   review_relation: /审核.{0,16}(?:关系|衔接|区别|区分|独立步骤)|两道审核/,
   handover: /交接|移交|接手/,
+  morning_reading: /晨读|带读/,
   training: /新人|带教|后备|演练|实操/,
   refund: /退款|退费/,
   schedule: /排班|开班|分班/,

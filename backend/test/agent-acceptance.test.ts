@@ -13,13 +13,14 @@ import { KnowledgeStore } from '../src/knowledge.js'
 const sampleNames = ['consultation-review.v1', 'notes.v1', 'training.v1']
 const preparationReference = 'consultation-review/1/p1'
 
-function acceptanceSession(t: TestContext, fixtures = sampleNames) {
+function acceptanceSession(t: TestContext, fixtures = sampleNames, extraMarkdown: string[] = []) {
   const db = openDatabase(':memory:')
   t.after(() => db.close())
   const store = new KnowledgeStore(db)
   for (const name of fixtures) {
     store.importMarkdown(readFileSync(new URL(`../fixtures/knowledge/${name}.md`, import.meta.url), 'utf8'))
   }
+  for (const markdown of extraMarkdown) store.importMarkdown(markdown)
 
   const history: AgentInput['history'] = []
   const searches: { query: string; matches: { id: string; status: SearchMatch['status']; scope?: SearchMatch['scope'] }[] }[] = []
@@ -57,16 +58,15 @@ type Case = {
   references: string[]
   text?: RegExp
   noSearch?: boolean
-  baselineGap?: string
 }
 
 const cases: Case[] = [
   { name: 'standard checklist', question: '预约试听前要核对什么？', kind: 'answered', scene: 'trial',
     references: [preparationReference], text: /学习目标/ },
   { name: 'colloquial trial preparation', question: '家长想先体验一节，有啥要先确认的？', kind: 'answered', scene: 'trial',
-    references: [preparationReference], text: /学习目标/, baselineGap: 'Classifies as general and cites the trial handover' },
+    references: [preparationReference], text: /学习目标/ },
   { name: 'morning reading handover without material', question: '晨读交接时要核对什么？', kind: 'insufficient',
-    references: [], baselineGap: 'Answers with the trial handover passage' },
+    scene: 'morning_reading', references: [], text: /缺少晨读或带读的处理依据/ },
   { name: 'only samples for a scoped booking decision', question: '武汉校区线上试听能直接排吗？', kind: 'insufficient',
     scene: 'trial', references: [preparationReference], text: /核实现行审批口径/ },
   { name: 'refund method without material', question: '退费要核对哪些材料？按什么标准判断超时？', kind: 'insufficient',
@@ -74,11 +74,11 @@ const cases: Case[] = [
   { name: 'individual refund status', question: '这笔退费到哪一步了？', kind: 'needs_verification',
     references: [], text: /退款申请及审批记录/, noSearch: true },
   { name: 'overdue refund records', question: '今天哪些退款单超时了？', kind: 'needs_verification',
-    references: [], text: /退款申请及审批记录/, noSearch: true, baselineGap: 'Classifies as a method question' },
+    references: [], text: /退款申请及审批记录/, noSearch: true },
 ]
 
 for (const example of cases) {
-  test(`Agent acceptance: ${example.name}`, { todo: example.baselineGap }, async (t) => {
+  test(`Agent acceptance: ${example.name}`, async (t) => {
     const { result, trace, text } = await acceptanceSession(t)(example.question)
     const diagnostics = JSON.stringify(trace)
     assert.equal(result.kind, example.kind, diagnostics)
@@ -89,6 +89,27 @@ for (const example of cases) {
     if (example.noSearch) assert.equal(trace.searches.length, 0, diagnostics)
   })
 }
+
+test('Agent acceptance: remote trial slot is a scoped booking question', async (t) => {
+  const { result, trace } = await acceptanceSession(t)('武汉校区的孩子想远程体验一节，能不能先占个位？')
+  const diagnostics = JSON.stringify(trace)
+  assert.equal(trace.campus, '武汉校区', diagnostics)
+  assert.equal(trace.format, 'online', diagnostics)
+  assert.equal(trace.intent, 'trial_rule', diagnostics)
+  assert.equal(result.kind, 'insufficient', diagnostics)
+  assert.deepEqual(result.referenceIds, [preparationReference], diagnostics)
+})
+
+test('Agent acceptance: morning reading handover cites its own evidence when supplied', async (t) => {
+  const morning = [
+    '---', 'id: morning-handover', 'version: 1', 'title: 晨读交接示例', 'source: 脱敏测试', 'status: sample', '---', '',
+    '## 晨读交接', '', '晨读交接时核对已记录的到课情况和未核实的问题。',
+  ].join('\n')
+  const { result, text, trace } = await acceptanceSession(t, sampleNames, [morning])('晨读交接时要核对什么？')
+  assert.equal(result.kind, 'answered', JSON.stringify(trace))
+  assert.deepEqual(result.referenceIds, ['morning-handover/1/p1'])
+  assert.match(text, /核对已记录的到课情况/)
+})
 
 test('Agent acceptance: uses SQLite across campus and format corrections', async (t) => {
   const ask = acceptanceSession(t)
