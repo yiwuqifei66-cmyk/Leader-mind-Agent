@@ -126,11 +126,11 @@ function ExchangeView({
 
   return (
     <article className="exchange" aria-label="一轮问答">
-      <div className="message-row">
+      <div className="message-row question-row">
+        <p className="question-bubble">{question}</p>
         <span className="avatar avatar-user" aria-hidden="true">
           <UserRound fill="currentColor" strokeWidth={1.4} />
         </span>
-        <p className="question-bubble">{question}</p>
       </div>
       <div className="message-row answer-row">
         <span className="avatar avatar-agent" aria-hidden="true">

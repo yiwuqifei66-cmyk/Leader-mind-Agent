@@ -348,6 +348,7 @@ button > svg { flex: none; }
 .exchange {
   display: grid;
   gap: clamp(20px, 2.3vw, 35px);
+  justify-self: center;
   width: 100%;
   max-width: var(--reader-width);
 }
@@ -358,6 +359,7 @@ button > svg { flex: none; }
   align-items: start;
   min-width: 0;
 }
+.question-row { grid-template-columns: minmax(0, 1fr) var(--avatar-size); }
 .avatar {
   display: grid;
   place-items: center;
@@ -371,8 +373,8 @@ button > svg { flex: none; }
 .avatar-user svg { transform: translateY(2px); }
 .avatar-agent { margin-top: 5px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); }
 .question-bubble {
-  justify-self: start;
-  max-width: 100%;
+  justify-self: end;
+  max-width: min(100%, 40rem);
   margin: 0;
   padding: clamp(11px, 1vw, 15px) clamp(15px, 1.64vw, 25px);
   border-radius: 16px;
