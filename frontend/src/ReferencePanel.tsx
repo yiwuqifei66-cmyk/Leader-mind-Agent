@@ -5,6 +5,8 @@ import { citationKey, errorMessage, getCitationPreview } from "./workbenchApi";
 import type { CitationPreview, CitationReference } from "./workbenchApi";
 
 interface ReferencePanelProps {
+  id: string;
+  panelRef: RefObject<HTMLElement | null>;
   open: boolean;
   citations: CitationReference[];
   selectedCitation: CitationReference | null;
@@ -14,6 +16,8 @@ interface ReferencePanelProps {
 }
 
 export function ReferencePanel({
+  id,
+  panelRef,
   open,
   citations,
   selectedCitation,
@@ -41,7 +45,7 @@ export function ReferencePanel({
   }, [open, serverCitation, selectedKey, attempt]);
 
   return (
-    <aside id="reference-panel" className="reference-panel" hidden={!open} aria-labelledby="reference-title">
+    <aside id={id} ref={panelRef} className="reference-panel" hidden={!open} aria-labelledby="reference-title">
       <header className="reference-header">
         <h2 id="reference-title" ref={headingRef} tabIndex={-1}>引用资料</h2>
         <button type="button" className="reference-close" aria-label="关闭资料栏" onClick={onClose}>

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { FormEvent, KeyboardEvent } from 'react'
+import type { CSSProperties, FormEvent, KeyboardEvent } from 'react'
 import {
   ArrowDown,
   Bot,
@@ -11,6 +11,7 @@ import {
   ClipboardCheck,
   Copy,
   FileText,
+  PanelLeft,
   PanelRight,
   Plus,
   Send,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react'
 import { requestsPractice } from './demo'
 import { ConversationHistory } from './ConversationHistory'
+import { PanelResizeHandle } from './PanelResizeHandle'
 import { ReferencePanel } from './ReferencePanel'
 import { FeedbackDialog } from './WorkbenchDialogs'
 import { useWorkbench } from './useWorkbench'
@@ -25,6 +27,11 @@ import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
 import { useStreamingText } from './useStreamingText'
 import { citationKey, sendFeedback } from './workbenchApi'
 import type { CitationReference } from './workbenchApi'
+
+const conversationSidebarId = 'conversation-sidebar'
+const referencePanelId = 'reference-panel'
+const sidebarLimits = { min: 192, max: 420 }
+const referenceLimits = { min: 260, max: 560 }
 
 const exampleQuestions = [
   { icon: ClipboardCheck, question: '预约试听前要核对什么？' },
@@ -39,6 +46,23 @@ function isNearLatest(scroller: HTMLDivElement) {
 function scrollToLatest(scroller: HTMLDivElement) {
   scroller.scrollTop = scroller.scrollHeight
   return scroller.scrollTop
+}
+
+function revealColumn(column: HTMLElement | null) {
+  column?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+
+function revealSideColumn(viewport: HTMLDivElement | null, column: HTMLElement | null, side: 'left' | 'right') {
+  if (!viewport || !column) return
+  const frame = viewport.getBoundingClientRect()
+  const panel = column.getBoundingClientRect()
+  // Keep part of the conversation in view when both columns cannot fit.
+  const visibleWidth = Math.min(panel.width, Math.max(viewport.clientWidth - 128, viewport.clientWidth / 2))
+  if (side === 'left') {
+    viewport.scrollLeft -= Math.max(0, frame.left - (panel.right - visibleWidth))
+  } else {
+    viewport.scrollLeft += Math.max(0, (panel.left + visibleWidth) - frame.right)
+  }
 }
 
 function BrandMark() {
@@ -62,7 +86,7 @@ function CitationRow({
     <button
       className="citation-row"
       type="button"
-      aria-controls="reference-panel"
+      aria-controls={referencePanelId}
       onClick={(event) => onOpen(event.currentTarget)}
     >
       <span className="citation-icon"><FileText size={30} aria-hidden="true" /></span>
@@ -177,14 +201,22 @@ export function App() {
   const workbench = useWorkbench()
   const [draft, setDraft] = useState('')
   const [showLatest, setShowLatest] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [sidebarWidth, setSidebarWidth] = useState(244)
   const [referenceOpen, setReferenceOpen] = useState(false)
+  const [referenceWidth, setReferenceWidth] = useState(336)
   const [selectedReferenceKey, setSelectedReferenceKey] = useState<string | null>(null)
   const [feedbackMessageId, setFeedbackMessageId] = useState<string | null>(null)
   const [toast, setToast] = useState<{ message: string; copiedId?: string } | null>(null)
+  const workspaceScrollRef = useRef<HTMLDivElement>(null)
+  const sidebarRef = useRef<HTMLElement>(null)
+  const revealSidebarOnOpen = useRef(false)
+  const chatViewRef = useRef<HTMLElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const chatScrollRef = useRef<HTMLDivElement>(null)
   const transcriptRef = useRef<HTMLDivElement>(null)
   const referenceToggleRef = useRef<HTMLButtonElement>(null)
+  const referencePanelRef = useRef<HTMLElement>(null)
   const referenceHeadingRef = useRef<HTMLHeadingElement>(null)
   const referenceTriggerRef = useRef<HTMLElement | null>(null)
   const referenceRestoreFocusRef = useRef<HTMLElement | null>(null)
@@ -209,15 +241,29 @@ export function App() {
   const selectedCitation = (selectedReferenceKey ? citations.get(selectedReferenceKey) : undefined)
     ?? conversationCitations.at(-1)
     ?? null
+  const columnWidths = {
+    '--sidebar-width': sidebarOpen ? `${sidebarWidth}px` : '0px',
+    '--reference-width': referenceOpen ? `${referenceWidth}px` : '0px',
+  } as CSSProperties
+
+  useLayoutEffect(() => {
+    if (sidebarOpen && revealSidebarOnOpen.current) {
+      revealSideColumn(workspaceScrollRef.current, sidebarRef.current, 'left')
+    } else {
+      revealColumn(chatViewRef.current)
+    }
+  }, [sidebarOpen])
 
   useLayoutEffect(() => {
     if (referenceOpen) {
+      revealSideColumn(workspaceScrollRef.current, referencePanelRef.current, 'right')
       referenceHeadingRef.current?.focus({ preventScroll: true })
       return
     }
     const target = referenceRestoreFocusRef.current
     if (!target) return
     referenceRestoreFocusRef.current = null
+    revealColumn(chatViewRef.current)
     if (target.isConnected) target.focus({ preventScroll: true })
     else referenceToggleRef.current?.focus({ preventScroll: true })
   }, [referenceOpen])
@@ -236,7 +282,6 @@ export function App() {
     if (!scroller || !transcript) return
 
     const observer = new ResizeObserver(() => {
-      // On narrow screens the transcript has no layout while the reference panel is open.
       if (scroller.clientHeight === 0) return
       if (stickToBottom.current) lastScrollTop.current = scrollToLatest(scroller)
       setShowLatest(!isNearLatest(scroller))
@@ -252,10 +297,18 @@ export function App() {
     return () => window.clearTimeout(timeout)
   }, [toast])
 
+  function toggleSidebar() {
+    revealSidebarOnOpen.current = !sidebarOpen
+    setSidebarOpen(!sidebarOpen)
+  }
+
   function openReferencePanel(trigger: HTMLElement, citation?: CitationReference) {
     referenceTriggerRef.current = trigger
     if (citation) setSelectedReferenceKey(citationKey(citation))
-    if (referenceOpen) referenceHeadingRef.current?.focus({ preventScroll: true })
+    if (referenceOpen) {
+      revealSideColumn(workspaceScrollRef.current, referencePanelRef.current, 'right')
+      referenceHeadingRef.current?.focus({ preventScroll: true })
+    }
     setReferenceOpen(true)
   }
 
@@ -269,11 +322,11 @@ export function App() {
     lastScrollTop.current = 0
     setShowLatest(false)
     setDraft('')
-    setReferenceOpen(false)
     setSelectedReferenceKey(null)
-    referenceTriggerRef.current = null
+    referenceTriggerRef.current = referenceToggleRef.current
     referenceRestoreFocusRef.current = null
     if (chatScrollRef.current) chatScrollRef.current.scrollTop = 0
+    revealColumn(chatViewRef.current)
   }
 
   function jumpToLatest() {
@@ -288,7 +341,7 @@ export function App() {
     workbench.newConversation()
     resetChatView()
     window.requestAnimationFrame(() => {
-      composerRef.current?.focus()
+      composerRef.current?.focus({ preventScroll: true })
     })
   }
 
@@ -346,41 +399,60 @@ export function App() {
         closeReferencePanel()
       }
     }}>
-      <aside className="sidebar" aria-label="工作台导航">
-        <div className="brand"><BrandMark /><span>Leader 智能体</span></div>
-        <button className="new-conversation" type="button" onClick={startConversation}>
-          <Plus size={28} aria-hidden="true" /> <span>新建对话</span>
-        </button>
-        <ConversationHistory
-          conversations={workbench.conversations}
-          legacyHistory={workbench.legacyHistory}
-          activeId={workbench.activeId}
-          activeKind={workbench.view}
-          onOpen={openConversation}
-        />
-      </aside>
-
-      <main className="workspace">
-        <header className="topbar">
-          <h1>对话</h1>
+      <header className="topbar">
+        <div className="topbar-start">
           <button
-            className="reference-toggle"
+            className="panel-toggle sidebar-toggle"
             type="button"
-            ref={referenceToggleRef}
-            aria-controls="reference-panel"
-            aria-expanded={referenceOpen}
-            onClick={(event) => {
-              if (referenceOpen) closeReferencePanel(event.currentTarget)
-              else openReferencePanel(event.currentTarget)
-            }}
+            aria-controls={conversationSidebarId}
+            aria-expanded={sidebarOpen}
+            onClick={toggleSidebar}
           >
-            <PanelRight size={20} aria-hidden="true" />
-            资料栏
+            <PanelLeft size={18} aria-hidden="true" />
+            对话栏
           </button>
-        </header>
+          <h1 id="workspace-title">对话</h1>
+          {!sidebarOpen && (
+            <button className="panel-toggle topbar-new" type="button" aria-label="新建对话" title="新建对话" onClick={startConversation}>
+              <Plus size={20} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+        <button
+          className="panel-toggle reference-toggle"
+          type="button"
+          ref={referenceToggleRef}
+          aria-controls={referencePanelId}
+          aria-expanded={referenceOpen}
+          onClick={(event) => {
+            if (referenceOpen) closeReferencePanel(event.currentTarget)
+            else openReferencePanel(event.currentTarget)
+          }}
+        >
+          <PanelRight size={18} aria-hidden="true" />
+          资料栏
+        </button>
+      </header>
 
-        <div className="workspace-body" data-reference-open={referenceOpen}>
-          <div className="chat-view">
+      <div className="workspace-scroll" ref={workspaceScrollRef}>
+        <div className="workspace-body" data-sidebar-open={sidebarOpen} data-reference-open={referenceOpen} style={columnWidths}>
+          <aside id={conversationSidebarId} ref={sidebarRef} className="sidebar" aria-label="工作台导航" hidden={!sidebarOpen}>
+            <div className="brand"><BrandMark /><span>Leader 智能体</span></div>
+            <button className="new-conversation" type="button" onClick={startConversation}>
+              <Plus size={24} aria-hidden="true" /> <span>新建对话</span>
+            </button>
+            <ConversationHistory
+              conversations={workbench.conversations}
+              legacyHistory={workbench.legacyHistory}
+              activeId={workbench.activeId}
+              activeKind={workbench.view}
+              onOpen={openConversation}
+            />
+          </aside>
+          {sidebarOpen && (
+            <PanelResizeHandle side="left" panelId={conversationSidebarId} label="调整对话栏宽度" width={sidebarWidth} limits={sidebarLimits} onResize={setSidebarWidth} />
+          )}
+          <main className="chat-view" ref={chatViewRef} aria-labelledby="workspace-title">
             <div
               className="chat-scroll"
               ref={chatScrollRef}
@@ -477,8 +549,13 @@ export function App() {
                 {isGenerating ? '生成中' : '发送'}
               </button>
             </form>}
-          </div>
+          </main>
+          {referenceOpen && (
+            <PanelResizeHandle side="right" panelId={referencePanelId} label="调整资料栏宽度" width={referenceWidth} limits={referenceLimits} onResize={setReferenceWidth} />
+          )}
           <ReferencePanel
+            id={referencePanelId}
+            panelRef={referencePanelRef}
             open={referenceOpen}
             citations={conversationCitations}
             selectedCitation={selectedCitation}
@@ -487,7 +564,7 @@ export function App() {
             headingRef={referenceHeadingRef}
           />
         </div>
-      </main>
+      </div>
 
       <div className={toast ? 'toast' : 'sr-only'} role="status">{toast?.message}</div>
       {feedbackMessageId && <FeedbackDialog onClose={() => setFeedbackMessageId(null)} onSubmit={submitFeedback} />}
