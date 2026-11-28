@@ -7,6 +7,7 @@ import {
   BookOpen,
   CalendarClock,
   Check,
+  ChevronDown,
   ChevronRight,
   CircleAlert,
   ClipboardCheck,
@@ -113,6 +114,7 @@ function ExchangeView({
   onOpenCitation,
   onFeedback,
   onRetry,
+  onResend,
   retryDisabled,
 }: {
   exchange: DisplayExchange
@@ -122,6 +124,7 @@ function ExchangeView({
   onOpenCitation: (citation: CitationReference, trigger: HTMLButtonElement) => void
   onFeedback: (assistantMessageId: string) => void
   onRetry: () => void
+  onResend: () => void
   retryDisabled: boolean
 }) {
   const { answer, question, status, text, error, retryable, retrying } = exchange
@@ -147,6 +150,11 @@ function ExchangeView({
                 {retryable && (
                   <button className="button-secondary" type="button" disabled={retrying || retryDisabled} onClick={onRetry}>
                     {retrying ? '正在重试' : '重试'}
+                  </button>
+                )}
+                {exchange.needsAnotherModel && (
+                  <button className="button-secondary" type="button" disabled={!exchange.canResend || retryDisabled} onClick={onResend}>
+                    用当前模型重新发送
                   </button>
                 )}
               </div>
@@ -233,8 +241,11 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   const questionToSend = draft.trim()
   const localPracticeAllowed = workbench.view === 'practice' || requestsPractice(questionToSend)
   const sendDisabled = !questionToSend || isGenerating || (!localPracticeAllowed && (
-    workbench.connection !== 'ready' || workbench.detailLoading || Boolean(workbench.detailError) || workbench.hasUnacceptedQuestion
+    workbench.connection !== 'ready' || workbench.detailLoading || Boolean(workbench.detailError)
+    || !workbench.selectedModel || workbench.hasUnacceptedQuestion
   ))
+  const hasModelPicker = workbench.view === 'server'
+  const modelHint = workbench.modelChoiceUnavailable ? '此对话原选的模型已不可用，请重新选择。' : workbench.modelCatalogError
   const citations = new Map<string, CitationReference>()
   for (const exchange of exchanges) {
     for (const citation of exchange.answer?.citations ?? []) {
@@ -554,6 +565,9 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                     onOpenCitation={(citation, trigger) => openReferencePanel(trigger, citation)}
                     onFeedback={setFeedbackMessageId}
                     onRetry={() => void workbench.retryExchange(exchange.id)}
+                    onResend={() => {
+                      if (workbench.resendExchange(exchange.id)) stickToBottom.current = true
+                    }}
                     retryDisabled={isGenerating || workbench.connection !== 'ready'}
                   />
                 )) : workbench.detailLoading || (workbench.view === 'server' && workbench.connection === 'connecting') ? (
@@ -590,7 +604,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
             )}
             {workbench.view === 'legacy' ? (
               <p className="readonly-conversation">旧版浏览器记录 · 仅供查阅</p>
-            ) : <form className="composer" onSubmit={submitQuestion}>
+            ) : <form className="composer" data-model-picker={hasModelPicker || undefined} onSubmit={submitQuestion}>
               <label className="sr-only" htmlFor="question">输入问题</label>
               <textarea
                 ref={composerRef}
@@ -602,19 +616,50 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                 maxLength={6000}
                 rows={1}
               />
-              <button type="submit" className="send-button" disabled={sendDisabled} onClick={showSendPulse}>
-                <Send aria-hidden="true" size={20} />
-                {isGenerating ? '生成中' : '发送'}
-                {sendPulse && (
-                  <span
-                    key={sendPulse.key}
-                    className="send-ripple"
-                    style={{ left: sendPulse.left, top: sendPulse.top }}
-                    aria-hidden="true"
-                    onAnimationEnd={() => setSendPulse(null)}
-                  />
+              {hasModelPicker && modelHint && (
+                <div className="composer-model-notice" role="status">
+                  <span id="composer-model-hint">{modelHint}</span>
+                  {workbench.modelCatalogError && (
+                    <button type="button" className="button-secondary" onClick={workbench.reloadModels}>重载模型</button>
+                  )}
+                </div>
+              )}
+              <div className="composer-actions">
+                {hasModelPicker && (
+                  <div className="composer-model">
+                    <select
+                      aria-label="回复模型"
+                      aria-describedby={modelHint ? 'composer-model-hint' : undefined}
+                      disabled={!workbench.modelCatalog}
+                      value={workbench.selectedModel?.id ?? ''}
+                      title={workbench.selectedModel?.label}
+                      onChange={(event) => workbench.selectModel(event.target.value)}
+                    >
+                      {!workbench.selectedModel && (
+                        <option value="" disabled>
+                          {workbench.modelCatalog ? '请选择模型'
+                            : workbench.modelCatalogError || workbench.connection === 'offline' ? '模型不可用' : '加载模型…'}
+                        </option>
+                      )}
+                      {workbench.modelCatalog?.models.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                    </select>
+                    <ChevronDown size={15} aria-hidden="true" />
+                  </div>
                 )}
-              </button>
+                <button type="submit" className="send-button" disabled={sendDisabled} onClick={showSendPulse}>
+                  <Send aria-hidden="true" size={20} />
+                  {isGenerating ? '生成中' : '发送'}
+                  {sendPulse && (
+                    <span
+                      key={sendPulse.key}
+                      className="send-ripple"
+                      style={{ left: sendPulse.left, top: sendPulse.top }}
+                      aria-hidden="true"
+                      onAnimationEnd={() => setSendPulse(null)}
+                    />
+                  )}
+                </button>
+              </div>
             </form>}
           </main>
           {referenceOpen && (

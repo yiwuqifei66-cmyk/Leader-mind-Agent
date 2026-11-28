@@ -32,6 +32,7 @@ export type Run = {
   status: "running" | "completed" | "failed";
   sequence: number;
   text: string;
+  modelId?: string;
   answer?: RunAnswer;
   error?: { code: string; message: string };
 };
@@ -40,6 +41,8 @@ export type ConversationSummary = { id: string; title: string; updatedAt: string
 export type ConversationDetail = ConversationSummary & {
   exchanges: { id: string; question: string; run: Run }[];
 };
+
+export type ModelCatalog = { models: { id: string; label: string }[]; defaultModelId: string };
 
 type AcceptedMessage = { messageId: string; runId: string };
 type Delta = { sequence: number; text: string };
@@ -88,6 +91,16 @@ export function getConversations() {
   return request<{ conversations: ConversationSummary[] }>("/api/conversations");
 }
 
+export async function getModelCatalog(signal: AbortSignal) {
+  const catalog = await request<ModelCatalog>("/api/workbench/models", { signal, cache: "no-store" });
+  if (!Array.isArray(catalog?.models) || !catalog.models.every((model) =>
+    typeof model?.id === "string" && model.id && typeof model.label === "string" && model.label)
+    || !catalog.models.some((model) => model.id === catalog.defaultModelId)) {
+    throw new Error("工作台返回了无效的可用模型列表。");
+  }
+  return catalog;
+}
+
 export function createConversation(id: string) {
   return post<ConversationDetail>("/api/conversations", { id });
 }
@@ -96,9 +109,9 @@ export function getConversation(id: string, signal?: AbortSignal) {
   return request<ConversationDetail>(`/api/conversations/${encodeURIComponent(id)}`, { signal });
 }
 
-export function sendMessage(conversationId: string, requestId: string, question: string) {
+export function sendMessage(conversationId: string, requestId: string, question: string, modelId?: string) {
   const base = `/api/conversations/${encodeURIComponent(conversationId)}`;
-  return post<AcceptedMessage>(`${base}/messages`, { requestId, question });
+  return post<AcceptedMessage>(`${base}/messages`, { requestId, question, modelId });
 }
 
 export function getRun(id: string) {
