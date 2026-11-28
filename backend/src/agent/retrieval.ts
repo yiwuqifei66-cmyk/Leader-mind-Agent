@@ -1,5 +1,6 @@
 import type { KnowledgePassage } from '../knowledge.js'
 import type { AgentContext, Format } from './context.js'
+import { trialChecklistFields } from './checklist.js'
 import { approvalSteps, fitsKnownScope, preparationSteps } from './evidence.js'
 
 export type SearchMatch = KnowledgePassage & {
@@ -62,9 +63,13 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
 
   await collect(context.primaryQuery)
   const firstHits = [...hits.values()]
-  const hasUsefulEvidence = firstHits.some(({ hit }) => context.intent === 'trial_rule'
-    ? approvalSteps(context, hit).some((step) => !context.asksWhetherCanBook || step.approval === 'required' || step.allowsDirectBooking)
-    : preparationSteps(context, hit).length > 0)
+  const hasUsefulEvidence = firstHits.some(({ hit }) => {
+    if (context.intent === 'trial_rule') {
+      return approvalSteps(context, hit).some((step) => !context.asksWhetherCanBook || step.approval === 'required' || step.allowsDirectBooking)
+    }
+    const steps = preparationSteps(context, hit)
+    return context.intent === 'trial_checklist' ? trialChecklistFields(steps).length > 0 : steps.length > 0
+  })
   const shouldRephrase = !hasUsefulEvidence
     || (context.scene !== 'general' && !firstHits.some(({ score }) => score >= 3))
   if (shouldRephrase && context.fallbackQuery !== context.primaryQuery) await collect(context.fallbackQuery)

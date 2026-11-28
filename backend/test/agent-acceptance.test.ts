@@ -127,3 +127,43 @@ test('Agent acceptance: uses SQLite across campus and format corrections', async
   assert.equal(changedTopic.trace.scene, 'refund')
   assert.equal(changedTopic.trace.campus, undefined)
 })
+
+test('Agent acceptance: a new template cites the active version and keeps the original preparation scope', async (t) => {
+  const standard = await acceptanceSession(t)('给我一份预约试听准备的空白检查表')
+  assert.equal(standard.result.kind, 'answered', JSON.stringify(standard.trace))
+  assert.deepEqual(standard.result.referenceIds, [preparationReference])
+  assert.deepEqual(standard.result.steps.slice(0, 6), [
+    '学习目标：________', '学员顾虑：________', '已说明的课程信息：________',
+    '适用校区：________', '试听形式（线上或线下）：________', '待核实问题：________',
+  ])
+  assert.match(standard.result.steps.at(-1) ?? '', /脱敏演示资料/)
+
+  const ask = acceptanceSession(t, [...sampleNames, 'consultation-review.v2'])
+  const { result, text, trace } = await ask('给我一份预约前核对表')
+  assert.equal(trace.intent, 'trial_checklist', JSON.stringify(trace))
+  assert.equal(result.kind, 'answered')
+  assert.deepEqual(result.referenceIds, ['consultation-review/2/p1'])
+  assert.match(text, /学习目标：_+.*待核实问题：_+/s)
+  assert.doesNotMatch(text, /复查时间|预约待确认|审批|手机号/)
+})
+
+test('Agent acceptance: omit unsupported and explicitly unnecessary template fields', async (t) => {
+  const partial = [
+    '---', 'id: limited-trial-checklist', 'version: 1', 'title: 试听前准备', 'source: 脱敏测试', 'status: sample', '---', '',
+    '## 预约试听前核对', '', '预约试听前仅核对学习目标，不必记录学员顾虑。',
+  ].join('\n')
+  const { result, trace, text } = await acceptanceSession(t, [], [partial])('给我一份预约前核对表')
+  assert.equal(result.kind, 'answered', JSON.stringify(trace))
+  assert.deepEqual(result.referenceIds, ['limited-trial-checklist/1/p1'])
+  assert.match(text, /学习目标：_+/)
+  assert.doesNotMatch(text, /学员顾虑|适用校区|手机号/)
+})
+
+test('Agent acceptance: no applicable preparation evidence means no empty form', async (t) => {
+  const { result, text, trace } = await acceptanceSession(t, ['notes.v1', 'training.v1'])('给我试听准备的空白检查表')
+  assert.equal(result.kind, 'insufficient', JSON.stringify(trace))
+  assert.deepEqual(result.referenceIds, [])
+  assert.doesNotMatch(text, /____/)
+  assert.match(text, /现有资料没有可用于预约前核对表的项目/)
+  assert.equal(trace.searches.length, 2)
+})

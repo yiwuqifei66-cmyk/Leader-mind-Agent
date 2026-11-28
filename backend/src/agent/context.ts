@@ -1,6 +1,6 @@
 import type { AgentInput } from '../contracts.js'
 
-type Intent = 'method' | 'trial_rule' | 'actual_record'
+type Intent = 'method' | 'trial_rule' | 'trial_checklist' | 'actual_record'
 type Scene = 'trial' | 'review_relation' | 'handover' | 'morning_reading' | 'training' | 'refund' | 'schedule' | 'profile' | 'general'
 export type Format = 'online' | 'offline'
 type Conditions = { campus?: string; format?: Format }
@@ -20,6 +20,7 @@ const review = /咨询审核|公开课审核|试听审核|两道审核|两次审
 const training = /后备教务|新人|培养|带教|演练|情景练习|实操|评分|考核|独立(?:开展|做|处理)|转正/
 const correction = /更正|纠正|说错|其实|应该是|不是|改成|改为|改到|换成|换到|换为|改(?:线上|线下|远程)|实际是|(?:改|换)[\p{Script=Han}a-z\d]{1,8}校区/iu
 const morningReading = /晨读|带读/u
+const checklistName = /预约前(?:的)?(?:核对表|检查表)/u
 const fallbackTerms: Record<Scene, string> = {
   trial: '公开课审核 试听名额 课程介绍 预约核对',
   review_relation: '咨询审核 公开课审核 各查什么 交接 确认岗位',
@@ -42,7 +43,7 @@ function getScene(question: string): Scene {
   if (morningReading.test(question)) return 'morning_reading'
   if (/交接|移交|接手|转交/.test(question)) return 'handover'
   if (/学员档案|学生档案|学员信息|学生信息|学生画像|学员画像/.test(question)) return 'profile'
-  if (trial.test(question)) return 'trial'
+  if (trial.test(question) || checklistName.test(question)) return 'trial'
   return 'general'
 }
 
@@ -141,9 +142,13 @@ function topicTrail(input: AgentInput, question: string): string[] {
 const bookingQuestion = /(?:能(?:不能|否)?|可(?:不可以|以|否)?|是否(?:能|可以))\s*(?:直接|先)?(?:排|安排|预约|办|(?:占|留)(?:一?个)?(?:位|名额))|直接(?:排|安排|预约)(?:吗|行吗|可以吗)/u
 
 function asksTrialRule(question: string, campus?: string): boolean {
-  if (bookingQuestion.test(question) || /(?:要不要|需不需要|是否需要|是否要|要|需要|用不用)先?(?:审批|审核)|走什么审批|审批后才能/.test(question)) return true
+  if (bookingQuestion.test(question) || /(?:要不要|需不需要|是否需要|是否要|要|需要|用不用)先?(?:审批|审核)|走什么审批|审批后才能|审批(?:的)?(?:空白)?(?:核对表|检查表|模板)/.test(question)) return true
   const local = campus || /(?:本|各|该|不同|每个|具体|指定|某个|这个|所在)校区|校区(?:间|之间|专属|细则)/.test(question)
   return Boolean(local && /规定|政策|要求|规则|标准|口径|门槛|准入|专属|特殊|区别|差异|不同|流程|预约条件|材料清单/.test(question))
+}
+
+function asksTrialChecklist(question: string): boolean {
+  return /(?:核对表|检查表)|空白(?:的)?(?:清单|表格|模板)|(?:预约试听|试听(?:前|准备|预约)).{0,12}模板/u.test(question)
 }
 
 export function formatLabel(format?: Format): string {
@@ -166,7 +171,8 @@ export function prepareContext(input: AgentInput): AgentContext {
   const scene = getScene(topicQuestion)
   const original = getConditions(topicQuestion)
   const intent = isActualRecord(question) || isActualRecord(topicQuestion) ? 'actual_record'
-    : scene === 'trial' && asksTrialRule(topicQuestion, original.campus) ? 'trial_rule' : 'method'
+    : scene === 'trial' && asksTrialRule(topicQuestion, original.campus) ? 'trial_rule'
+      : scene === 'trial' && asksTrialChecklist(topicQuestion) ? 'trial_checklist' : 'method'
   const format = formatLabel(conditions.format)
   let searchQuestion = topicQuestion
   if (original.campus && conditions.campus && original.campus !== conditions.campus) {

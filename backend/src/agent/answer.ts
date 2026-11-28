@@ -1,5 +1,6 @@
 import { RequestError } from '../contracts.js'
 import type { AgentResult } from '../contracts.js'
+import { trialChecklistFields } from './checklist.js'
 import { formatLabel } from './context.js'
 import type { AgentContext } from './context.js'
 import { approvalSteps, preparationSteps } from './evidence.js'
@@ -76,10 +77,10 @@ export function verificationAnswer(question: string): AgentResult {
 }
 
 function makeAnswer(
-  kind: AgentResult['kind'], title: string, evidence: EvidenceStep[], passages: SearchMatch[], notes: string[] = [],
+  kind: AgentResult['kind'], title: string, evidence: (EvidenceStep & { displayText?: string })[], passages: SearchMatch[], notes: string[] = [],
 ): AgentResult {
   const referenceIds = [...new Set(evidence.map((step) => step.referenceId))]
-  const steps = [...new Set(evidence.map((step) => step.quote)), ...notes]
+  const steps = [...new Set(evidence.map((step) => step.displayText ?? step.quote)), ...notes]
   if (passages.some((hit) => hit.status === 'sample' && referenceIds.includes(hit.referenceId))) steps.push(sampleNotice)
   return { kind, title, steps, referenceIds }
 }
@@ -120,6 +121,14 @@ export async function generateAnswer(
   signal.throwIfAborted()
   const candidates = passages.slice(0, 5).flatMap((hit) => preparationSteps(context, hit).slice(0, 6))
   if (context.intent === 'trial_rule') return trialRuleAnswer(context, passages, candidates.slice(0, 6))
+  if (context.intent === 'trial_checklist') {
+    const fields = trialChecklistFields(candidates)
+    if (fields.length) return makeAnswer('answered', '预约前核对表（空白）', fields, passages)
+    return {
+      kind: 'insufficient', title: '缺少预约前核对表依据', referenceIds: [],
+      steps: ['现有资料没有可用于预约前核对表的项目。请补充现行试听准备流程，或向负责教务核实应核对的项目。'],
+    }
+  }
 
   let evidence = (context.scene === 'trial' ? candidates
     : candidates.filter(({ referenceId }) => referenceId === candidates[0]?.referenceId)).slice(0, 6)
