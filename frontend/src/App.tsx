@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { CSSProperties, FormEvent, KeyboardEvent } from 'react'
+import type { CSSProperties, FormEvent, KeyboardEvent, MouseEvent } from 'react'
 import {
   ArrowDown,
+  ArrowUpRight,
   Bot,
   BookOpen,
   CalendarClock,
@@ -95,7 +96,7 @@ function CitationRow({
         <span>{citation.section}</span>
       </span>
       <span className="citation-action">
-        查看原文
+        <span className="citation-link-label">查看原文</span>
         <ChevronRight size={17} aria-hidden="true" />
       </span>
     </button>
@@ -178,7 +179,7 @@ function ExchangeView({
                 <CitationRow key={citationKey(citation)} citation={citation} onOpen={(trigger) => onOpenCitation(citation, trigger)} />
               ))}
               <div className="answer-actions">
-                <button className="button-secondary" type="button" onClick={() => onCopy(answer)}>
+                <button className="button-secondary" type="button" data-copied={copied} onClick={() => onCopy(answer)}>
                   {copied ? <Check size={20} aria-hidden="true" /> : <Copy size={20} aria-hidden="true" />}
                   {copied ? '已复制' : '复制清单'}
                 </button>
@@ -200,6 +201,7 @@ function ExchangeView({
 export function App() {
   const workbench = useWorkbench()
   const [draft, setDraft] = useState('')
+  const [sendPulse, setSendPulse] = useState<{ left: number; top: number; key: number } | null>(null)
   const [showLatest, setShowLatest] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [sidebarWidth, setSidebarWidth] = useState(244)
@@ -362,6 +364,16 @@ export function App() {
     send()
   }
 
+  function showSendPulse(event: MouseEvent<HTMLButtonElement>) {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const button = event.currentTarget.getBoundingClientRect()
+    setSendPulse({
+      left: event.detail === 0 ? button.width / 2 : event.clientX - button.left,
+      top: event.detail === 0 ? button.height / 2 : event.clientY - button.top,
+      key: event.timeStamp,
+    })
+  }
+
   function typeQuestion(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
@@ -505,9 +517,11 @@ export function App() {
                   <p className="view-label" role="status">正在加载对话…</p>
                 ) : !workbench.detailError && (
                   <div className="empty-chat">
-                    <span className="welcome-mark"><Bot aria-hidden="true" /></span>
-                    <h2>开始新的对话</h2>
-                    <p>可以问教务流程、试听核对和新人练习。</p>
+                    <div className="welcome-panel">
+                      <span className="welcome-mark"><Bot aria-hidden="true" /></span>
+                      <h2>开始新的对话</h2>
+                      <p>可以问教务流程、试听核对和新人练习。</p>
+                    </div>
                     <div className="example-questions">
                       {exampleQuestions.map(({ icon: Icon, question }) => (
                         <button key={question} type="button" className="example-question" onClick={() => {
@@ -515,7 +529,8 @@ export function App() {
                           composerRef.current?.focus()
                         }}>
                           <Icon size={20} aria-hidden="true" />
-                          {question}
+                          <span>{question}</span>
+                          <ArrowUpRight className="example-arrow" size={16} aria-hidden="true" />
                         </button>
                       ))}
                     </div>
@@ -544,9 +559,18 @@ export function App() {
                 maxLength={6000}
                 rows={1}
               />
-              <button type="submit" className="send-button" disabled={sendDisabled}>
+              <button type="submit" className="send-button" disabled={sendDisabled} onClick={showSendPulse}>
                 <Send aria-hidden="true" size={20} />
                 {isGenerating ? '生成中' : '发送'}
+                {sendPulse && (
+                  <span
+                    key={sendPulse.key}
+                    className="send-ripple"
+                    style={{ left: sendPulse.left, top: sendPulse.top }}
+                    aria-hidden="true"
+                    onAnimationEnd={() => setSendPulse(null)}
+                  />
+                )}
               </button>
             </form>}
           </main>
