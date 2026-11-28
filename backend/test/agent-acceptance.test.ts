@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import type { TestContext } from 'node:test'
+import { createAcademicAgent } from '../src/agent/index.js'
+import { prepareContext } from '../src/agent/context.js'
+import type { AgentContext } from '../src/agent/context.js'
+import type { SearchMatch } from '../src/agent/retrieval.js'
+import type { AgentInput, AgentResult } from '../src/contracts.js'
+import { openDatabase } from '../src/database.js'
+import { KnowledgeStore } from '../src/knowledge.js'
+
+const sampleNames = ['consultation-review.v1', 'notes.v1', 'training.v1']
+const preparationReference = 'consultation-review/1/p1'
+
+function acceptanceSession(t: TestContext, fixtures = sampleNames) {
+  const db = openDatabase(':memory:')
+  t.after(() => db.close())
+  const store = new KnowledgeStore(db)
+  for (const name of fixtures) {
+    store.importMarkdown(readFileSync(new URL(`../fixtures/knowledge/${name}.md`, import.meta.url), 'utf8'))
+  }
+
+  const history: AgentInput['history'] = []
+  const searches: { query: string; matches: { id: string; status: SearchMatch['status']; scope?: SearchMatch['scope'] }[] }[] = []
+  const agent = createAcademicAgent({
+    chunkDelay: 0,
+    search: (_runId, query) => {
+      const matches = store.search(query).map((hit) => ({
+        ...hit, referenceId: `${hit.documentId}/${hit.version}/${hit.passageId}`,
+      }))
+      searches.push({ query, matches: matches.map((hit: SearchMatch) => ({
+        id: hit.referenceId, status: hit.status, scope: hit.scope,
+      })) })
+      return matches
+    },
+  })
+  return async (question: string) => {
+    searches.length = 0
+    const input = { runId: `acceptance-${history.length + 1}`, question, history }
+    const { intent, scene, campus, format } = prepareContext(input)
+    const deltas: string[] = []
+    const result = await agent.generate(input, (delta) => deltas.push(delta), new AbortController().signal)
+    const { referenceIds, ...answer } = result
+    history.push({ question, answer: { ...answer, id: input.runId, citations: [] } })
+    const trace = { question, intent, scene, campus, format, searches: [...searches], kind: result.kind, referenceIds }
+    if (process.env.WORKBENCH_AGENT_DIAGNOSTICS === '1') t.diagnostic(JSON.stringify(trace))
+    return { result, text: deltas.join(''), trace }
+  }
+}
+
+type Case = {
+  name: string
+  question: string
+  kind: AgentResult['kind']
+  scene?: AgentContext['scene']
+  references: string[]
+  text?: RegExp
+  noSearch?: boolean
+  baselineGap?: string
+}
+
+const cases: Case[] = [
+  { name: 'standard checklist', question: '预约试听前要核对什么？', kind: 'answered', scene: 'trial',
+    references: [preparationReference], text: /学习目标/ },
+  { name: 'colloquial trial preparation', question: '家长想先体验一节，有啥要先确认的？', kind: 'answered', scene: 'trial',
+    references: [preparationReference], text: /学习目标/, baselineGap: 'Classifies as general and cites the trial handover' },
+  { name: 'morning reading handover without material', question: '晨读交接时要核对什么？', kind: 'insufficient',
+    references: [], baselineGap: 'Answers with the trial handover passage' },
+  { name: 'only samples for a scoped booking decision', question: '武汉校区线上试听能直接排吗？', kind: 'insufficient',
+    scene: 'trial', references: [preparationReference], text: /核实现行审批口径/ },
+  { name: 'refund method without material', question: '退费要核对哪些材料？按什么标准判断超时？', kind: 'insufficient',
+    scene: 'refund', references: [], text: /现有资料/ },
+  { name: 'individual refund status', question: '这笔退费到哪一步了？', kind: 'needs_verification',
+    references: [], text: /退款申请及审批记录/, noSearch: true },
+  { name: 'overdue refund records', question: '今天哪些退款单超时了？', kind: 'needs_verification',
+    references: [], text: /退款申请及审批记录/, noSearch: true, baselineGap: 'Classifies as a method question' },
+]
+
+for (const example of cases) {
+  test(`Agent acceptance: ${example.name}`, { todo: example.baselineGap }, async (t) => {
+    const { result, trace, text } = await acceptanceSession(t)(example.question)
+    const diagnostics = JSON.stringify(trace)
+    assert.equal(result.kind, example.kind, diagnostics)
+    assert.deepEqual(result.referenceIds, example.references, diagnostics)
+    if (example.scene) assert.equal(trace.scene, example.scene, diagnostics)
+    if (example.text) assert.match(text, example.text, diagnostics)
+    assert.ok(trace.searches.length <= 2, diagnostics)
+    if (example.noSearch) assert.equal(trace.searches.length, 0, diagnostics)
+  })
+}
+
+test('Agent acceptance: uses SQLite across campus and format corrections', async (t) => {
+  const ask = acceptanceSession(t)
+  const pending = await ask('这个线上试听能直接排吗？')
+  assert.equal(pending.result.kind, 'needs_more_info')
+  assert.equal(pending.result.followUp, '请补充这次试听适用的校区。')
+  const campus = await ask('武汉校区')
+  assert.equal(campus.result.kind, 'insufficient')
+  assert.equal(campus.trace.format, 'online')
+  const offline = await ask('我刚说错了，改线下')
+  assert.equal(offline.result.kind, 'insufficient')
+  assert.equal(offline.trace.campus, '武汉校区')
+  assert.ok(offline.trace.searches.every(({ query }) => /线下/.test(query) && !/线上/.test(query)))
+  const changedTopic = await ask('退费要核对哪些材料？')
+  assert.equal(changedTopic.trace.scene, 'refund')
+  assert.equal(changedTopic.trace.campus, undefined)
+})
