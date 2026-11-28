@@ -21,6 +21,7 @@ import {
 import { requestsPractice } from './demo'
 import { ConversationHistory } from './ConversationHistory'
 import { PanelResizeHandle } from './PanelResizeHandle'
+import { PersonalCenter } from './PersonalCenter'
 import { ReferencePanel } from './ReferencePanel'
 import { FeedbackDialog } from './WorkbenchDialogs'
 import { useWorkbench } from './useWorkbench'
@@ -28,11 +29,11 @@ import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
 import { useStreamingText } from './useStreamingText'
 import { citationKey, sendFeedback } from './workbenchApi'
 import type { CitationReference } from './workbenchApi'
+import { applyWorkbenchTheme, referenceLimits, saveWorkbenchPreferences, sidebarLimits } from './workbenchPreferences'
+import type { SidebarLayout, WorkbenchPreferences } from './workbenchPreferences'
 
 const conversationSidebarId = 'conversation-sidebar'
 const referencePanelId = 'reference-panel'
-const sidebarLimits = { min: 192, max: 420 }
-const referenceLimits = { min: 260, max: 560 }
 
 const exampleQuestions = [
   { icon: ClipboardCheck, question: '预约试听前要核对什么？' },
@@ -198,15 +199,15 @@ function ExchangeView({
   )
 }
 
-export function App() {
+export function App({ initialPreferences }: { initialPreferences: WorkbenchPreferences }) {
   const workbench = useWorkbench()
+  const [preferences, setPreferences] = useState(initialPreferences)
+  const [personalCenterOpen, setPersonalCenterOpen] = useState(false)
+  const { nickname, rememberSidebars, theme, sidebars } = preferences
+  const { sidebarOpen, sidebarWidth, referenceOpen, referenceWidth } = sidebars
   const [draft, setDraft] = useState('')
   const [sendPulse, setSendPulse] = useState<{ left: number; top: number; key: number } | null>(null)
   const [showLatest, setShowLatest] = useState(false)
-  const [sidebarOpen, setSidebarOpen] = useState(true)
-  const [sidebarWidth, setSidebarWidth] = useState(244)
-  const [referenceOpen, setReferenceOpen] = useState(false)
-  const [referenceWidth, setReferenceWidth] = useState(336)
   const [selectedReferenceKey, setSelectedReferenceKey] = useState<string | null>(null)
   const [feedbackMessageId, setFeedbackMessageId] = useState<string | null>(null)
   const [toast, setToast] = useState<{ message: string; copiedId?: string } | null>(null)
@@ -249,6 +250,14 @@ export function App() {
   } as CSSProperties
 
   useLayoutEffect(() => {
+    applyWorkbenchTheme(theme)
+  }, [theme])
+
+  useLayoutEffect(() => {
+    saveWorkbenchPreferences(preferences)
+  }, [preferences])
+
+  useLayoutEffect(() => {
     if (sidebarOpen && revealSidebarOnOpen.current) {
       revealSideColumn(workspaceScrollRef.current, sidebarRef.current, 'left')
     } else {
@@ -258,8 +267,10 @@ export function App() {
 
   useLayoutEffect(() => {
     if (referenceOpen) {
-      revealSideColumn(workspaceScrollRef.current, referencePanelRef.current, 'right')
-      referenceHeadingRef.current?.focus({ preventScroll: true })
+      if (referenceTriggerRef.current) {
+        revealSideColumn(workspaceScrollRef.current, referencePanelRef.current, 'right')
+        referenceHeadingRef.current?.focus({ preventScroll: true })
+      }
       return
     }
     const target = referenceRestoreFocusRef.current
@@ -299,9 +310,13 @@ export function App() {
     return () => window.clearTimeout(timeout)
   }, [toast])
 
+  function updateSidebarLayout(update: Partial<SidebarLayout>) {
+    setPreferences((current) => ({ ...current, sidebars: { ...current.sidebars, ...update } }))
+  }
+
   function toggleSidebar() {
     revealSidebarOnOpen.current = !sidebarOpen
-    setSidebarOpen(!sidebarOpen)
+    updateSidebarLayout({ sidebarOpen: !sidebarOpen })
   }
 
   function openReferencePanel(trigger: HTMLElement, citation?: CitationReference) {
@@ -311,12 +326,12 @@ export function App() {
       revealSideColumn(workspaceScrollRef.current, referencePanelRef.current, 'right')
       referenceHeadingRef.current?.focus({ preventScroll: true })
     }
-    setReferenceOpen(true)
+    if (!referenceOpen) updateSidebarLayout({ referenceOpen: true })
   }
 
   function closeReferencePanel(trigger = referenceTriggerRef.current) {
     referenceRestoreFocusRef.current = trigger ?? referenceToggleRef.current
-    setReferenceOpen(false)
+    updateSidebarLayout({ referenceOpen: false })
   }
 
   function resetChatView() {
@@ -406,7 +421,7 @@ export function App() {
 
   return (
     <div className="workbench" onKeyDown={(event) => {
-      if (event.key === 'Escape' && referenceOpen && !feedbackMessageId) {
+      if (event.key === 'Escape' && referenceOpen && !feedbackMessageId && !personalCenterOpen) {
         event.preventDefault()
         closeReferencePanel()
       }
@@ -416,12 +431,13 @@ export function App() {
           <button
             className="panel-toggle sidebar-toggle"
             type="button"
+            aria-label="对话栏"
             aria-controls={conversationSidebarId}
             aria-expanded={sidebarOpen}
             onClick={toggleSidebar}
           >
             <PanelLeft size={18} aria-hidden="true" />
-            对话栏
+            <span className="panel-toggle-label">对话栏</span>
           </button>
           <h1 id="workspace-title">对话</h1>
           {!sidebarOpen && (
@@ -430,20 +446,33 @@ export function App() {
             </button>
           )}
         </div>
-        <button
-          className="panel-toggle reference-toggle"
-          type="button"
-          ref={referenceToggleRef}
-          aria-controls={referencePanelId}
-          aria-expanded={referenceOpen}
-          onClick={(event) => {
-            if (referenceOpen) closeReferencePanel(event.currentTarget)
-            else openReferencePanel(event.currentTarget)
-          }}
-        >
-          <PanelRight size={18} aria-hidden="true" />
-          资料栏
-        </button>
+        <div className="topbar-end">
+          <button
+            className="panel-toggle reference-toggle"
+            type="button"
+            ref={referenceToggleRef}
+            aria-label="资料栏"
+            aria-controls={referencePanelId}
+            aria-expanded={referenceOpen}
+            onClick={(event) => {
+              if (referenceOpen) closeReferencePanel(event.currentTarget)
+              else openReferencePanel(event.currentTarget)
+            }}
+          >
+            <PanelRight size={18} aria-hidden="true" />
+            <span className="panel-toggle-label">资料栏</span>
+          </button>
+          <button
+            className="panel-toggle personal-toggle"
+            type="button"
+            aria-label="个人中心"
+            aria-haspopup="dialog"
+            title="个人中心"
+            onClick={() => setPersonalCenterOpen(true)}
+          >
+            <UserRound size={20} aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       <div className="workspace-scroll" ref={workspaceScrollRef}>
@@ -462,7 +491,7 @@ export function App() {
             />
           </aside>
           {sidebarOpen && (
-            <PanelResizeHandle side="left" panelId={conversationSidebarId} label="调整对话栏宽度" width={sidebarWidth} limits={sidebarLimits} onResize={setSidebarWidth} />
+            <PanelResizeHandle side="left" panelId={conversationSidebarId} label="调整对话栏宽度" width={sidebarWidth} limits={sidebarLimits} onResize={(width) => updateSidebarLayout({ sidebarWidth: width })} />
           )}
           <main className="chat-view" ref={chatViewRef} aria-labelledby="workspace-title">
             <div
@@ -575,7 +604,7 @@ export function App() {
             </form>}
           </main>
           {referenceOpen && (
-            <PanelResizeHandle side="right" panelId={referencePanelId} label="调整资料栏宽度" width={referenceWidth} limits={referenceLimits} onResize={setReferenceWidth} />
+            <PanelResizeHandle side="right" panelId={referencePanelId} label="调整资料栏宽度" width={referenceWidth} limits={referenceLimits} onResize={(width) => updateSidebarLayout({ referenceWidth: width })} />
           )}
           <ReferencePanel
             id={referencePanelId}
@@ -591,6 +620,17 @@ export function App() {
       </div>
 
       <div className={toast ? 'toast' : 'sr-only'} role="status">{toast?.message}</div>
+      {personalCenterOpen && (
+        <PersonalCenter
+          nickname={nickname}
+          rememberSidebars={rememberSidebars}
+          theme={theme}
+          onSaveNickname={(value) => setPreferences((current) => ({ ...current, nickname: value }))}
+          onRememberSidebars={(value) => setPreferences((current) => ({ ...current, rememberSidebars: value }))}
+          onChangeTheme={(value) => setPreferences((current) => ({ ...current, theme: value }))}
+          onClose={() => setPersonalCenterOpen(false)}
+        />
+      )}
       {feedbackMessageId && <FeedbackDialog onClose={() => setFeedbackMessageId(null)} onSubmit={submitFeedback} />}
     </div>
   )

@@ -9,7 +9,7 @@ interface WorkbenchDialogProps {
   initialFocus?: RefObject<HTMLElement | null>;
 }
 
-function WorkbenchDialog({
+export function WorkbenchDialog({
   title,
   onClose,
   children,

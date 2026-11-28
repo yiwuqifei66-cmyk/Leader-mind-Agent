@@ -1,0 +1,112 @@
+import { Moon, Sun, UserRound } from 'lucide-react'
+import { useId, useState } from 'react'
+import type { FormEvent } from 'react'
+import { WorkbenchDialog } from './WorkbenchDialogs'
+import { nicknameLimit } from './workbenchPreferences'
+import type { WorkbenchTheme } from './workbenchPreferences'
+
+interface PersonalCenterProps {
+  nickname: string
+  rememberSidebars: boolean
+  theme: WorkbenchTheme
+  onSaveNickname: (nickname: string) => void
+  onRememberSidebars: (remember: boolean) => void
+  onChangeTheme: (theme: WorkbenchTheme) => void
+  onClose: () => void
+}
+
+const themes = [
+  { value: 'light', label: '白天模式', icon: Sun },
+  { value: 'dark', label: '黑夜模式', icon: Moon },
+] as const
+
+export function PersonalCenter({
+  nickname,
+  rememberSidebars,
+  theme,
+  onSaveNickname,
+  onRememberSidebars,
+  onChangeTheme,
+  onClose,
+}: PersonalCenterProps) {
+  const nicknameId = useId()
+  const themeGroup = useId()
+  const rememberLabel = useId()
+  const rememberDescription = useId()
+  const [nicknameDraft, setNicknameDraft] = useState(nickname)
+  const [nicknameSaved, setNicknameSaved] = useState(false)
+  const normalizedNickname = nicknameDraft.trim()
+  const canSave = Boolean(normalizedNickname && normalizedNickname !== nickname)
+
+  function saveNickname(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!canSave) return
+    onSaveNickname(normalizedNickname)
+    setNicknameDraft(normalizedNickname)
+    setNicknameSaved(true)
+  }
+
+  return (
+    <WorkbenchDialog title="个人中心" onClose={onClose}>
+      <section className="personal-profile" aria-label="个人信息">
+        <div className="personal-identity">
+          <span className="personal-avatar"><UserRound size={24} aria-hidden="true" /></span>
+          <div>
+            <strong>{nickname}</strong>
+            <p>仅保存在当前浏览器</p>
+          </div>
+        </div>
+        <form className="personal-nickname" onSubmit={saveNickname}>
+          <label htmlFor={nicknameId}>昵称</label>
+          <div className="personal-nickname-field">
+            <input
+              id={nicknameId}
+              value={nicknameDraft}
+              maxLength={nicknameLimit}
+              onChange={(event) => {
+                setNicknameDraft(event.target.value)
+                setNicknameSaved(false)
+              }}
+            />
+            <button className="button-secondary" type="submit" disabled={!canSave}>保存昵称</button>
+          </div>
+          <span className="personal-save-status" role="status">{nicknameSaved ? '昵称已保存' : ''}</span>
+        </form>
+      </section>
+
+      <label className="personal-memory">
+        <span>
+          <strong id={rememberLabel}>记住左右侧栏</strong>
+          <span id={rememberDescription}>刷新后恢复两侧栏的宽度和展开状态。</span>
+        </span>
+        <input
+          className="personal-switch"
+          type="checkbox"
+          role="switch"
+          aria-labelledby={rememberLabel}
+          aria-describedby={rememberDescription}
+          checked={rememberSidebars}
+          onChange={(event) => onRememberSidebars(event.target.checked)}
+        />
+      </label>
+
+      <fieldset className="personal-theme">
+        <legend>外观</legend>
+        <div className="personal-theme-options">
+          {themes.map(({ value, label, icon: Icon }) => (
+            <label className="personal-theme-choice" key={value}>
+              <input
+                type="radio"
+                name={themeGroup}
+                value={value}
+                checked={theme === value}
+                onChange={() => onChangeTheme(value)}
+              />
+              <span><Icon size={18} aria-hidden="true" />{label}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    </WorkbenchDialog>
+  )
+}
