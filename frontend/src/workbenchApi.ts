@@ -109,9 +109,9 @@ export function retryRun(id: string) {
   return post<AcceptedMessage>(`/api/runs/${encodeURIComponent(id)}/retry`);
 }
 
-export function getCitationPreview(citation: ServerCitation, signal: AbortSignal) {
+export function getCitationPreview(citation: Pick<ServerCitation, "documentId" | "version" | "passageId">, signal: AbortSignal) {
   const query = new URLSearchParams({ version: String(citation.version), passageId: citation.passageId });
-  return request<CitationPreview>(`/api/knowledge/${encodeURIComponent(citation.documentId)}/preview?${query}`, { signal });
+  return request<CitationPreview>(`/api/knowledge/${encodeURIComponent(citation.documentId)}/preview?${query}`, { signal, cache: "no-store" });
 }
 
 export function sendFeedback(messageId: string, reason: string) {
