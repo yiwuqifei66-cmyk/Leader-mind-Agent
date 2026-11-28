@@ -49,7 +49,7 @@ test("version changes preserve prior citations and repeated imports stay idempot
     assert.ok(!matches.some((hit) => hit.documentId === previous.documentId && hit.version === "1"));
     assert.deepEqual(store.preview("consultation-review", "1", "p1"), previous);
 
-    const earlierWithWindowsLineEndings = fixture("consultation-review.v1").replaceAll("\n", "\r\n");
+    const earlierWithWindowsLineEndings = fixture("consultation-review.v1").replace(/\r?\n/g, "\r\n");
     assert.equal(store.importMarkdown(earlierWithWindowsLineEndings).imported, false);
     assert.equal(store.search(question)[0]?.version, "2");
     assert.throws(() => store.importMarkdown(updated.replace("预约待确认", "已确定")), /内容不同/);
