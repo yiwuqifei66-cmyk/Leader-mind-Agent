@@ -10,7 +10,7 @@ import { createApp } from '../src/app.js'
 import type { Run, Submission } from '../src/contracts.js'
 import { openDatabase } from '../src/database.js'
 import { KnowledgeStore } from '../src/knowledge.js'
-import { loadWorkbenchModel } from '../src/model-config.js'
+import { loadWorkbenchModels } from '../src/model-config.js'
 
 function modelConfigFixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'leader-model-config-'))
@@ -26,9 +26,12 @@ function modelConfigFixture(t: TestContext) {
     configFile,
     warnings,
     env,
-    load: (override: NodeJS.ProcessEnv = env) => loadWorkbenchModel({
+    loadCatalog: (override: NodeJS.ProcessEnv = env) => loadWorkbenchModels({
       configFile, env: override, warn: (message) => warnings.push(message),
     }),
+    load: (override: NodeJS.ProcessEnv = env) => loadWorkbenchModels({
+      configFile, env: override, warn: (message) => warnings.push(message),
+    }).resolve().client,
   }
 }
 
@@ -98,9 +101,9 @@ test('file errors warn without secrets and keep the workbench usable', async (t)
   assert.equal(fixture.load(), undefined)
   assert.match(fixture.warnings.at(-1) ?? '', /UTF-8/u)
 
-  const unreadable = loadWorkbenchModel({
+  const unreadable = loadWorkbenchModels({
     configFile: fixture.directory, env: {}, warn: (message) => fixture.warnings.push(message),
-  })
+  }).resolve().client
   assert.equal(unreadable, undefined)
   assert.match(fixture.warnings.at(-1) ?? '', /无法读取/u)
   assert.ok(fixture.warnings.every((message) => !message.includes(secret)))
@@ -171,4 +174,18 @@ test('file settings take effect at startup and PowerShell settings override them
     path: '/updated/chat/completions', model: 'updated-model', authorization: undefined,
   }])
   assert.deepEqual(fixture.warnings, [])
+})
+
+test('one DeepSeek key enables both models and a blank key keeps local rules', (t) => {
+  const fixture = modelConfigFixture(t)
+  writeFileSync(fixture.configFile, 'WORKBENCH_MODEL_PROVIDER=deepseek\nWORKBENCH_MODEL_API_KEY=\n', 'utf8')
+  assert.equal(fixture.loadCatalog().defaultModelId, 'local-rules')
+  assert.match(fixture.warnings.at(-1) ?? '', /WORKBENCH_MODEL_API_KEY/u)
+
+  writeFileSync(fixture.configFile, 'WORKBENCH_MODEL_PROVIDER=deepseek\nWORKBENCH_MODEL_API_KEY=synthetic-key\n', 'utf8')
+  const catalog = fixture.loadCatalog()
+  assert.equal(catalog.defaultModelId, 'deepseek-flash')
+  assert.deepEqual(catalog.describe().models.map(({ id }) => id), ['deepseek-flash', 'deepseek-v4-pro', 'local-rules'])
+  assert.ok(catalog.resolve('deepseek-v4-pro').client)
+  assert.throws(() => fixture.loadCatalog({ WORKBENCH_MODEL_PROVIDER: 'deepseek' }), /WORKBENCH_MODEL_API_KEY/u)
 })

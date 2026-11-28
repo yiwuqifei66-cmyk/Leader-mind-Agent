@@ -23,7 +23,16 @@ npm run dev
 
 ## 可选模型接入
 
-默认使用本地规则答复，资料查询在本机完成。要接入模型，请在仓库根目录创建 UTF-8 文件 `.data/model.env`，填写以下配置。该文件由 Git 忽略，仅供后端启动时读取。
+默认使用本地规则答复，资料查询在本机完成。要接入模型，请在仓库根目录创建 UTF-8 文件 `.data/model.env`。该文件由 Git 忽略，仅供后端启动时读取。
+
+使用 DeepSeek 官方 API 时，只需在本机填写 API Key。Flash 和 V4 Pro 共用该密钥。
+
+```dotenv
+WORKBENCH_MODEL_PROVIDER=deepseek
+WORKBENCH_MODEL_API_KEY=在本机填写你的 DeepSeek Key
+```
+
+保存后启动或重启后端。工作台会提供 Flash、V4 Pro 和本地规则，新对话默认 Flash。DeepSeek 使用官方 Responses API，切换模型从下一条消息起生效。要使用其他兼容 Chat Completions 的模型，请改用下列配置。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -40,19 +49,19 @@ WORKBENCH_MODEL_ID=your-local-model-id
 
 保存文件后，下次启动后端时生效。文件缺失或为空时使用本地规则。文件无法读取或配置无效时，终端会提示问题并继续使用本地规则，提示中不会显示密钥。
 
-也可以沿用现有的 PowerShell 方式。三项模型变量中任一项非空时，后端只使用 PowerShell 中的整组配置。缺项时沿用原有校验错误，文件不会补齐环境变量。下面是本机服务示例。
+也可以沿用现有的 PowerShell 方式。任一模型变量非空时，后端只使用 PowerShell 中的整组配置。缺项时沿用原有校验错误，文件不会补齐环境变量。下面是本机服务示例。
 
 ```powershell
 $env:WORKBENCH_MODEL_URL = 'http://127.0.0.1:8080/v1/chat/completions'
 $env:WORKBENCH_MODEL_ID = 'your-local-model-id'
-Remove-Item Env:WORKBENCH_MODEL_API_KEY -ErrorAction SilentlyContinue
+Remove-Item Env:WORKBENCH_MODEL_PROVIDER, Env:WORKBENCH_MODEL_API_KEY -ErrorAction SilentlyContinue
 npm run dev
 ```
 
 模型模式会向配置的服务发送当前问题、必要上下文和本次检索的资料片段。对接远端时使用允许发给该模型服务的资料。要恢复本地规则，先停后端，移走或清空 `.data/model.env`，删除下列模型环境变量，再重新启动。
 
 ```powershell
-Remove-Item Env:WORKBENCH_MODEL_URL, Env:WORKBENCH_MODEL_ID, Env:WORKBENCH_MODEL_API_KEY -ErrorAction SilentlyContinue
+Remove-Item Env:WORKBENCH_MODEL_PROVIDER, Env:WORKBENCH_MODEL_URL, Env:WORKBENCH_MODEL_ID, Env:WORKBENCH_MODEL_API_KEY -ErrorAction SilentlyContinue
 npm run dev
 ```
 

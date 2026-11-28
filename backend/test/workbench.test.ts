@@ -9,7 +9,9 @@ import test from 'node:test'
 import { createApp } from '../src/app.js'
 import type { AgentAdapter, Citation, Conversation, Run, Submission } from '../src/contracts.js'
 import { openDatabase } from '../src/database.js'
+import { createDeepSeekModel, deepSeekModelIds } from '../src/deepseek-model.js'
 import { KnowledgeStore } from '../src/knowledge.js'
+import { ModelCatalog } from '../src/model-catalog.js'
 import { WorkbenchStore } from '../src/workbench-store.js'
 
 type App = ReturnType<typeof createApp>
@@ -39,10 +41,10 @@ async function newConversation(app: App, cookie: string): Promise<string> {
   return id
 }
 
-async function submit(app: App, cookie: string, conversationId: string, requestId = randomUUID(), prompt = question) {
+async function submit(app: App, cookie: string, conversationId: string, requestId = randomUUID(), prompt = question, modelId?: string) {
   return app.inject({
     method: 'POST', url: `/api/conversations/${conversationId}/messages`, headers: { cookie },
-    payload: { requestId, question: prompt },
+    payload: { requestId, question: prompt, ...(modelId ? { modelId } : {}) },
   })
 }
 
@@ -65,6 +67,128 @@ async function untilFinished(app: App, cookie: string, runId: string): Promise<R
 function previewPath({ documentId, version, passageId }: Citation): string {
   return `/api/knowledge/${documentId}/preview?${new URLSearchParams({ version, passageId })}`
 }
+
+test('routes DeepSeek per message, keeps the selected model on retries, and never falls back on model failure', async () => {
+  const db = openDatabase(':memory:')
+  const key = 'synthetic-deepseek-key'
+  const calls: string[] = []
+  let failPro = false
+  const models = new ModelCatalog(deepSeekModelIds.map((id) => ({
+    id,
+    label: id,
+    client: createDeepSeekModel(id, key, async (url, init) => {
+      assert.equal(String(url), 'https://api.deepseek.com/responses')
+      assert.equal(new Headers(init?.headers).get('authorization'), `Bearer ${key}`)
+      assert.equal(init?.redirect, 'error')
+      const request = JSON.parse(String(init?.body))
+      assert.equal(request.model, id)
+      assert.equal(request.text.format.type, 'json_schema')
+      assert.equal(request.stream, false)
+      calls.push(id)
+      if (id === 'deepseek-v4-pro' && failPro) {
+        return new Response(`provider failure including ${key}`, { status: 503 })
+      }
+      const { referenceId, quotes } = JSON.parse(request.input).passages[0]
+      return Response.json({
+        status: 'completed',
+        output: [
+          { type: 'reasoning', content: [] },
+          { type: 'message', role: 'assistant', status: 'completed', content: [{
+            type: 'output_text', text: JSON.stringify({ steps: [{ referenceId, quote: quotes[0] }] }),
+          }] },
+        ],
+      })
+    }),
+  })))
+  let app = createApp({ db, models, chunkDelay: 0 })
+  try {
+    new KnowledgeStore(db).importMarkdown(sample(1))
+    assert.equal((await app.inject({ url: '/api/workbench/models' })).statusCode, 404)
+    const cookie = await newSession(app)
+    const list = await app.inject({ url: '/api/workbench/models', headers: { cookie } })
+    assert.deepEqual(list.json(), {
+      defaultModelId: 'deepseek-flash',
+      models: [
+        { id: 'deepseek-flash', label: 'deepseek-flash' },
+        { id: 'deepseek-v4-pro', label: 'deepseek-v4-pro' },
+        { id: 'local-rules', label: '本地规则' },
+      ],
+    })
+
+    const id = await newConversation(app, cookie)
+    const flash = (await submit(app, cookie, id)).json<Submission>()
+    const flashRun = await untilFinished(app, cookie, flash.runId)
+    assert.equal(flashRun.modelId, 'deepseek-flash')
+    assert.ok(flashRun.answer?.citations[0])
+
+    const requestId = randomUUID()
+    failPro = true
+    const pro = (await submit(app, cookie, id, requestId, question, 'deepseek-v4-pro')).json<Submission>()
+    const failure = await untilFinished(app, cookie, pro.runId)
+    assert.equal(failure.status, 'failed')
+    assert.equal(failure.modelId, 'deepseek-v4-pro')
+    assert.ok(!JSON.stringify(failure).includes(key))
+
+    const duplicate = await submit(app, cookie, id, requestId, question, 'deepseek-v4-pro')
+    assert.deepEqual(duplicate.json(), pro)
+    const conflict = await submit(app, cookie, id, requestId, question, 'deepseek-flash')
+    assert.equal(conflict.statusCode, 409)
+    assert.equal(conflict.json().error.code, 'REQUEST_CONFLICT')
+    assert.deepEqual(calls, ['deepseek-flash', 'deepseek-v4-pro'])
+
+    failPro = false
+    const retryPath = `/api/runs/${pro.runId}/retry`
+    const retry = await app.inject({ url: retryPath, method: 'POST', headers: { cookie } })
+    assert.equal(retry.statusCode, 202)
+    const retried = await untilFinished(app, cookie, retry.json<Submission>().runId)
+    assert.equal(retried.status, 'completed')
+    assert.equal(retried.modelId, 'deepseek-v4-pro')
+    const citation = retried.answer?.citations[0]
+    assert.ok(citation)
+    assert.equal((await app.inject({ url: previewPath(citation), headers: { cookie } })).statusCode, 200)
+
+    failPro = true
+    const secondId = randomUUID()
+    const oldPro = (await submit(app, cookie, id, secondId, question, 'deepseek-v4-pro')).json<Submission>()
+    assert.equal((await untilFinished(app, cookie, oldPro.runId)).status, 'failed')
+    await app.close()
+    app = createApp({ db, chunkDelay: 0 })
+    const saved = await getRun(app, cookie, oldPro.runId)
+    assert.equal(saved.modelId, 'deepseek-v4-pro')
+    const unavailableRetry = await app.inject({ url: `/api/runs/${oldPro.runId}/retry`, method: 'POST', headers: { cookie } })
+    assert.equal(unavailableRetry.statusCode, 409)
+    assert.equal(unavailableRetry.json().error.code, 'MODEL_UNAVAILABLE')
+    assert.deepEqual((await submit(app, cookie, id, secondId, question, 'deepseek-v4-pro')).json(), oldPro)
+    assert.deepEqual(calls, ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-pro', 'deepseek-v4-pro'])
+  } finally {
+    await app.close()
+    db.close()
+  }
+})
+
+test('migrates old messages without inventing their historical model', async () => {
+  const db = openDatabase(':memory:')
+  const legacy = new WorkbenchStore(db)
+  const token = 'old-session-cookie'
+  const session = createHash('sha256').update(token).digest('hex')
+  const id = randomUUID()
+  legacy.createSession(session)
+  legacy.createConversation(session, id)
+  const { submission } = legacy.submit(session, id, randomUUID(), question)
+  legacy.fail(submission.runId, { code: 'INTERRUPTED', message: '旧记录' })
+  db.exec('ALTER TABLE messages DROP COLUMN model_id')
+
+  const app = createApp({ db, chunkDelay: 0 })
+  try {
+    const run = await getRun(app, `leader_session=${token}`, submission.runId)
+    assert.equal(run.modelId, undefined)
+    assert.equal(run.status, 'failed')
+    assert.ok(db.prepare('PRAGMA table_info(messages)').all().some((column) => column.name === 'model_id'))
+  } finally {
+    await app.close()
+    db.close()
+  }
+})
 
 test('isolates anonymous histories, runs, streams, previews and feedback, and deduplicates sends', async () => {
   const db = openDatabase(':memory:')

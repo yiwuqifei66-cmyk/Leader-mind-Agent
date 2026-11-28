@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { createAcademicAgent } from './agent/index.js'
-import type { ModelClient } from './agent/model-client.js'
 import type { SearchMatch } from './agent/retrieval.js'
 import { RequestError } from './contracts.js'
 import type { AgentAdapter, AgentResult, Answer, Citation, Run } from './contracts.js'
 import type { KnowledgeStore } from './knowledge.js'
+import type { ModelCatalog } from './model-catalog.js'
 import { notFound, type WorkbenchStore } from './workbench-store.js'
 
 type RunEvent =
@@ -27,16 +27,18 @@ function validateResult(result: AgentResult): void {
 export class RunService {
   private readonly listeners = new Map<string, Set<Listener>>()
   private readonly active = new Map<string, { controller: AbortController; task: Promise<void> }>()
-  private readonly agent: AgentAdapter
+  private readonly agents: Map<string, AgentAdapter>
+  private readonly models: ModelCatalog
 
   constructor(
     private readonly store: WorkbenchStore,
     private readonly knowledge: KnowledgeStore,
-    options: { agent?: AgentAdapter; model?: ModelClient; chunkDelay?: number; onError: (error: unknown, runId: string) => void },
+    options: { agent?: AgentAdapter; models: ModelCatalog; chunkDelay?: number; onError: (error: unknown, runId: string) => void },
   ) {
-    this.agent = options.agent ?? createAcademicAgent({
-      search: this.search.bind(this), model: options.model, chunkDelay: options.chunkDelay,
-    })
+    this.models = options.models
+    this.agents = new Map(this.models.choices.map(({ id, client }) => [id, options.agent ?? createAcademicAgent({
+      search: this.search.bind(this), model: client, chunkDelay: options.chunkDelay,
+    })]))
     this.onError = options.onError
   }
 
@@ -92,7 +94,11 @@ export class RunService {
         signal.addEventListener('abort', onAbort, { once: true })
         removeAbortListener = () => signal.removeEventListener('abort', onAbort)
       })
-      const result = await Promise.race([aborted, this.agent.generate(this.store.agentInput(id), (text) => {
+      const { modelId, ...input } = this.store.agentInput(id)
+      const choice = this.models.resolve(modelId)
+      const agent = this.agents.get(choice.id)
+      if (!agent) throw new Error('Configured model has no Agent adapter')
+      const result = await Promise.race([aborted, agent.generate(input, (text) => {
         if (signal.aborted || !text) return
         length += text.length
         if (length > 32_000) {

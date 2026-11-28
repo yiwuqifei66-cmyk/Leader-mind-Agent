@@ -15,10 +15,11 @@
 | 方法与路径 | 请求及响应 |
 | --- | --- |
 | `POST /api/workbench/session` | 建立会话，返回 `{"ok":true}`。 |
+| `GET /api/workbench/models` | 返回 `{models:[{id,label}],defaultModelId}`。只列可用模型，不含地址或密钥。 |
 | `GET /api/conversations` | 返回 `conversations` 数组，每项包含 `id`、`title` 和 `updatedAt`。仅列出已有消息的对话。 |
 | `POST /api/conversations` | 传 `{"id":"<客户端生成的 UUID>"}`，返回对话详情，初始 `exchanges` 为空数组。 |
 | `GET /api/conversations/:id` | 返回对话详情。每个 `exchanges` 元素包含用户消息 `id`、`question` 和该消息最近一次的 `run`。 |
-| `POST /api/conversations/:id/messages` | 传客户端生成的 `requestId`（UUID）与 `question`，成功返回 `202` 与 `messageId`、`runId`。重发同一问题时复用原 `requestId`，会得到相同的提交结果。 |
+| `POST /api/conversations/:id/messages` | 传 `requestId`（UUID）、`question` 和可选的 `modelId`。成功返回 `202` 与 `messageId`、`runId`。重发时复用原发送编号和模型。 |
 | `GET /api/runs/:id` | 返回当前 `Run` 快照。 |
 | `GET /api/runs/:id/events` | 打开该次运行的 SSE，事件见下文。 |
 | `POST /api/runs/:id/retry` | 重试对话中最近一条提问的失败运行。成功返回 `202`、原 `messageId` 与新 `runId`。同一运行上的重复重试返回已有结果。 |
@@ -45,7 +46,8 @@ HTTP 错误返回 `{"error":{"code":"…","message":"…"}}`，分别提供可�
 
 - `NOT_FOUND`（404）用于不存在或当前会话无权访问的记录。
 - `INVALID_INPUT`（400）用于无效的参数。提问上限为 6000 个 UTF-16 编码单元，反馈上限为 2000 个。
-- `REQUEST_CONFLICT`（409）表示同一个 `requestId` 提交了不同内容。
+- `REQUEST_CONFLICT`（409）表示同一个 `requestId` 提交了不同问题或显式要求不同模型。
+- `MODEL_UNAVAILABLE`（409）表示选择的模型或原消息所用的模型当前不可用。
 - `RUN_ACTIVE`（409）表示该对话已有生成中的回复。
 - `NOT_RETRYABLE`（409）表示该运行当前不能重试。
 
@@ -148,9 +150,11 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 | 导入两条结论冲突且都适用的条款 | 说明冲突并提供两条出处，办理结论待核实。 |
 | 发布新版，再撤回被历史引用的旧版 | 新回答引用启用版。历史在撤回前能打开原版本，撤回后不能加载旧摘录，关闭资料栏可以回到原对话。 |
 
-## 可选模型适配
+## 模型选择与可选模型适配
 
-同进程 Agent 通过 `ModelClient.generate({ instructions, input, schema }, signal)` 接入可选模型。默认使用确定性答复。模型模式用非流式 Chat Completions 和严格 `response_format: json_schema`，发送问题、必要上下文及已筛选的可引用原文。服务在 `choices[0].message.content` 返回 JSON 字符串，格式为 `{"steps":[{"referenceId":"<本次候选引用编号>","quote":"<候选中的一段完整原文>"}]}`。没有适用原文时返回 `{"steps":[]}`。
+本地规则的 ID 为 `local-rules`。DeepSeek 启用时提供 `deepseek-flash`（默认）和 `deepseek-v4-pro`。其他已配置模型的 ID 由后端返回。省略 `modelId` 的新消息使用服务端默认项。后端在受理时锁定所选模型，重发返回原提交，失败重试沿用原消息的模型。历史及 SSE 的 `Run` 可附带 `modelId`，旧消息可缺省。该字段表示发送时所选选项，规则分支仍在本地处理。
+
+同进程 Agent 通过 `ModelClient.generate({ instructions, input, schema }, signal)` 接入可选模型。DeepSeek 使用官方非流式 Responses API 的 `text.format: json_schema`。其他兼容模型继续使用非流式 Chat Completions 和严格 `response_format: json_schema`。发送内容是问题、必要上下文及已筛选的可引用原文。模型返回 JSON 字符串，格式为 `{"steps":[{"referenceId":"<本次候选引用编号>","quote":"<候选中的一段完整原文>"}]}`。没有适用原文时返回 `{"steps":[]}`。
 
 Agent 核对每个编号和完整原文后才发送文本，并汇总实际使用的编号。状态、标题、补问和核实指引由本地代码生成，试听审批结论由本地代码依据已审核、适用的明确条款判定。浏览器仍接收现有 `AgentResult` 对应的 SSE。结构无效或引文无法核验时，该运行以失败结束。开启方式与所需凭据见[可选模型接入](RUNBOOK.md#可选模型接入)。
 

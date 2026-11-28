@@ -40,6 +40,7 @@ export interface Run {
   status: 'running' | 'completed' | 'failed'
   sequence: number
   text: string
+  modelId?: string
   answer?: Answer
   error?: ApiError
 }

@@ -1,7 +1,7 @@
 import { createApp } from './app.js'
-import { loadWorkbenchModel } from './model-config.js'
+import { loadWorkbenchModels } from './model-config.js'
 
-const app = createApp({ logger: true, model: loadWorkbenchModel() })
+const app = createApp({ logger: true, models: loadWorkbenchModels() })
 
 async function shutdown() {
   try {

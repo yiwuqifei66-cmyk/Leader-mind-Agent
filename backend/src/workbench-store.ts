@@ -7,11 +7,13 @@ import type {
 
 type Row = {
   id: string; conversation_id: string; message_id: string; status: Run['status']; sequence: number;
-  text: string; answer: string | null; error: string | null;
+  text: string; model_id: string | null; answer: string | null; error: string | null;
 }
 
 type ReferenceRow = PassageKey & { referenceId: string }
 type MessageRow = { id: string; question: string; rowid: number }
+type ModelSelection = { requested?: string; resolve: (requested?: string) => string }
+const runWithModel = 'SELECT runs.*, messages.model_id FROM runs JOIN messages ON messages.id = runs.message_id'
 
 export function notFound(): RequestError {
   return new RequestError(404, 'NOT_FOUND', '找不到这条记录。')
@@ -25,6 +27,7 @@ function toRun(row: Row): Run {
     status: row.status,
     sequence: row.sequence,
     text: row.text,
+    ...(row.model_id ? { modelId: row.model_id } : {}),
     ...(row.answer ? { answer: JSON.parse(row.answer) as Answer } : {}),
     ...(row.error ? { error: JSON.parse(row.error) as ApiError } : {}),
   }
@@ -48,6 +51,7 @@ export class WorkbenchStore {
         conversation_id TEXT NOT NULL REFERENCES conversations(id),
         request_id TEXT NOT NULL,
         question TEXT NOT NULL,
+        model_id TEXT,
         UNIQUE(conversation_id, request_id)
       );
       CREATE TABLE IF NOT EXISTS runs (
@@ -83,6 +87,12 @@ export class WorkbenchStore {
         updated_at TEXT NOT NULL
       );
     `)
+    this.transaction(() => {
+      const columns = this.db.prepare('PRAGMA table_info(messages)').all()
+      if (!columns.some((column) => column.name === 'model_id')) {
+        this.db.exec('ALTER TABLE messages ADD COLUMN model_id TEXT')
+      }
+    })
   }
 
   recoverInterruptedRuns(): void {
@@ -124,24 +134,29 @@ export class WorkbenchStore {
     })) }
   }
 
-  submit(sessionId: string, conversationId: string, requestId: string, question: string): { submission: Submission; start: boolean } {
+  submit(sessionId: string, conversationId: string, requestId: string, question: string, model?: ModelSelection): {
+    submission: Submission; start: boolean;
+  } {
     return this.transaction(() => {
       if (!this.db.prepare('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?').get(conversationId, sessionId)) {
         throw notFound()
       }
-      const existing = this.db.prepare(`SELECT id, question FROM messages WHERE conversation_id = ? AND request_id = ?`)
-        .get(conversationId, requestId) as MessageRow | undefined
+      const existing = this.db.prepare(`SELECT id, question, model_id FROM messages WHERE conversation_id = ? AND request_id = ?`)
+        .get(conversationId, requestId) as { id: string; question: string; model_id: string | null } | undefined
       if (existing) {
-        if (question !== existing.question) throw new RequestError(409, 'REQUEST_CONFLICT', '这个发送编号已用于另一条提问。')
+        if (question !== existing.question || (model?.requested !== undefined && model.requested !== existing.model_id)) {
+          throw new RequestError(409, 'REQUEST_CONFLICT', '这个发送编号已用于其他内容或模型。')
+        }
         const first = this.db.prepare('SELECT id FROM runs WHERE message_id = ? AND retry_of IS NULL').get(existing.id) as { id: string }
         return { submission: { messageId: existing.id, runId: first.id }, start: false }
       }
 
       this.ensureIdle(conversationId)
+      const modelId = model?.resolve(model.requested) ?? null
       const messageId = randomUUID()
       const firstMessage = !this.db.prepare('SELECT 1 FROM messages WHERE conversation_id = ?').get(conversationId)
-      this.db.prepare(`INSERT INTO messages (id, conversation_id, request_id, question) VALUES (?, ?, ?, ?)`)
-        .run(messageId, conversationId, requestId, question)
+      this.db.prepare(`INSERT INTO messages (id, conversation_id, request_id, question, model_id) VALUES (?, ?, ?, ?, ?)`)
+        .run(messageId, conversationId, requestId, question, modelId)
       const title = Array.from(question.replace(/\s+/gu, ' ')).slice(0, 60).join('')
       this.db.prepare(`UPDATE conversations SET updated_at = ?, title = CASE WHEN ? THEN ? ELSE title END WHERE id = ?`)
         .run(new Date().toISOString(), Number(firstMessage), title, conversationId)
@@ -149,7 +164,7 @@ export class WorkbenchStore {
     })
   }
 
-  retry(sessionId: string, id: string): { submission: Submission; start: boolean } {
+  retry(sessionId: string, id: string, ensureModel?: (modelId?: string) => void): { submission: Submission; start: boolean } {
     return this.transaction(() => {
       const run = this.ownedRun(sessionId, id)
       const existing = this.db.prepare('SELECT id FROM runs WHERE retry_of = ?').get(id) as { id: string } | undefined
@@ -160,12 +175,13 @@ export class WorkbenchStore {
         throw new RequestError(409, 'NOT_RETRYABLE', '只能重试当前对话中最近一条中断的提问。')
       }
       this.ensureIdle(run.conversationId)
+      ensureModel?.(run.modelId)
       return { submission: this.insertRun(run.conversationId, run.messageId, run.id), start: true }
     })
   }
 
   ownedRun(sessionId: string, id: string): Run {
-    const row = this.db.prepare(`SELECT runs.* FROM runs JOIN conversations ON conversations.id = runs.conversation_id
+    const row = this.db.prepare(`${runWithModel} JOIN conversations ON conversations.id = runs.conversation_id
       WHERE runs.id = ? AND conversations.session_id = ?`).get(id, sessionId) as Row | undefined
     if (!row) throw notFound()
     return toRun(row)
@@ -175,13 +191,14 @@ export class WorkbenchStore {
     return Boolean(this.db.prepare(`SELECT 1 FROM runs WHERE id = ? AND status = 'running'`).get(id))
   }
 
-  agentInput(runId: string): AgentInput {
+  agentInput(runId: string): AgentInput & { modelId?: string } {
     const run = this.run(runId)
     const message = this.db.prepare('SELECT id, question, rowid FROM messages WHERE id = ?').get(run.messageId) as MessageRow
     const earlier = this.db.prepare(`SELECT id, question, rowid FROM messages WHERE conversation_id = ? AND rowid < ?
       ORDER BY rowid DESC LIMIT 8`).all(run.conversationId, message.rowid) as MessageRow[]
     return {
       runId,
+      modelId: run.modelId,
       question: message.question,
       history: earlier.reverse().map((entry) => {
         const { answer } = this.latestRun(entry.id)
@@ -256,13 +273,13 @@ export class WorkbenchStore {
   }
 
   private run(id: string): Run {
-    const row = this.db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as Row | undefined
+    const row = this.db.prepare(`${runWithModel} WHERE runs.id = ?`).get(id) as Row | undefined
     if (!row) throw notFound()
     return toRun(row)
   }
 
   private latestRun(messageId: string): Run {
-    return toRun(this.db.prepare('SELECT * FROM runs WHERE message_id = ? ORDER BY rowid DESC LIMIT 1').get(messageId) as Row)
+    return toRun(this.db.prepare(`${runWithModel} WHERE runs.message_id = ? ORDER BY runs.rowid DESC LIMIT 1`).get(messageId) as Row)
   }
 
   private transaction<T>(work: () => T): T {

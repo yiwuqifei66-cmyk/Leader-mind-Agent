@@ -8,6 +8,7 @@ import type { AgentAdapter, Run } from './contracts.js'
 import { RequestError } from './contracts.js'
 import { openDatabase } from './database.js'
 import { KnowledgeStore } from './knowledge.js'
+import { ModelCatalog } from './model-catalog.js'
 import { RunService } from './run-service.js'
 import { notFound, WorkbenchStore } from './workbench-store.js'
 
@@ -75,6 +76,7 @@ export interface AppOptions {
   db?: DatabaseSync
   agent?: AgentAdapter
   model?: ModelClient
+  models?: ModelCatalog
   agentToken?: string
   chunkDelay?: number
   logger?: boolean
@@ -89,9 +91,12 @@ export function createApp(options: AppOptions = {}) {
   const db = options.db ?? openDatabase()
   const knowledge = new KnowledgeStore(db)
   const store = new WorkbenchStore(db)
+  const models = options.models ?? new ModelCatalog(options.model
+    ? [{ id: 'configured', label: '已配置模型', client: options.model }]
+    : [])
   const runs = new RunService(store, knowledge, {
     agent: options.agent,
-    model: options.model,
+    models,
     chunkDelay: options.chunkDelay,
     onError(error, runId) {
       app.log.warn({ runId, code: error instanceof RequestError ? error.code : 'AGENT_FAILED' }, 'Run ended early')
@@ -142,6 +147,11 @@ export function createApp(options: AppOptions = {}) {
     }).send({ ok: true })
   })
 
+  app.get('/api/workbench/models', (request) => {
+    requireSession(request, store)
+    return models.describe()
+  })
+
   app.get('/api/conversations', (request) => ({ conversations: store.listConversations(requireSession(request, store)) }))
   app.post('/api/conversations', (request) => store.createConversation(
     requireSession(request, store), uuid(objectField(request.body, 'id'), '对话编号'),
@@ -157,13 +167,20 @@ export function createApp(options: AppOptions = {}) {
     const id = routeId(request)
     const requestId = uuid(objectField(request.body, 'requestId'), '发送编号')
     const question = requiredText(objectField(request.body, 'question'), '问题', 6_000)
-    const { submission, start } = store.submit(session, id, requestId, question)
+    const rawModelId = objectField(request.body, 'modelId')
+    const requested = rawModelId === undefined ? undefined : identifier(rawModelId, '模型')
+    const { submission, start } = store.submit(session, id, requestId, question, {
+      requested,
+      resolve: (modelId) => models.resolve(modelId).id,
+    })
     if (start) runs.start(submission.runId)
     return reply.code(202).send(submission)
   })
   app.get('/api/runs/:id', (request) => runs.visibleRun(store.ownedRun(requireSession(request, store), routeId(request))))
   app.post('/api/runs/:id/retry', (request, reply) => {
-    const { submission, start } = store.retry(requireSession(request, store), routeId(request))
+    const { submission, start } = store.retry(requireSession(request, store), routeId(request), (modelId) => {
+      models.resolve(modelId)
+    })
     if (start) runs.start(submission.runId)
     return reply.code(202).send(submission)
   })

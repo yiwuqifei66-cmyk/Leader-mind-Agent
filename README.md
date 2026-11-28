@@ -12,7 +12,7 @@ Leader 智能体是面向公司分区负责人的 AI 工作台，帮助负责人
 
 `frontend/` 使用 React、TypeScript 和 Vite。`backend/` 使用 Node.js 24、TypeScript、Fastify 5 和 SQLite，提供会话、对话历史、流式回复、知识检索和纠错反馈。首版 Agent 在后端进程中运行，默认通过真实资料检索和确定性规则生成答复。咨询审核与预约试听是首条试用场景。[项目需求](docs/REQUIREMENTS.md)
 
-默认启动无需模型服务或凭据。要联调模型，可在后端显式配置兼容 Chat Completions 的服务地址和模型 ID。[可选模型接入](docs/RUNBOOK.md#可选模型接入)
+默认启动无需模型服务或凭据。要使用 DeepSeek Flash 或 V4 Pro，可在后端配置一把 DeepSeek Key。其他兼容 Chat Completions 的模型仍可配置服务地址和模型 ID。[可选模型接入](docs/RUNBOOK.md#可选模型接入)
 
 ## 启动教务问答原型
 
