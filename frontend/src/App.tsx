@@ -616,14 +616,6 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                 maxLength={6000}
                 rows={1}
               />
-              {hasModelPicker && modelHint && (
-                <div className="composer-model-notice" role="status">
-                  <span id="composer-model-hint">{modelHint}</span>
-                  {workbench.modelCatalogError && (
-                    <button type="button" className="button-secondary" onClick={workbench.reloadModels}>重载模型</button>
-                  )}
-                </div>
-              )}
               <div className="composer-actions">
                 {hasModelPicker && (
                   <div className="composer-model">
@@ -660,6 +652,14 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                   )}
                 </button>
               </div>
+              {hasModelPicker && modelHint && (
+                <div className="composer-model-notice" role="status">
+                  <span id="composer-model-hint">{modelHint}</span>
+                  {workbench.modelCatalogError && (
+                    <button type="button" className="button-secondary" onClick={workbench.reloadModels}>重载模型</button>
+                  )}
+                </div>
+              )}
             </form>}
           </main>
           {referenceOpen && (

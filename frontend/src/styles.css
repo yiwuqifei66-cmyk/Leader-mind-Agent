@@ -680,17 +680,30 @@ button > svg { flex: none; }
 .button-primary:disabled { opacity: .58; }
 
 .composer {
-  --composer-control-height: 50px;
+  --composer-control-height: 44px;
   grid-row: 3;
+  justify-self: center;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 96px;
+  grid-template: "question actions" / minmax(0, 1fr) auto;
   align-items: end;
-  gap: 10px;
-  padding: 12px var(--chat-pad) clamp(14px, 2vw, 28px);
-  border-top: 1px solid var(--line);
-  background: var(--canvas);
+  gap: 6px 12px;
+  width: min(var(--reader-width), 100% - 2 * var(--chat-pad));
+  margin-block: 8px clamp(14px, 2vw, 28px);
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 17px;
+  background: var(--paper);
+  box-shadow: var(--shadow-soft);
+}
+.composer[data-model-picker] {
+  grid-template: "question" "actions" / minmax(0, 1fr);
+}
+.composer:has(textarea:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 .composer textarea {
+  grid-area: question;
   display: block;
   width: 100%;
   min-width: 0;
@@ -700,29 +713,28 @@ button > svg { flex: none; }
   resize: none;
   overflow-y: auto;
   scrollbar-width: thin;
-  padding: 12px 14px;
-  border: 1px solid var(--control-line);
-  border-radius: 12px;
-  background: var(--paper);
+  padding: 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
   color: var(--ink);
   caret-color: var(--accent);
   font-size: 16px;
   line-height: 24px;
 }
 .composer textarea::placeholder { color: var(--subtle); opacity: 1; }
-.composer textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.composer-actions { display: flex; justify-content: flex-end; gap: 8px; min-width: 0; }
-.composer[data-model-picker] > :is(textarea, .composer-model-notice, .composer-actions) { grid-column: 1 / -1; }
+.composer textarea:focus-visible { outline: none; }
+.composer-actions { grid-area: actions; display: flex; justify-content: flex-end; gap: 8px; min-width: 0; }
 .composer-model { position: relative; flex: 0 1 166px; width: 166px; min-width: 0; }
 .composer-model select {
   display: block;
   appearance: none;
   width: 100%;
   min-height: var(--composer-control-height);
-  padding: 8px 30px 8px 12px;
-  border: 1px solid var(--control-line);
-  border-radius: 12px;
-  background: var(--paper);
+  padding: 8px 24px 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--canvas);
   color: var(--ink);
   font-size: 14px;
   font-weight: 650;
@@ -734,13 +746,14 @@ button > svg { flex: none; }
 .composer-model select:disabled { color: var(--subtle); cursor: default; }
 .composer-model svg {
   position: absolute;
-  inset-inline-end: 10px;
+  inset-inline-end: 7px;
   top: 50%;
   transform: translateY(-50%);
   color: var(--subtle);
   pointer-events: none;
 }
 .composer-model-notice {
+  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -749,9 +762,7 @@ button > svg { flex: none; }
   font-size: 14px;
 }
 @container chat-column (min-width: 640px) {
-  .composer[data-model-picker] { grid-template-columns: minmax(0, 1fr) auto; }
-  .composer[data-model-picker] > textarea { grid-column: 1; }
-  .composer[data-model-picker] > .composer-actions { grid-area: 1 / 2; }
+  .composer[data-model-picker] { grid-template: "question actions" / minmax(0, 1fr) auto; }
 }
 .send-button {
   position: relative;
@@ -761,7 +772,7 @@ button > svg { flex: none; }
   min-height: var(--composer-control-height);
   gap: 6px;
   padding-inline: 8px;
-  border-radius: 12px;
+  border-radius: 10px;
   font-size: 16px;
   white-space: nowrap;
 }
