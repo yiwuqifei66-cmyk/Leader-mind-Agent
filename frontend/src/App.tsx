@@ -7,7 +7,6 @@ import {
   BookOpen,
   CalendarClock,
   Check,
-  ChevronDown,
   ChevronRight,
   CircleAlert,
   ClipboardCheck,
@@ -22,6 +21,7 @@ import {
 } from 'lucide-react'
 import { requestsPractice } from './demo'
 import { ConversationHistory } from './ConversationHistory'
+import { ModelPicker } from './ModelPicker'
 import { PanelResizeHandle } from './PanelResizeHandle'
 import { PersonalCenter } from './PersonalCenter'
 import { ReferencePanel } from './ReferencePanel'
@@ -246,6 +246,8 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   ))
   const hasModelPicker = workbench.view === 'server'
   const modelHint = workbench.modelChoiceUnavailable ? '此对话原选的模型已不可用，请重新选择。' : workbench.modelCatalogError
+  const modelLabel = workbench.selectedModel?.label ?? (workbench.modelCatalog ? '请选择模型'
+    : workbench.modelCatalogError || workbench.connection === 'offline' ? '模型不可用' : '加载模型…')
   const citations = new Map<string, CitationReference>()
   for (const exchange of exchanges) {
     for (const citation of exchange.answer?.citations ?? []) {
@@ -618,25 +620,14 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
               />
               <div className="composer-actions">
                 {hasModelPicker && (
-                  <div className="composer-model">
-                    <select
-                      aria-label="回复模型"
-                      aria-describedby={modelHint ? 'composer-model-hint' : undefined}
-                      disabled={!workbench.modelCatalog}
-                      value={workbench.selectedModel?.id ?? ''}
-                      title={workbench.selectedModel?.label}
-                      onChange={(event) => workbench.selectModel(event.target.value)}
-                    >
-                      {!workbench.selectedModel && (
-                        <option value="" disabled>
-                          {workbench.modelCatalog ? '请选择模型'
-                            : workbench.modelCatalogError || workbench.connection === 'offline' ? '模型不可用' : '加载模型…'}
-                        </option>
-                      )}
-                      {workbench.modelCatalog?.models.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-                    </select>
-                    <ChevronDown size={15} aria-hidden="true" />
-                  </div>
+                  <ModelPicker
+                    key={workbench.activeId}
+                    models={workbench.modelCatalog?.models}
+                    selectedId={workbench.selectedModel?.id}
+                    label={modelLabel}
+                    describedBy={modelHint ? 'composer-model-hint' : undefined}
+                    onSelect={workbench.selectModel}
+                  />
                 )}
                 <button type="submit" className="send-button" disabled={sendDisabled} onClick={showSendPulse}>
                   <Send aria-hidden="true" size={20} />

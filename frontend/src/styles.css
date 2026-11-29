@@ -681,6 +681,8 @@ button > svg { flex: none; }
 
 .composer {
   --composer-control-height: 44px;
+  --composer-bottom-gap: clamp(14px, 2vw, 28px);
+  position: relative;
   grid-row: 3;
   justify-self: center;
   display: grid;
@@ -688,7 +690,7 @@ button > svg { flex: none; }
   align-items: end;
   gap: 6px 12px;
   width: min(var(--reader-width), 100% - 2 * var(--chat-pad));
-  margin-block: 8px clamp(14px, 2vw, 28px);
+  margin-block: 8px var(--composer-bottom-gap);
   padding: 6px;
   border: 1px solid var(--line-strong);
   border-radius: 17px;
@@ -725,33 +727,86 @@ button > svg { flex: none; }
 .composer textarea::placeholder { color: var(--subtle); opacity: 1; }
 .composer textarea:focus-visible { outline: none; }
 .composer-actions { grid-area: actions; display: flex; justify-content: flex-end; gap: 8px; min-width: 0; }
-.composer-model { position: relative; flex: 0 1 166px; width: 166px; min-width: 0; }
-.composer-model select {
-  display: block;
-  appearance: none;
+.composer-model { flex: 0 1 166px; width: 166px; min-width: 0; }
+.composer-model-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
   width: 100%;
   min-height: var(--composer-control-height);
-  padding: 8px 24px 8px 10px;
+  padding: 7px 7px 7px 9px;
   border: 1px solid var(--line-strong);
   border-radius: 10px;
   background: var(--canvas);
   color: var(--ink);
   font-size: 14px;
   font-weight: 650;
+}
+.composer-model-trigger > span {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
-  cursor: pointer;
+  white-space: nowrap;
 }
-.composer-model select:enabled:hover { border-color: var(--accent-border); background: var(--accent-wash); }
-.composer-model select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.composer-model select:disabled { color: var(--subtle); cursor: default; }
-.composer-model svg {
+.composer-model-trigger:enabled:hover, .composer-model-trigger[aria-expanded="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-wash);
+  color: var(--accent-strong);
+}
+.composer-model-trigger:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.composer-model-trigger:disabled, .composer-model-trigger svg { color: var(--subtle); }
+.composer-model-trigger[aria-expanded="true"] svg { transform: rotate(180deg); }
+.composer-model-menu {
   position: absolute;
-  inset-inline-end: 7px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--subtle);
-  pointer-events: none;
+  z-index: 2;
+  inset-inline-end: 6px;
+  inset-block-end: calc(100% + 9px);
+  display: grid;
+  gap: 3px;
+  width: min(244px, 100% - 12px);
+  max-height: clamp(44px, 100dvh - var(--header-height) - var(--composer-bottom-gap) - 100% - 22px, 286px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: var(--shadow-dialog);
 }
+.composer-model-option {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  text-align: start;
+  font-size: 14px;
+  font-weight: 650;
+}
+.composer-model-option:hover { background: var(--wash); }
+.composer-model-option[aria-checked="true"] { background: var(--accent-wash); color: var(--accent-strong); }
+.composer-model-option:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.composer-model-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--wash);
+  color: var(--subtle);
+}
+.composer-model-option[aria-checked="true"] .composer-model-icon {
+  background: var(--accent-selected);
+  color: var(--accent-strong);
+}
+.composer-model-name { overflow-wrap: anywhere; }
+.composer-model-check { color: var(--accent-strong); }
 .composer-model-notice {
   grid-column: 1 / -1;
   display: flex;
