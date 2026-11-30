@@ -69,12 +69,21 @@ test('scoped SQLite rules survive the retrieval limit, follow corrections and pr
   const first = await s.ask('武汉校区')
   assert.equal(first.run.answer?.title, '试听可直接安排')
   assert.deepEqual(first.run.answer?.citations.find(({ documentId }) => documentId === 'online')?.highlights, ['可以直接安排试听。'])
+  assert.ok(!first.run.answer?.citations.some(({ documentId }) => documentId === 'offline' || documentId.startsWith('other-')))
   assert.deepEqual(first.run.trace?.map(({ phase }) => phase), ['retrieving', 'checking_scope', 'composing', 'verifying_citations'])
   assert.match(first.body, /event: trace/u)
   assert.doesNotMatch(first.body, /id: \d+\nevent: trace/u)
+  const onlineUrl = '/api/knowledge/online/preview?version=1&passageId=p1'
+  const online = await s.app.inject({ url: onlineUrl, headers: s.headers })
+  assert.equal(online.statusCode, 200)
+  assert.equal(online.json().text, '可以直接安排试听。')
+  assert.equal(online.json().scope.format, 'online')
+  const otherSession = await s.session()
+  assert.equal((await s.app.inject({ url: onlineUrl, headers: otherSession })).statusCode, 404)
+
   const next = await s.ask('改线下')
   assert.equal(next.run.answer?.title, '试听安排前需要审批')
-  assert.ok(next.run.answer?.citations.some(({ documentId }) => documentId === 'offline'))
+  assert.deepEqual(next.run.answer?.citations.find(({ documentId }) => documentId === 'offline')?.highlights, ['审批通过后方可安排试听。'])
   assert.ok(!next.run.answer?.citations.some(({ documentId }) => documentId === 'online'))
 
   s.knowledge.importMarkdown(rule('offline', 'offline', '可以直接安排试听。', '2'))
@@ -82,10 +91,34 @@ test('scoped SQLite rules survive the retrieval limit, follow corrections and pr
   assert.equal(nextVersion.run.answer?.citations.find(({ documentId }) => documentId === 'offline')?.version, '2')
   const oldUrl = '/api/knowledge/offline/preview?version=1&passageId=p1'
   const old = await s.app.inject({ url: oldUrl, headers: s.headers })
+  assert.equal(old.statusCode, 200)
+  assert.equal(old.json().text, '审批通过后方可安排试听。')
   assert.equal(old.json().isCurrent, false)
   assert.deepEqual(old.json().scope, { campus: { kind: 'specific', names: ['武汉校区'] }, format: 'offline' })
   s.knowledge.withdraw('offline', '1')
   assert.equal((await s.app.inject({ url: oldUrl, headers: s.headers })).statusCode, 404)
+
+  const onlineQuestion = '武汉校区线上试听能直接排吗？'
+  s.knowledge.importMarkdown(rule('online-conflict', 'online', '审批通过后方可安排试听。'))
+  const { run: conflict } = await s.ask(onlineQuestion)
+  assert.equal(conflict.answer?.kind, 'insufficient')
+  assert.equal(conflict.answer?.title, '现行试听审批依据有冲突')
+  assert.deepEqual(conflict.answer?.citations.filter(({ documentId }) => documentId.startsWith('online'))
+    .map(({ documentId }) => documentId).sort(), ['online', 'online-conflict'])
+  s.knowledge.withdraw('online-conflict', '1')
+  assert.equal((await s.app.inject({ url: '/api/knowledge/online-conflict/preview?version=1&passageId=p1',
+    headers: s.headers })).statusCode, 404)
+  const { run: afterWithdrawal } = await s.ask(onlineQuestion)
+  assert.equal(afterWithdrawal.answer?.title, '试听可直接安排')
+  assert.ok(!afterWithdrawal.answer?.citations.some(({ documentId }) => documentId === 'online-conflict'))
+
+  const { run: changedTopic } = await s.ask('退费需要核对哪些材料？')
+  assert.equal(changedTopic.answer?.kind, 'insufficient')
+  assert.deepEqual(changedTopic.answer?.citations, [])
+  const { run: actual } = await s.ask('这位学员现在已经约上试听了吗？')
+  assert.equal(actual.answer?.kind, 'needs_verification')
+  assert.match(actual.answer?.steps.join('\n') ?? '', /试听预约记录/u)
+  assert.deepEqual(actual.answer?.citations, [])
 })
 
 test('text attachments are readable, session scoped and idempotently associated with messages', async (t) => {
