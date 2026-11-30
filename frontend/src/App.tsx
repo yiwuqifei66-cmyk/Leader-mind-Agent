@@ -132,77 +132,66 @@ function ExchangeView({
 
   return (
     <article className="exchange" aria-label="一轮问答">
-      <div className="message-row question-row">
-        <p className="question-bubble">{question}</p>
-        <span className="avatar avatar-user" aria-hidden="true">
-          <UserRound fill="currentColor" strokeWidth={1.4} />
-        </span>
-      </div>
-      <div className="message-row answer-row">
-        <span className="avatar avatar-agent" aria-hidden="true">
-          <Bot strokeWidth={2.5} />
-        </span>
-        <div className="answer-stack">
-          <section className="answer-card" aria-busy={status === 'running'}>
-            {status === 'failed' ? (
-              <div className="answer-error" role="status">
-                <p>{error ?? '回答生成失败，请重试。'}</p>
-                {retryable && (
-                  <button className="button-secondary" type="button" disabled={retrying || retryDisabled} onClick={onRetry}>
-                    {retrying ? '正在重试' : '重试'}
-                  </button>
-                )}
-                {exchange.needsAnotherModel && (
-                  <button className="button-secondary" type="button" disabled={!exchange.canResend || retryDisabled} onClick={onResend}>
-                    用当前模型重新发送
-                  </button>
-                )}
-              </div>
-            ) : answer ? (
-              <>
-                <h2>{answer.title}</h2>
-                {answer.steps.length > 0 && (
-                  <ol className="answer-steps">
-                    {answer.steps.map((step, index) => (
-                      <li key={index}>
-                        <span className="step-number" aria-hidden="true">{index + 1}</span>
-                        <span>{step}</span>
-                      </li>
-                    ))}
-                  </ol>
-                )}
-                {answer.followUp && (
-                  <div className="answer-followup">
-                    <h3>还需确认</h3>
-                    <p>{answer.followUp}</p>
-                  </div>
-                )}
-              </>
-            ) : status === 'running' ? (
-              streamingText ? <p className="streaming-answer">{streamingText}</p>
-                : <p className="generating"><span className="generating-dot" aria-hidden="true" /> 正在整理回答…</p>
-            ) : text ? <p className="streaming-answer">{text}</p> : <p>回答暂不可用。</p>}
-          </section>
-          {status === 'completed' && answer && (
-            <>
-              {answer.citations.map((citation) => (
-                <CitationRow key={citationKey(citation)} citation={citation} onOpen={(trigger) => onOpenCitation(citation, trigger)} />
-              ))}
-              <div className="answer-actions">
-                <button className="button-secondary" type="button" data-copied={copied} onClick={() => onCopy(answer)}>
-                  {copied ? <Check size={20} aria-hidden="true" /> : <Copy size={20} aria-hidden="true" />}
-                  {copied ? '已复制' : '复制清单'}
+      <p className="question-bubble">{question}</p>
+      <div className="answer-stack">
+        <section className="answer-content" aria-busy={status === 'running'}>
+          {status === 'failed' ? (
+            <div className="answer-error" role="status">
+              <p>{error ?? '回答生成失败，请重试。'}</p>
+              {retryable && (
+                <button className="button-secondary" type="button" disabled={retrying || retryDisabled} onClick={onRetry}>
+                  {retrying ? '正在重试' : '重试'}
                 </button>
-                {assistantMessageId && (
-                  <button className="button-secondary" type="button" onClick={() => onFeedback(assistantMessageId)} aria-haspopup="dialog">
-                    <CircleAlert size={22} aria-hidden="true" />
-                    反馈有误
-                  </button>
-                )}
-              </div>
+              )}
+              {exchange.needsAnotherModel && (
+                <button className="button-secondary" type="button" disabled={!exchange.canResend || retryDisabled} onClick={onResend}>
+                  用当前模型重新发送
+                </button>
+              )}
+            </div>
+          ) : answer ? (
+            <>
+              <h2>{answer.title}</h2>
+              {answer.steps.length > 0 && (
+                <ol className="answer-steps">
+                  {answer.steps.map((step, index) => <li key={index}>{step}</li>)}
+                </ol>
+              )}
+              {answer.followUp && (
+                <div className="answer-followup">
+                  <h3>还需确认</h3>
+                  <p>{answer.followUp}</p>
+                </div>
+              )}
             </>
-          )}
-        </div>
+          ) : status === 'running' ? (
+            streamingText ? <p className="streaming-answer">{streamingText}</p>
+              : <p className="generating"><span className="generating-dot" aria-hidden="true" /> 正在整理回答…</p>
+          ) : text ? <p className="streaming-answer">{text}</p> : <p>回答暂不可用。</p>}
+        </section>
+        {status === 'completed' && answer && (
+          <>
+            {answer.citations.length > 0 && (
+              <div className="answer-sources">
+                {answer.citations.map((citation) => (
+                  <CitationRow key={citationKey(citation)} citation={citation} onOpen={(trigger) => onOpenCitation(citation, trigger)} />
+                ))}
+              </div>
+            )}
+            <div className="answer-actions">
+              <button className="button-secondary" type="button" data-copied={copied} onClick={() => onCopy(answer)}>
+                {copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
+                {copied ? '已复制' : '复制清单'}
+              </button>
+              {assistantMessageId && (
+                <button className="button-secondary" type="button" onClick={() => onFeedback(assistantMessageId)} aria-haspopup="dialog">
+                  <CircleAlert size={16} aria-hidden="true" />
+                  反馈有误
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </div>
     </article>
   )
