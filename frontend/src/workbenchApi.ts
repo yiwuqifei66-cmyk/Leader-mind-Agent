@@ -4,6 +4,7 @@ export type ServerCitation = Omit<Citation, "excerpt"> & {
   documentId: string;
   version: string | number;
   passageId: string;
+  highlights?: string[];
 };
 
 export type CitationReference = Citation | ServerCitation;
@@ -14,7 +15,43 @@ export function citationKey(citation: CitationReference): string {
     : JSON.stringify([citation.title, citation.section]);
 }
 
-export type CitationPreview = ServerCitation & { source: string; text: string };
+export type CitationPreview = ServerCitation & {
+  source: string;
+  text: string;
+  isCurrent?: boolean;
+  scope?: {
+    campus?: { kind: "all" | "unknown" } | { kind: "specific"; names: string[] };
+    format?: "online" | "offline" | "any" | "unknown";
+  };
+};
+
+export type Clarification = { id: string; label: string; fill: string };
+
+export const traceLabels = {
+  retrieving: "检索候选资料",
+  checking_scope: "核对资料适用范围",
+  composing: "组织答复步骤",
+  verifying_citations: "核验原文引用",
+} as const;
+
+export type RunTraceStep = { stepIndex: number; phase: keyof typeof traceLabels; at: string };
+
+function isTraceStep(value: unknown): value is RunTraceStep {
+  if (typeof value !== "object" || value === null) return false;
+  const step = value as Partial<RunTraceStep>;
+  return typeof step.stepIndex === "number" && Number.isSafeInteger(step.stepIndex) && step.stepIndex > 0
+    && typeof step.phase === "string" && Object.hasOwn(traceLabels, step.phase)
+    && typeof step.at === "string" && Number.isFinite(Date.parse(step.at));
+}
+
+export function mergeRunTrace(previous: RunTraceStep[] = [], incoming: unknown): RunTraceStep[] {
+  if (!Array.isArray(incoming) || incoming.length === 0) return previous;
+  const merged = new Map(previous.map((step) => [step.stepIndex, step]));
+  for (const step of incoming) {
+    if (isTraceStep(step) && !merged.has(step.stepIndex)) merged.set(step.stepIndex, step);
+  }
+  return merged.size === previous.length ? previous : [...merged.values()].sort((a, b) => a.stepIndex - b.stepIndex);
+}
 
 export type RunAnswer = {
   id: string;
@@ -22,6 +59,7 @@ export type RunAnswer = {
   title: string;
   steps: string[];
   followUp?: string;
+  clarifications?: Clarification[];
   citations: ServerCitation[];
 };
 
@@ -33,6 +71,7 @@ export type Run = {
   sequence: number;
   text: string;
   modelId?: string;
+  trace?: RunTraceStep[];
   answer?: RunAnswer;
   error?: { code: string; message: string };
 };
@@ -143,6 +182,7 @@ export function subscribeRun(
   onUpdate: (run: Run) => void,
   onDelta: (delta: Delta) => void,
   onDisconnect: () => void,
+  onTrace: (step: RunTraceStep) => void,
 ): () => void {
   const events = new EventSource(`/api/runs/${encodeURIComponent(id)}/events`);
   let closed = false;
@@ -172,6 +212,14 @@ export function subscribeRun(
   events.addEventListener("snapshot", readRun);
   events.addEventListener("final", readRun);
   events.addEventListener("failed", readRun);
+  events.addEventListener("trace", (event: MessageEvent<string>) => {
+    if (closed) return;
+    let payload: unknown;
+    try { payload = JSON.parse(event.data); } catch { return; }
+    if (isTraceStep(payload) && (payload as RunTraceStep & { runId?: string }).runId === id) {
+      onTrace({ stepIndex: payload.stepIndex, phase: payload.phase, at: payload.at });
+    }
+  });
   events.addEventListener("delta", (event: MessageEvent<string>) => {
     if (closed) return;
     try {

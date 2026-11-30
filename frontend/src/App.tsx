@@ -6,12 +6,7 @@ import {
   Bot,
   BookOpen,
   CalendarClock,
-  Check,
-  ChevronRight,
-  CircleAlert,
   ClipboardCheck,
-  Copy,
-  FileText,
   PanelLeft,
   PanelRight,
   Plus,
@@ -20,14 +15,17 @@ import {
   UserRound,
 } from 'lucide-react'
 import { requestsPractice } from './demo'
+import { experienceCandidateEvent } from './actionDraft'
+import type { ExperienceCandidate } from './actionDraft'
 import { ConversationHistory } from './ConversationHistory'
+import { ExchangeView } from './ExchangeView'
 import { ModelPicker } from './ModelPicker'
 import { PanelResizeHandle } from './PanelResizeHandle'
 import { PersonalCenter } from './PersonalCenter'
-import { ReferencePanel } from './ReferencePanel'
-import { FeedbackDialog } from './WorkbenchDialogs'
+import { ReferenceDrawer } from './ReferenceDrawer'
+import { FeedbackDialog, WorkbenchDialog } from './WorkbenchDialogs'
 import { useWorkbench } from './useWorkbench'
-import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
+import type { DisplayAnswer } from './useWorkbench'
 import { useStreamingText } from './useStreamingText'
 import { citationKey, sendFeedback } from './workbenchApi'
 import type { CitationReference } from './workbenchApi'
@@ -36,6 +34,7 @@ import type { SidebarLayout, WorkbenchPreferences } from './workbenchPreferences
 
 const conversationSidebarId = 'conversation-sidebar'
 const referencePanelId = 'reference-panel'
+const questionLimit = 6000
 
 const exampleQuestions = [
   { icon: ClipboardCheck, question: '预约试听前要核对什么？' },
@@ -79,124 +78,6 @@ function BrandMark() {
   )
 }
 
-function CitationRow({
-  citation,
-  onOpen,
-}: {
-  citation: CitationReference
-  onOpen: (trigger: HTMLButtonElement) => void
-}) {
-  return (
-    <button
-      className="citation-row"
-      type="button"
-      aria-controls={referencePanelId}
-      onClick={(event) => onOpen(event.currentTarget)}
-    >
-      <span className="citation-icon"><FileText size={30} aria-hidden="true" /></span>
-      <span className="citation-text">
-        <strong>{citation.title}</strong>
-        <span>{citation.section}</span>
-      </span>
-      <span className="citation-action">
-        <span className="citation-link-label">查看原文</span>
-        <ChevronRight size={17} aria-hidden="true" />
-      </span>
-    </button>
-  )
-}
-
-function ExchangeView({
-  exchange,
-  streamingText,
-  copied,
-  onCopy,
-  onOpenCitation,
-  onFeedback,
-  onRetry,
-  onResend,
-  retryDisabled,
-}: {
-  exchange: DisplayExchange
-  streamingText: string
-  copied: boolean
-  onCopy: (answer: DisplayAnswer) => void
-  onOpenCitation: (citation: CitationReference, trigger: HTMLButtonElement) => void
-  onFeedback: (assistantMessageId: string) => void
-  onRetry: () => void
-  onResend: () => void
-  retryDisabled: boolean
-}) {
-  const { answer, question, status, text, error, retryable, retrying } = exchange
-  const assistantMessageId = answer?.id
-
-  return (
-    <article className="exchange" aria-label="一轮问答">
-      <p className="question-bubble">{question}</p>
-      <div className="answer-stack">
-        <section className="answer-content" aria-busy={status === 'running'}>
-          {status === 'failed' ? (
-            <div className="answer-error" role="status">
-              <p>{error ?? '回答生成失败，请重试。'}</p>
-              {retryable && (
-                <button className="button-secondary" type="button" disabled={retrying || retryDisabled} onClick={onRetry}>
-                  {retrying ? '正在重试' : '重试'}
-                </button>
-              )}
-              {exchange.needsAnotherModel && (
-                <button className="button-secondary" type="button" disabled={!exchange.canResend || retryDisabled} onClick={onResend}>
-                  用当前模型重新发送
-                </button>
-              )}
-            </div>
-          ) : answer ? (
-            <>
-              <h2>{answer.title}</h2>
-              {answer.steps.length > 0 && (
-                <ol className="answer-steps">
-                  {answer.steps.map((step, index) => <li key={index}>{step}</li>)}
-                </ol>
-              )}
-              {answer.followUp && (
-                <div className="answer-followup">
-                  <h3>还需确认</h3>
-                  <p>{answer.followUp}</p>
-                </div>
-              )}
-            </>
-          ) : status === 'running' ? (
-            streamingText ? <p className="streaming-answer">{streamingText}</p>
-              : <p className="generating"><span className="generating-dot" aria-hidden="true" /> 正在整理回答…</p>
-          ) : text ? <p className="streaming-answer">{text}</p> : <p>回答暂不可用。</p>}
-        </section>
-        {status === 'completed' && answer && (
-          <>
-            {answer.citations.length > 0 && (
-              <div className="answer-sources">
-                {answer.citations.map((citation) => (
-                  <CitationRow key={citationKey(citation)} citation={citation} onOpen={(trigger) => onOpenCitation(citation, trigger)} />
-                ))}
-              </div>
-            )}
-            <div className="answer-actions">
-              <button className="button-secondary" type="button" data-copied={copied} onClick={() => onCopy(answer)}>
-                {copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
-                {copied ? '已复制' : '复制清单'}
-              </button>
-              {assistantMessageId && (
-                <button className="button-secondary" type="button" onClick={() => onFeedback(assistantMessageId)} aria-haspopup="dialog">
-                  <CircleAlert size={16} aria-hidden="true" />
-                  反馈有误
-                </button>
-              )}
-            </div>
-          </>
-        )}
-      </div>
-    </article>
-  )
-}
-
 export function App({ initialPreferences }: { initialPreferences: WorkbenchPreferences }) {
   const workbench = useWorkbench()
   const [preferences, setPreferences] = useState(initialPreferences)
@@ -204,9 +85,11 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   const { nickname, rememberSidebars, theme, sidebars } = preferences
   const { sidebarOpen, sidebarWidth, referenceOpen, referenceWidth } = sidebars
   const [draft, setDraft] = useState('')
+  const [actionDrafts, setActionDrafts] = useState<Record<string, string>>({})
+  const [candidate, setCandidate] = useState<ExperienceCandidate | null>(null)
   const [sendPulse, setSendPulse] = useState<{ left: number; top: number; key: number } | null>(null)
   const [showLatest, setShowLatest] = useState(false)
-  const [selectedReferenceKey, setSelectedReferenceKey] = useState<string | null>(null)
+  const [referenceSelection, setReferenceSelection] = useState<{ citation: CitationReference; requestKey: number } | null>(null)
   const [feedbackMessageId, setFeedbackMessageId] = useState<string | null>(null)
   const [toast, setToast] = useState<{ message: string; copiedId?: string } | null>(null)
   const workspaceScrollRef = useRef<HTMLDivElement>(null)
@@ -244,9 +127,8 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
     }
   }
   const conversationCitations = [...citations.values()]
-  const selectedCitation = (selectedReferenceKey ? citations.get(selectedReferenceKey) : undefined)
-    ?? conversationCitations.at(-1)
-    ?? null
+  const selectedCitation = referenceSelection && citations.has(citationKey(referenceSelection.citation))
+    ? referenceSelection.citation : conversationCitations.at(-1) ?? null
   const columnWidths = {
     '--sidebar-width': sidebarOpen ? `${sidebarWidth}px` : '0px',
     '--reference-width': referenceOpen ? `${referenceWidth}px` : '0px',
@@ -324,12 +206,16 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
 
   function openReferencePanel(trigger: HTMLElement, citation?: CitationReference) {
     referenceTriggerRef.current = trigger
-    if (citation) setSelectedReferenceKey(citationKey(citation))
+    if (citation) selectReference(citation)
     if (referenceOpen) {
       revealSideColumn(workspaceScrollRef.current, referencePanelRef.current, 'right')
       referenceHeadingRef.current?.focus({ preventScroll: true })
     }
     if (!referenceOpen) updateSidebarLayout({ referenceOpen: true })
+  }
+
+  function selectReference(citation: CitationReference) {
+    setReferenceSelection((current) => ({ citation, requestKey: (current?.requestKey ?? 0) + 1 }))
   }
 
   function closeReferencePanel(trigger = referenceTriggerRef.current) {
@@ -342,7 +228,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
     lastScrollTop.current = 0
     setShowLatest(false)
     setDraft('')
-    setSelectedReferenceKey(null)
+    setReferenceSelection(null)
     referenceTriggerRef.current = referenceToggleRef.current
     referenceRestoreFocusRef.current = null
     if (chatScrollRef.current) chatScrollRef.current.scrollTop = 0
@@ -402,12 +288,33 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   async function copyAnswer(id: string, answer: DisplayAnswer) {
     const lines = [answer.title, ...answer.steps.map((step, index) => `${index + 1}. ${step}`)]
     if (answer.followUp) lines.push('', '还需确认', answer.followUp)
+    await copyText(lines.join('\n'), '清单已复制', id)
+  }
+
+  async function copyText(text: string, message: string, copiedId?: string) {
     try {
-      await navigator.clipboard.writeText(lines.join('\n'))
-      setToast({ message: '清单已复制', copiedId: id })
+      await navigator.clipboard.writeText(text)
+      setToast({ message, copiedId })
     } catch {
-      setToast({ message: '复制失败，请选中清单文字手动复制。' })
+      setToast({ message: '复制失败，请选中文字手动复制。' })
     }
+  }
+
+  function fillClarification(value: string) {
+    const separator = draft && !draft.endsWith('\n') ? '\n' : ''
+    const updated = `${draft}${separator}${value}`
+    if (updated.length > questionLimit) {
+      setToast({ message: '输入已达长度上限，请缩短草稿后补充。' })
+    } else if (!draft.split('\n').includes(value)) {
+      setDraft(updated)
+    }
+    revealColumn(chatViewRef.current)
+    composerRef.current?.focus({ preventScroll: true })
+  }
+
+  function prepareCandidate(detail: ExperienceCandidate) {
+    setCandidate(detail)
+    window.dispatchEvent(new CustomEvent(experienceCandidateEvent, { detail }))
   }
 
   async function submitFeedback(reason: string): Promise<boolean> {
@@ -424,7 +331,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
 
   return (
     <div className="workbench" onKeyDown={(event) => {
-      if (event.key === 'Escape' && referenceOpen && !feedbackMessageId && !personalCenterSection) {
+      if (event.key === 'Escape' && referenceOpen && !feedbackMessageId && !personalCenterSection && !candidate) {
         event.preventDefault()
         closeReferencePanel()
       }
@@ -546,22 +453,32 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                   </div>
                 )}
                 {workbench.view === 'practice' && <p className="view-label">本页练习 · 刷新后清除</p>}
-                {exchanges.length ? exchanges.map((exchange) => (
-                  <ExchangeView
-                    key={exchange.id}
-                    exchange={exchange}
-                    streamingText={exchange === streaming ? streamingText : ''}
-                    copied={toast?.copiedId === exchange.id}
-                    onCopy={(answer) => void copyAnswer(exchange.id, answer)}
-                    onOpenCitation={(citation, trigger) => openReferencePanel(trigger, citation)}
-                    onFeedback={setFeedbackMessageId}
-                    onRetry={() => void workbench.retryExchange(exchange.id)}
-                    onResend={() => {
-                      if (workbench.resendExchange(exchange.id)) stickToBottom.current = true
-                    }}
-                    retryDisabled={isGenerating || workbench.connection !== 'ready'}
-                  />
-                )) : workbench.detailLoading || (workbench.view === 'server' && workbench.connection === 'connecting') ? (
+                {exchanges.length ? exchanges.map((exchange) => {
+                  const draftKey = JSON.stringify([workbench.activeId, exchange.answer?.id ?? exchange.id])
+                  return (
+                    <ExchangeView
+                      key={exchange.id}
+                      exchange={exchange}
+                      conversationId={workbench.activeId}
+                      referencePanelId={referencePanelId}
+                      streamingText={exchange === streaming ? streamingText : ''}
+                      copied={toast?.copiedId === exchange.id}
+                      actionDraft={actionDrafts[draftKey]}
+                      onDraftChange={(value) => setActionDrafts((current) => ({ ...current, [draftKey]: value }))}
+                      onCopyDraft={(value) => void copyText(value, '行动草稿已复制')}
+                      onCandidate={prepareCandidate}
+                      onFill={workbench.view === 'server' && exchange === exchanges.at(-1) ? fillClarification : undefined}
+                      onCopy={(answer) => void copyAnswer(exchange.id, answer)}
+                      onOpenCitation={(citation, trigger) => openReferencePanel(trigger, citation)}
+                      onFeedback={setFeedbackMessageId}
+                      onRetry={() => void workbench.retryExchange(exchange.id)}
+                      onResend={() => {
+                        if (workbench.resendExchange(exchange.id)) stickToBottom.current = true
+                      }}
+                      retryDisabled={isGenerating || workbench.connection !== 'ready'}
+                    />
+                  )
+                }) : workbench.detailLoading || (workbench.view === 'server' && workbench.connection === 'connecting') ? (
                   <p className="view-label" role="status">正在加载对话…</p>
                 ) : !workbench.detailError && (
                   <div className="empty-chat">
@@ -604,7 +521,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={typeQuestion}
                 placeholder="输入问题…"
-                maxLength={6000}
+                maxLength={questionLimit}
                 rows={1}
               />
               <div className="composer-actions">
@@ -645,13 +562,14 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
           {referenceOpen && (
             <PanelResizeHandle side="right" panelId={referencePanelId} label="调整资料栏宽度" width={referenceWidth} limits={referenceLimits} onResize={(width) => updateSidebarLayout({ referenceWidth: width })} />
           )}
-          <ReferencePanel
+          <ReferenceDrawer
             id={referencePanelId}
             panelRef={referencePanelRef}
             open={referenceOpen}
             citations={conversationCitations}
             selectedCitation={selectedCitation}
-            onSelect={(citation) => setSelectedReferenceKey(citationKey(citation))}
+            requestKey={referenceSelection?.requestKey ?? 0}
+            onSelect={selectReference}
             onClose={closeReferencePanel}
             headingRef={referenceHeadingRef}
           />
@@ -659,6 +577,18 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
       </div>
 
       <div className={toast ? 'toast' : 'sr-only'} role="status">{toast?.message}</div>
+      {candidate && (
+        <WorkbenchDialog title="候选经验 · 待提交" onClose={() => setCandidate(null)}>
+          <dl className="mb-3 grid gap-2 text-sm [overflow-wrap:anywhere]">
+            <div><dt className="font-semibold">处境</dt><dd className="m-0">{candidate.situation}</dd></div>
+            <div><dt className="font-semibold">结论</dt><dd className="m-0">{candidate.conclusion.title}</dd></div>
+            <div><dt className="font-semibold">原文引用</dt><dd className="m-0">{candidate.references.length} 条</dd></div>
+          </dl>
+          <button type="button" className="button-secondary" onClick={() => void copyText(JSON.stringify(candidate, null, 2), '候选经验已复制')}>
+            复制候选内容
+          </button>
+        </WorkbenchDialog>
+      )}
       {personalCenterSection && (
         <PersonalCenter
           initialSection={personalCenterSection}

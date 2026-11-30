@@ -17,18 +17,21 @@ import {
   getConversations,
   getModelCatalog,
   getRun,
+  mergeRunTrace,
   retryRun,
   sendMessage,
   subscribeRun,
   WorkbenchRequestError,
 } from "./workbenchApi";
-import type { CitationReference, ConversationDetail, ConversationSummary, ModelCatalog, Run } from "./workbenchApi";
+import type { CitationReference, ConversationDetail, ConversationSummary, ModelCatalog, Run, RunAnswer } from "./workbenchApi";
 
 export type DisplayAnswer = {
   id?: string;
+  kind?: RunAnswer["kind"];
   title: string;
   steps: string[];
   followUp?: string;
+  clarifications?: RunAnswer["clarifications"];
   citations: CitationReference[];
 };
 
@@ -39,6 +42,7 @@ export type DisplayExchange = {
   answer?: DisplayAnswer;
   text?: string;
   runId?: string;
+  trace?: Run["trace"];
   restoredCharacters?: number;
   error?: string;
   retryable?: boolean;
@@ -105,9 +109,10 @@ function updateRun(
 }
 
 function restoreRun(run: Run): VisibleRun {
+  const trace = mergeRunTrace([], run.trace);
   return run.status === "running"
-    ? { ...run, restoredCharacters: Array.from(run.text).length }
-    : run;
+    ? { ...run, trace, restoredCharacters: Array.from(run.text).length }
+    : { ...run, trace };
 }
 
 function restoreConversation(conversation: ConversationDetail): VisibleConversation {
@@ -223,8 +228,12 @@ export function useWorkbench() {
       if (incoming.id !== runId || incoming.conversationId !== conversationId) return;
       setInterruptedRun(null);
       const restored = restoreRun(incoming);
-      setDetails((value) => updateRun(value, conversationId, runId, (run) =>
-        incoming.sequence >= run.sequence ? { ...restored, modelId: incoming.modelId ?? run.modelId } : run));
+      setDetails((value) => updateRun(value, conversationId, runId, (run) => {
+        const trace = mergeRunTrace(run.trace, restored.trace);
+        return incoming.sequence >= run.sequence
+          ? { ...restored, trace, modelId: incoming.modelId ?? run.modelId }
+          : { ...run, trace };
+      }));
     }
 
     function connect() {
@@ -232,7 +241,11 @@ export function useWorkbench() {
         closeStream = subscribeRun(runId, applySnapshot, ({ sequence, text }) => {
           setDetails((value) => updateRun(value, conversationId, runId, (run) =>
             sequence > run.sequence ? { ...run, sequence, text: run.text + text } : run));
-        }, recover);
+        }, recover, (step) => {
+          if (!cancelled) setDetails((value) => updateRun(value, conversationId, runId, (run) => ({
+            ...run, trace: mergeRunTrace(run.trace, [step]),
+          })));
+        });
       } catch {
         recover();
       }
@@ -423,6 +436,7 @@ export function useWorkbench() {
       answer: run.answer,
       text: run.text,
       runId: run.id,
+      trace: run.trace,
       restoredCharacters: run.restoredCharacters,
       error: run.status === "failed" && modelUnavailable ? removedModelMessage : retry?.error ?? run.error?.message,
       retryable: canRecover && !modelUnavailable,

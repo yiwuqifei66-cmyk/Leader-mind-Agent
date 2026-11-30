@@ -1,0 +1,36 @@
+import type { DisplayAnswer } from './useWorkbench'
+
+export const experienceCandidateEvent = 'leader:experience-candidate'
+
+export interface ExperienceCandidate {
+  conversationId: string
+  runId?: string
+  answerId: string
+  situation: string
+  conclusion: { title: string; steps: string[] }
+  references: { documentId: string; version: string | number; passageId: string }[]
+}
+
+export function createActionDraft(answer: DisplayAnswer) {
+  const tasks = answer.steps.map((step) => `- [ ] ${step.trim().replace(/\r?\n/g, '\n  ')}`)
+  return [
+    `# ${answer.title}`, '', ...tasks, '', '## 汇报', '',
+    '已核对：___', '待确认：___', '跟进人：___', '计划完成时间：___',
+  ].join('\n')
+}
+
+export function createExperienceCandidate(
+  answer: DisplayAnswer, situation: string, conversationId: string, runId?: string,
+): ExperienceCandidate | undefined {
+  if (answer.kind !== 'answered' || !answer.id) return undefined
+  const references = answer.citations.flatMap((citation) => {
+    if (!('documentId' in citation)) return []
+    const { documentId, version, passageId } = citation
+    return [{ documentId, version, passageId }]
+  })
+  if (references.length === 0) return undefined
+  return {
+    conversationId, runId, answerId: answer.id, situation,
+    conclusion: { title: answer.title, steps: [...answer.steps] }, references,
+  }
+}
