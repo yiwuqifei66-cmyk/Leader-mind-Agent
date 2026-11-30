@@ -4,6 +4,7 @@ import { generateAnswer, verificationAnswer } from './answer.js'
 import { activeAttachment, attachmentAnswer, readAttachment, readsAttachmentDirectly } from './attachment-reader.js'
 import { isConditionReply, prepareContext } from './context.js'
 import type { ModelClient } from './model-client.js'
+import { applyPersonalMemory } from './personal-memory.js'
 import { retrieveEvidence } from './retrieval.js'
 import type { Search, SearchMatch } from './retrieval.js'
 
@@ -28,8 +29,9 @@ export function createAcademicAgent(options: { search: Search; model?: ModelClie
         passages = await retrieveEvidence(context, options.search, input.runId, signal, () => onPhase?.('checking_scope'))
       }
       onPhase?.('composing')
-      const result = context.intent === 'actual_record' ? verificationAnswer(input.question)
+      const answer = context.intent === 'actual_record' ? verificationAnswer(input.question)
         : observed && direct ? attachmentAnswer(observed) : await generateAnswer(context, passages, options.model, signal)
+      const result = applyPersonalMemory(answer, context, input.personalMemory)
       if (observed) {
         const effectiveConditions = { ...(context.campus ? { campus: context.campus } : {}), ...(context.format ? { format: context.format } : {}) }
         const { sourceText, ...evidence } = observed

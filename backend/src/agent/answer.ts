@@ -30,6 +30,7 @@ const answerSchema = {
 }
 
 const sampleNotice = '以上依据含脱敏演示资料，办理时以教务确认的现行口径为准。'
+const personalNotice = '以上含个人资料，仅供工作准备参考。'
 const noEvidenceStep = '现有资料无法确认这项教务处理办法。请补充相关场景，或向负责教务核实现行口径。'
 
 function invalidResult(): RequestError {
@@ -81,7 +82,8 @@ function makeAnswer(
 ): AgentResult {
   const referenceIds = [...new Set(evidence.map((step) => step.referenceId))]
   const steps = [...new Set(evidence.map((step) => step.displayText ?? step.quote)), ...notes]
-  if (passages.some((hit) => hit.status === 'sample' && referenceIds.includes(hit.referenceId))) steps.push(sampleNotice)
+  if (passages.some((hit) => hit.status === 'sample' && hit.visibility !== 'personal' && referenceIds.includes(hit.referenceId))) steps.push(sampleNotice)
+  if (passages.some((hit) => hit.visibility === 'personal' && referenceIds.includes(hit.referenceId))) steps.push(personalNotice)
   const excerpts = evidence.map(({ referenceId, quote }) => ({ referenceId, quote }))
   return { kind, title, steps, referenceIds, ...(excerpts.length ? { excerpts } : {}) }
 }
@@ -149,9 +151,9 @@ export async function generateAnswer(
         scene: context.scene,
         campus: context.campus,
         format: context.format,
-        passages: passages.slice(0, 5).flatMap(({ referenceId, title, section, version, status, scope }) => {
+        passages: passages.slice(0, 5).flatMap(({ referenceId, title, section, version, status, scope, visibility }) => {
           const quotes = candidates.filter((candidate) => candidate.referenceId === referenceId).map(({ quote }) => quote)
-          return quotes.length ? [{ referenceId, title, section, version, status, scope, quotes }] : []
+          return quotes.length ? [{ referenceId, title, section, version, status, scope, visibility, quotes }] : []
         }),
       }),
     }, signal)

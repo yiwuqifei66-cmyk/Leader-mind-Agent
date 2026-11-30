@@ -52,7 +52,7 @@ const allowsBooking = /(?:直接|即可|可以|可)(?:安排|排|预约)/u
 
 export function approvalSteps(context: AgentContext, hit: SearchMatch): ApprovalEvidence[] {
   const { campus, format } = hit.scope ?? {}
-  if (context.intent !== 'trial_rule' || hit.status !== 'reviewed' || !fitsKnownScope(context, hit)
+  if (context.intent !== 'trial_rule' || hit.visibility === 'personal' || hit.status !== 'reviewed' || !fitsKnownScope(context, hit)
     || !campus || (campus.kind !== 'all' && campus.kind !== 'specific')
     || (format !== 'any' && format !== 'online' && format !== 'offline')
     || exception.test(hit.text)) return []
