@@ -32,7 +32,7 @@ WORKBENCH_MODEL_PROVIDER=deepseek
 WORKBENCH_MODEL_API_KEY=在本机填写你的 DeepSeek Key
 ```
 
-保存后启动或重启后端。工作台会提供 Flash、V4 Pro 和本地规则，新对话默认 Flash。DeepSeek 使用官方 Responses API，切换模型从下一条消息起生效。要使用其他兼容 Chat Completions 的模型，请改用下列配置。
+保存后启动或重启后端。工作台会提供 Flash、V4 Pro 和本地规则，新对话默认 Flash。DeepSeek 使用官方 Responses API，切换模型从下一条消息起生效。图片请选 Flash，工作台会在上传前提示模型要求。Markdown 和 TXT 在本机以 UTF-8 读取。要使用其他兼容 Chat Completions 的模型，请改用下列配置。
 
 | 环境变量 | 用途 |
 | --- | --- |

@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
+import type { KnowledgeScope, SearchConditions } from './contracts.js';
 
 export type KnowledgePassage = {
   documentId: string;
@@ -9,9 +10,10 @@ export type KnowledgePassage = {
   source: string;
   status: "sample" | "reviewed";
   text: string;
+  scope?: KnowledgeScope;
 };
 
-type DocumentMetadata = Pick<KnowledgePassage, "documentId" | "version" | "title" | "source" | "status">;
+type DocumentMetadata = Pick<KnowledgePassage, "documentId" | "version" | "title" | "source" | "status" | "scope">;
 type Passage = Pick<KnowledgePassage, "passageId" | "section" | "text">;
 
 const selectedPassage = `
@@ -33,6 +35,7 @@ const schema = `
     source TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('sample', 'reviewed')),
     markdown TEXT NOT NULL,
+    scope_json TEXT,
     active INTEGER NOT NULL CHECK (active IN (0, 1)),
     withdrawn INTEGER NOT NULL DEFAULT 0 CHECK (withdrawn IN (0, 1)),
     PRIMARY KEY (document_id, version),
@@ -57,7 +60,7 @@ const schema = `
     USING fts5(title_terms, section_terms, passage_terms, tokenize = 'unicode61');
 `;
 
-const metadataKeys = new Set(["id", "version", "title", "source", "status"]);
+const metadataKeys = new Set(["id", "version", "title", "source", "status", "scope"]);
 const safeIdentifier = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
 const wordSegmenter = new Intl.Segmenter("zh", { granularity: "word" });
 const uninformativeTerms = new Set([
@@ -89,6 +92,26 @@ function tokenize(text: string): string[] {
   return [...terms];
 }
 
+function decodeScope(raw: string): KnowledgeScope {
+  try {
+    const value = JSON.parse(raw) as KnowledgeScope;
+    if (!value || typeof value !== 'object' || Array.isArray(value)
+      || Object.keys(value).some((key) => key !== 'campus' && key !== 'format')) throw new Error();
+    const { campus, format } = value;
+    if (campus !== undefined && (!campus || !['all', 'specific', 'unknown'].includes(campus.kind))) throw new Error();
+    if (format !== undefined && !['online', 'offline', 'any', 'unknown'].includes(format)) throw new Error();
+    if (campus?.kind === 'specific') {
+      if (!Array.isArray(campus.names) || !campus.names.length || campus.names.some((name) => typeof name !== 'string' || !name.trim())) {
+        throw new Error();
+      }
+      return { campus: { kind: 'specific', names: [...new Set(campus.names.map((name) => name.trim()))] }, format };
+    }
+    return { ...(campus ? { campus: { kind: campus.kind } } : {}), format };
+  } catch {
+    throw new Error('资料头 scope 须包含有效的校区或试听形式 JSON。');
+  }
+}
+
 function parseMetadata(lines: string[]): DocumentMetadata {
   const fields = new Map<string, string>();
   for (const line of lines) {
@@ -118,7 +141,8 @@ function parseMetadata(lines: string[]): DocumentMetadata {
     throw new Error("资料 id 和 version 须由 1–80 位字母、数字、点、下划线或连字符组成，并以字母或数字开头。");
   }
 
-  return { documentId, version, title, source, status };
+  const scope = fields.get('scope');
+  return { documentId, version, title, source, status, ...(scope ? { scope: decodeScope(scope) } : {}) };
 }
 
 function splitPassages(body: string[], title: string): Passage[] {
@@ -185,17 +209,28 @@ function toPassage(row: Record<string, SQLOutputValue>): KnowledgePassage {
     source: row.source as string,
     status: row.status as KnowledgePassage["status"],
     text: row.text as string,
+    ...(typeof row.scopeJson === 'string' ? { scope: decodeScope(row.scopeJson) } : {}),
   };
 }
 
 export class KnowledgeStore {
   constructor(private readonly db: DatabaseSync) {
     db.exec(schema);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!db.prepare('PRAGMA table_info(knowledge_documents)').all().some(({ name }) => name === 'scope_json')) {
+        db.exec('ALTER TABLE knowledge_documents ADD COLUMN scope_json TEXT');
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   importMarkdown(raw: string, options: { seed?: boolean } = {}) {
     const { metadata, markdown, passages } = parseMarkdown(raw);
-    const { documentId, version, title, source, status } = metadata;
+    const { documentId, version, title, source, status, scope } = metadata;
     this.db.exec("BEGIN IMMEDIATE");
 
     try {
@@ -218,9 +253,9 @@ export class KnowledgeStore {
 
       this.db.prepare("UPDATE knowledge_documents SET active = 0 WHERE document_id = ? AND active = 1").run(documentId);
       this.db.prepare(`
-        INSERT INTO knowledge_documents (document_id, version, title, source, status, markdown, active)
-        VALUES (?, ?, ?, ?, ?, ?, 1)
-      `).run(documentId, version, title, source, status, markdown);
+        INSERT INTO knowledge_documents (document_id, version, title, source, status, markdown, active, scope_json)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+      `).run(documentId, version, title, source, status, markdown, scope ? JSON.stringify(scope) : null);
 
       const insertPassage = this.db.prepare(`
         INSERT INTO knowledge_passages (document_id, version, passage_id, section, text) VALUES (?, ?, ?, ?, ?)
@@ -243,31 +278,38 @@ export class KnowledgeStore {
     }
   }
 
-  search(query: string): KnowledgePassage[] {
+  search(query: string, conditions: SearchConditions = {}): KnowledgePassage[] {
     const terms = tokenize(query.slice(0, 500)).slice(0, 32);
     if (terms.length === 0) return [];
 
     const match = terms.map((term) => `"${term}"`).join(" OR ");
     return this.db.prepare(`
-      SELECT ${selectedPassage}
+      SELECT ${selectedPassage}, d.scope_json AS scopeJson
       FROM knowledge_search
       JOIN knowledge_passages p ON p.row_id = knowledge_search.rowid
       JOIN knowledge_documents d ON d.document_id = p.document_id AND d.version = p.version
       WHERE knowledge_search MATCH ? AND d.active = 1 AND d.withdrawn = 0
+        AND (? IS NULL OR COALESCE(json_extract(d.scope_json, '$.campus.kind'), 'unknown') <> 'specific'
+          OR EXISTS (SELECT 1 FROM json_each(d.scope_json, '$.campus.names') WHERE value = ?))
+        AND (? IS NULL OR COALESCE(json_extract(d.scope_json, '$.format'), 'unknown') IN ('unknown', 'any', ?))
       ORDER BY bm25(knowledge_search, 3.0, 2.0, 1.0), p.row_id
       LIMIT 6
-    `).all(match).map(toPassage);
+    `).all(match, conditions.campus ?? null, conditions.campus ?? null, conditions.format ?? null, conditions.format ?? null).map(toPassage);
   }
 
   preview(documentId: string, version: string, passageId: string): KnowledgePassage | null {
     const row = this.db.prepare(`
-      SELECT ${selectedPassage}
+      SELECT ${selectedPassage}, d.scope_json AS scopeJson
       FROM knowledge_passages p
       JOIN knowledge_documents d ON d.document_id = p.document_id AND d.version = p.version
       WHERE p.document_id = ? AND p.version = ? AND p.passage_id = ? AND d.withdrawn = 0
     `).get(documentId, version, passageId);
 
     return row ? toPassage(row) : null;
+  }
+
+  isCurrent(documentId: string, version: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM knowledge_documents WHERE document_id = ? AND version = ? AND active = 1').get(documentId, version));
   }
 
   withdraw(documentId: string, version: string): boolean {

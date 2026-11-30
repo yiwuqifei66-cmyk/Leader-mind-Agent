@@ -22,7 +22,7 @@ export class ModelCatalog {
 
   describe() {
     return {
-      models: this.choices.map(({ id, label }) => ({ id, label })),
+      models: this.choices.map(({ id, label, client }) => ({ id, label, ...(client?.supportsImage ? { supportsImage: true } : {}) })),
       defaultModelId: this.defaultModelId,
     }
   }

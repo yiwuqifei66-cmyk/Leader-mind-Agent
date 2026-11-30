@@ -4,7 +4,8 @@ import cookie from '@fastify/cookie'
 import Fastify, { LogController } from 'fastify'
 import type { FastifyRequest } from 'fastify'
 import type { ModelClient } from './agent/model-client.js'
-import type { AgentAdapter, Run } from './contracts.js'
+import { imageLimit, validateAttachment } from './attachment.js'
+import type { AgentAdapter, Run, SearchConditions } from './contracts.js'
 import { RequestError } from './contracts.js'
 import { openDatabase } from './database.js'
 import { KnowledgeStore } from './knowledge.js'
@@ -37,6 +38,16 @@ function objectField(value: unknown, field: string): unknown {
 function requiredText(value: unknown, label: string, limit: number): string {
   if (typeof value !== 'string' || value.length > limit || !value.trim()) throw badInput(label)
   return value.trim()
+}
+
+function searchConditions(value: unknown): SearchConditions | undefined {
+  if (value === undefined) return undefined
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).some((key) => key !== 'campus' && key !== 'format')) throw badInput('检索条件')
+  const campus = objectField(value, 'campus')
+  const format = objectField(value, 'format')
+  if (format !== undefined && format !== 'online' && format !== 'offline') throw badInput('试听形式')
+  return { ...(campus !== undefined ? { campus: requiredText(campus, '校区', 120) } : {}), ...(format ? { format } : {}) }
 }
 
 function uuid(value: unknown, label: string): string {
@@ -106,6 +117,7 @@ export function createApp(options: AppOptions = {}) {
   const openStreams = new Set<() => void>()
 
   app.register(cookie)
+  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_request, body, done) => done(null, body))
   app.addHook('onListen', async () => store.recoverInterruptedRuns())
   app.addHook('onRequest', async (request, reply) => {
     reply.header('Cache-Control', 'no-store')
@@ -125,6 +137,10 @@ export function createApp(options: AppOptions = {}) {
       return
     }
     const status = (error as { statusCode?: number }).statusCode
+    if (status === 413 && request.method === 'POST' && request.url.split('?')[0]?.endsWith('/attachments')) {
+      void reply.code(413).send({ error: { code: 'ATTACHMENT_TOO_LARGE', message: '图片不能超过 8 MiB。' } })
+      return
+    }
     if (status && status >= 400 && status < 500) {
       void reply.code(status).send({ error: { code: 'INVALID_INPUT', message: '请求数据无效。' } })
       return
@@ -162,17 +178,41 @@ export function createApp(options: AppOptions = {}) {
       ...exchange, run: runs.visibleRun(exchange.run),
     })) }
   })
+  app.post('/api/conversations/:id/attachments', { bodyLimit: imageLimit }, (request, reply) => {
+    const session = requireSession(request, store)
+    const id = routeId(request)
+    const file = validateAttachment(objectField(request.query, 'fileName'), request.body)
+    return reply.code(201).send(store.saveAttachment(session, id, file.name, file.mediaType, file.bytes))
+  })
+  app.get('/api/conversations/:id/attachments/:attachmentId', (request, reply) => {
+    const session = requireSession(request, store)
+    const id = routeId(request)
+    const attachmentId = uuid(objectField(request.params, 'attachmentId'), '附件编号')
+    const file = store.ownedAttachment(session, id, attachmentId)
+    return reply.header('X-Content-Type-Options', 'nosniff')
+      .type(file.mediaType.startsWith('image/') ? file.mediaType : 'text/plain; charset=utf-8').send(Buffer.from(file.bytes))
+  })
   app.post('/api/conversations/:id/messages', (request, reply) => {
     const session = requireSession(request, store)
     const id = routeId(request)
     const requestId = uuid(objectField(request.body, 'requestId'), '发送编号')
-    const question = requiredText(objectField(request.body, 'question'), '问题', 6_000)
+    const rawAttachmentId = objectField(request.body, 'attachmentId')
+    const attachmentId = rawAttachmentId === undefined ? undefined : uuid(rawAttachmentId, '附件编号')
+    const rawQuestion = objectField(request.body, 'question')
+    const question = attachmentId && (rawQuestion === undefined || (typeof rawQuestion === 'string' && rawQuestion.length <= 6_000 && !rawQuestion.trim()))
+      ? '' : requiredText(rawQuestion, '问题', 6_000)
     const rawModelId = objectField(request.body, 'modelId')
     const requested = rawModelId === undefined ? undefined : identifier(rawModelId, '模型')
     const { submission, start } = store.submit(session, id, requestId, question, {
       requested,
-      resolve: (modelId) => models.resolve(modelId).id,
-    })
+      resolve: (modelId, mediaType) => {
+        const choice = models.resolve(modelId)
+        if (mediaType?.startsWith('image/') && !choice.client?.supportsImage) {
+          throw new RequestError(409, 'MODEL_IMAGE_UNSUPPORTED', '当前模型不能识别图片，请选择支持图片的模型后发送。')
+        }
+        return choice.id
+      },
+    }, attachmentId)
     if (start) runs.start(submission.runId)
     return reply.code(202).send(submission)
   })
@@ -207,6 +247,10 @@ export function createApp(options: AppOptions = {}) {
       if (!output.write(': keep-alive\n\n')) close()
     }, 15_000)
     const unsubscribe = runs.subscribe(run.id, ({ type, payload }) => {
+      if (type === 'trace') {
+        if (!output.write(`event: trace\ndata: ${JSON.stringify(payload)}\n\n`)) close()
+        return
+      }
       if (!write(type, payload) || type !== 'delta') close()
     })
     function close() {
@@ -228,7 +272,8 @@ export function createApp(options: AppOptions = {}) {
     if (!store.canPreview(session, { documentId, version, passageId })) throw notFound()
     const preview = knowledge.preview(documentId, version, passageId)
     if (!preview) throw notFound()
-    return preview
+    return { ...preview, isCurrent: knowledge.isCurrent(documentId, version),
+      scope: preview.scope ?? { campus: { kind: 'unknown' }, format: 'unknown' } }
   })
 
   app.post('/api/messages/:id/feedback', (request) => store.saveFeedback(
@@ -242,7 +287,7 @@ export function createApp(options: AppOptions = {}) {
     }
     const runId = uuid(objectField(request.body, 'runId'), '任务编号')
     const query = requiredText(objectField(request.body, 'query'), '检索词', 6_000)
-    return { matches: runs.search(runId, query) }
+    return { matches: runs.search(runId, query, searchConditions(objectField(request.body, 'conditions'))) }
   })
 
   return app

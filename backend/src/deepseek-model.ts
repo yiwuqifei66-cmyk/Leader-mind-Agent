@@ -37,8 +37,14 @@ async function outputJson(response: Response, signal: AbortSignal): Promise<unkn
 export function createDeepSeekModel(model: DeepSeekModelId, apiKey: string, fetchImpl: typeof fetch = fetch): ModelClient {
   if (!/^[\x21-\x7e]+$/.test(apiKey)) throw new Error('请填写有效的 WORKBENCH_MODEL_API_KEY。')
   return {
+    ...(model === 'deepseek-flash' ? { supportsImage: true as const } : {}),
     async generate(request, signal) {
       signal.throwIfAborted()
+      if (request.image && model !== 'deepseek-flash') throw new Error('当前模型无法识别图片。')
+      const input = request.image ? [{ role: 'user', content: [
+        { type: 'input_text', text: request.input },
+        { type: 'input_image', image_url: `data:${request.image.mediaType};base64,${Buffer.from(request.image.bytes).toString('base64')}` },
+      ] }] : request.input
       let response: Response
       try {
         response = await fetchImpl(endpoint, {
@@ -47,10 +53,10 @@ export function createDeepSeekModel(model: DeepSeekModelId, apiKey: string, fetc
           body: JSON.stringify({
             model,
             instructions: request.instructions,
-            input: request.input,
+            input,
             reasoning: { effort: 'medium' },
             stream: false,
-            text: { format: { type: 'json_schema', name: 'workbench_answer', schema: request.schema } },
+            text: { format: { type: 'json_schema', name: request.image ? 'attachment_observations' : 'workbench_answer', schema: request.schema } },
           }),
           signal,
           redirect: 'error',

@@ -10,16 +10,16 @@
 
 ## 浏览器接口
 
-请求体与响应使用 JSON。流式回复使用 `text/event-stream`。浏览器先建立本地会话，之后带上服务端设置的 HttpOnly `leader_session` cookie。查询不到记录或记录属于其他会话时返回 `404`。
+普通请求与响应使用 JSON。附件传输使用原始字节，流式回复使用 `text/event-stream`。浏览器先建立本地会话，之后带上服务端设置的 HttpOnly `leader_session` cookie。查询不到记录或记录属于其他会话时返回 `404`。
 
 | 方法与路径 | 请求及响应 |
 | --- | --- |
 | `POST /api/workbench/session` | 建立会话，返回 `{"ok":true}`。 |
-| `GET /api/workbench/models` | 返回 `{models:[{id,label}],defaultModelId}`。只列可用模型，不含地址或密钥。 |
+| `GET /api/workbench/models` | 返回 `{models:[{id,label,supportsImage?}],defaultModelId}`。只列可用模型，不含地址或密钥。 |
 | `GET /api/conversations` | 返回 `conversations` 数组，每项包含 `id`、`title` 和 `updatedAt`。仅列出已有消息的对话。 |
 | `POST /api/conversations` | 传 `{"id":"<客户端生成的 UUID>"}`，返回对话详情，初始 `exchanges` 为空数组。 |
-| `GET /api/conversations/:id` | 返回对话详情。每个 `exchanges` 元素包含用户消息 `id`、`question` 和该消息最近一次的 `run`。 |
-| `POST /api/conversations/:id/messages` | 传 `requestId`（UUID）、`question` 和可选的 `modelId`。成功返回 `202` 与 `messageId`、`runId`。重发时复用原发送编号和模型。 |
+| `GET /api/conversations/:id` | 返回对话详情。每个 `exchanges` 元素包含用户消息 `id`、`question`、可选的 `attachment` 和该消息最近一次的 `run`。 |
+| `POST /api/conversations/:id/messages` | 传 `requestId`（UUID）、`question` 和可选的 `modelId`、`attachmentId`。有附件时可省略 `question`。成功返回 `202` 与 `messageId`、`runId`。重发时复用原发送编号、模型和附件。 |
 | `GET /api/runs/:id` | 返回当前 `Run` 快照。 |
 | `GET /api/runs/:id/events` | 打开该次运行的 SSE，事件见下文。 |
 | `POST /api/runs/:id/retry` | 重试对话中最近一条提问的失败运行。成功返回 `202`、原 `messageId` 与新 `runId`。同一运行上的重复重试返回已有结果。 |
@@ -46,14 +46,14 @@ HTTP 错误返回 `{"error":{"code":"…","message":"…"}}`，分别提供可�
 
 - `NOT_FOUND`（404）用于不存在或当前会话无权访问的记录。
 - `INVALID_INPUT`（400）用于无效的参数。提问上限为 6000 个 UTF-16 编码单元，反馈上限为 2000 个。
-- `REQUEST_CONFLICT`（409）表示同一个 `requestId` 提交了不同问题或显式要求不同模型。
+- `REQUEST_CONFLICT`（409）表示同一个 `requestId` 提交了不同问题或附件，或显式要求不同模型。
 - `MODEL_UNAVAILABLE`（409）表示选择的模型或原消息所用的模型当前不可用。
 - `RUN_ACTIVE`（409）表示该对话已有生成中的回复。
 - `NOT_RETRYABLE`（409）表示该运行当前不能重试。
 
 ## 运行结果与 SSE
 
-`Run` 包含 `id`、`conversationId`、`messageId`、`status`、`sequence` 和 `text`。`status` 取 `running`、`completed` 或 `failed`。完成时提供 `answer`，其 `kind` 可以是 `answered`、`needs_more_info`、`insufficient` 或 `needs_verification`，分别对应完整建议、需要补问、现有资料不足以及需要业务人员核实。失败时提供 `error`，结构为 `{code,message}`。
+`Run` 包含 `id`、`conversationId`、`messageId`、`status`、`sequence` 和 `text`。`status` 取 `running`、`completed` 或 `failed`。完成时提供 `answer`，其 `kind` 可以是 `answered`、`needs_more_info`、`insufficient`、`needs_verification` 或 `attachment_read`，分别对应完整建议、需要补问、现有资料不足、需要业务人员核实和附件阅读。失败时提供 `error`，结构为 `{code,message}`。
 
 连接开始先发送 `snapshot`，携带完整的 `Run`，包括重连前累积的文本和序号。运行中发送 `delta`，其 `text` 是该段新文本。终态通过 `final` 或 `failed` 发送完整 `Run` 后关闭连接。首条 `snapshot` 已是终态时，可直接按其结果完成界面显示。断线后可重连或通过 `GET /api/runs/:id` 读取最新快照。
 
@@ -74,7 +74,7 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 
 ## Agent 适配器与资料搜索
 
-适配器签名为 `generate(input, onDelta, signal): Promise<AgentResult>`。`input` 包含 `runId`、`question` 与当前对话中最多八条之前的 `history`，每条包含 `question` 及可选 `answer`，按提问顺序排列。`onDelta` 接收要显示的文本片段，`signal` 用于响应取消。
+适配器签名为 `generate(input, onDelta, signal, onPhase?): Promise<AgentResult>`。`input` 包含 `runId`、`question` 与当前对话中最多八条之前的 `history`，每条包含 `question` 及可选 `answer`，按提问顺序排列。同进程调用还能提供当前附件和相关历史附件。`onDelta` 接收要显示的文本片段，`signal` 用于响应取消，`onPhase` 接收可公开的运行步骤。
 
 教务方法类问题先按问题和相关上下文检索。首轮未找到合适的资料时，Agent 改写检索词补查一次，并合并找到的片段。遇到具体学员或业务申请的实际状态，Agent 给出核实指引。资料或条件不足时，Agent 标明缺口或发起补问。
 
@@ -117,7 +117,7 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 }
 ```
 
-### 里程碑 A 检索契约（已对齐，待实现）
+### 里程碑 A 检索契约
 
 同进程搜索和 `POST /internal/knowledge/search` 使用同一套候选字段。内部 HTTP 请求在 `runId`、`query` 之外可附带 `conditions`。同进程调用由 Agent 把当前话题中已确认的条件传给搜索服务，两轮检索都传。旧调用可以省略 `conditions`，任何一个未知条件也可以省略。
 
@@ -137,6 +137,8 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 | `scope.format` | `online`、`offline`、`any`、`unknown` 分别表示线上、线下、明确不限和尚未确认。请求条件中的 `format` 只接受 `online` 或 `offline`。 |
 
 校区与条件按规范名称精确匹配，首轮联调统一使用「武汉校区」。检索只使用启用且未撤回的版本，在截取前 6 个候选前排除与已知条件明确冲突的片段。通用及范围未知的候选仍可供 Agent 核对准备事项。正式办理结论须由 `reviewed`、范围明确适用且原文足以支持结论的条款提供依据。
+
+导入时可在资料头增加单行 JSON，例如 `scope: {"campus":{"kind":"specific","names":["武汉校区"]},"format":"online"}`。范围按资料版本保留，同一版本的切分片段继承资料范围。
 
 原文预览使用已发布引用的 `documentId`、`version`、`passageId`，并按当前会话校验访问。未撤回的旧版仍可从历史打开。撤回后预览返回 `404`，资料栏应显示本次请求的状态，等待本次成功后才展示摘录。浏览器继续使用现有回答、SSE 和引用结构。
 
@@ -160,7 +162,7 @@ Agent 核对每个编号和完整原文后才发送文本，并汇总实际使�
 
 ## 决策工作台扩展契约（第二阶段联调）
 
-前端第一阶段兼容现有接口。以下字段均为可选。后端与 Agent 确认脱敏夹具后接入，现有发送、模型锁定、文本序号、答复结果和资料权限规则继续沿用。
+以下字段均为可选，旧历史可省略。现有发送、模型锁定、文本序号、答复结果和资料权限规则继续沿用。
 
 | 接口 | 补充字段与行为 |
 | --- | --- |
@@ -171,6 +173,14 @@ Agent 核对每个编号和完整原文后才发送文本，并汇总实际使�
 | 候选经验 | 第一阶段只在前端准备事件，包含答复、运行和对话 ID、本轮问题、结论及版本化引用。提交、审核与版本化连接经验写回里程碑。 |
 
 脱敏联调使用武汉校区的线上、线下两条资料。先取轨迹事件，再取正文增量，断开后以快照恢复并重复发送一个轨迹序号，预期正文完整且轨迹无重复。测试同一片段不同答复的高亮、回查旧版、撤回 `404` 及匿名会话隔离。历史缺少任一新增字段仍须可读。
+
+## 会话附件
+
+`POST /api/conversations/:id/attachments?fileName=…` 接收 `application/octet-stream` 文件字节，返回 `{attachmentId,name,mediaType,size}`。每条消息可选传一个 `attachmentId`，有附件时 `question` 可以省略或为空。带附件的历史消息增加 `attachment` 描述。同一发送编号重复提交时沿用原问题、附件和模型。重试复用原附件和模型。
+
+`GET /api/conversations/:id/attachments/:attachmentId` 仅供原会话在对应对话打开附件。图片支持 PNG、JPEG、WebP，上限 8 MiB。Markdown 和 TXT 接收 UTF-8，可带 BOM，上限 256 KiB。未发送的附件 24 小时后失效。已发送件随对话保存。上传和历史读取始终校验会话和对话归属。
+
+模型目录可附 `supportsImage: true`。图片只由所选的视觉模型处理。`attachment_read` 表示对附件内容的独立答复，可无知识库引用。`answer.attachmentEvidence` 可提供附件摘录或图中可见字段，与制度引用分开显示。文件内容只供本会话识别与问答。现行规则仍由已审核且适用的知识库资料支持。
 
 ## 教务资料导入
 

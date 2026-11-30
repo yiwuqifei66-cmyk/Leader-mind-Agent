@@ -109,7 +109,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     assert.deepEqual(list.json(), {
       defaultModelId: 'deepseek-flash',
       models: [
-        { id: 'deepseek-flash', label: 'deepseek-flash' },
+        { id: 'deepseek-flash', label: 'deepseek-flash', supportsImage: true },
         { id: 'deepseek-v4-pro', label: 'deepseek-v4-pro' },
         { id: 'local-rules', label: '本地规则' },
       ],

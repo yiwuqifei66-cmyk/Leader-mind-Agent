@@ -82,7 +82,8 @@ function makeAnswer(
   const referenceIds = [...new Set(evidence.map((step) => step.referenceId))]
   const steps = [...new Set(evidence.map((step) => step.displayText ?? step.quote)), ...notes]
   if (passages.some((hit) => hit.status === 'sample' && referenceIds.includes(hit.referenceId))) steps.push(sampleNotice)
-  return { kind, title, steps, referenceIds }
+  const excerpts = evidence.map(({ referenceId, quote }) => ({ referenceId, quote }))
+  return { kind, title, steps, referenceIds, ...(excerpts.length ? { excerpts } : {}) }
 }
 
 function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], preparation: EvidenceStep[]): AgentResult {
@@ -103,7 +104,13 @@ function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], prepara
 
   const followUp = nextQuestion(context)
   if (followUp) {
-    return { ...makeAnswer('needs_more_info', '确认试听适用条件', preparation, passages), followUp }
+    const clarifications = []
+    if (!context.campus) clarifications.push({ id: 'campus', label: '填写校区', fill: '校区：' })
+    if (!context.format) clarifications.push(
+      { id: 'online', label: '线上试听', fill: '线上试听' },
+      { id: 'offline', label: '线下试听', fill: '线下试听' },
+    )
+    return { ...makeAnswer('needs_more_info', '确认试听适用条件', preparation, passages), followUp, clarifications }
   }
 
   const scenario = `${context.campus}${formatLabel(context.format)}试听`

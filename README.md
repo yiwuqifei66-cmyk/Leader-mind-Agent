@@ -14,6 +14,8 @@ Leader 智能体是面向公司分区负责人的 AI 工作台，帮助负责人
 
 默认启动无需模型服务或凭据。要使用 DeepSeek Flash 或 V4 Pro，可在后端配置一把 DeepSeek Key。其他兼容 Chat Completions 的模型仍可配置服务地址和模型 ID。[可选模型接入](docs/RUNBOOK.md#可选模型接入)
 
+通过输入框旁的附件按钮可以发送图片、Markdown 或 TXT。选用支持图片的模型后即可识别截图。附件来源和教务制度引用在答复中分别标明。
+
 ## 启动教务问答原型
 
 使用 Node.js 24 和 npm。在仓库根目录打开 PowerShell，安装锁定的依赖并启动开发服务器。

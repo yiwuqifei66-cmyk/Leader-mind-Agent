@@ -21,9 +21,10 @@ import {
   retryRun,
   sendMessage,
   subscribeRun,
+  uploadAttachment,
   WorkbenchRequestError,
 } from "./workbenchApi";
-import type { CitationReference, ConversationDetail, ConversationSummary, ModelCatalog, Run, RunAnswer } from "./workbenchApi";
+import type { AttachmentInfo, CitationReference, ConversationDetail, ConversationSummary, ModelCatalog, Run, RunAnswer } from "./workbenchApi";
 
 export type DisplayAnswer = {
   id?: string;
@@ -32,12 +33,15 @@ export type DisplayAnswer = {
   steps: string[];
   followUp?: string;
   clarifications?: RunAnswer["clarifications"];
+  attachmentEvidence?: RunAnswer["attachmentEvidence"];
   citations: CitationReference[];
 };
 
 export type DisplayExchange = {
   id: string;
   question: string;
+  attachment?: AttachmentInfo;
+  uploadingFile?: string;
   status: "running" | "completed" | "failed";
   answer?: DisplayAnswer;
   text?: string;
@@ -49,23 +53,27 @@ export type DisplayExchange = {
   retrying?: boolean;
   needsAnotherModel?: boolean;
   canResend?: boolean;
+  canDiscard?: boolean;
 };
 
 type Selection = { kind: "server" | "legacy" | "practice"; id: string };
 type SendFailure = { error?: string; modelUnavailable?: boolean };
-type PendingSend = { requestId: string; question: string; modelId: string } & SendFailure;
+type PendingSend = { requestId: string; question: string; modelId: string; file?: File; attachment?: AttachmentInfo } & SendFailure;
 type RetryState = { messageId: string } & SendFailure;
 type Connection = "connecting" | "ready" | "offline";
 type DetailLoad = { id: string; error?: string };
 type VisibleRun = Run & { restoredCharacters?: number };
 type VisibleConversation = ConversationSummary & {
-  exchanges: { id: string; question: string; run: VisibleRun }[];
+  exchanges: { id: string; question: string; run: VisibleRun; attachment?: AttachmentInfo }[];
 };
 type Details = Record<string, VisibleConversation>;
 
 const removedModelMessage = "这条消息使用的模型已不可用。请选择其他模型后重新发送。";
 
 function sendFailure(error: unknown): SendFailure {
+  if (error instanceof WorkbenchRequestError && error.code === "MODEL_IMAGE_UNSUPPORTED") {
+    return { error: error.message, modelUnavailable: true };
+  }
   if (error instanceof WorkbenchRequestError && error.code === "MODEL_UNAVAILABLE") {
     return { error: removedModelMessage, modelUnavailable: true };
   }
@@ -322,11 +330,17 @@ export function useWorkbench() {
     setPendingSends((value) => ({ ...value, [id]: { ...submission, error: undefined, modelUnavailable: undefined } }));
     try {
       const conversation = details[id] ?? await createConversation(id);
-      const { messageId, runId } = await sendMessage(id, submission.requestId, submission.question, submission.modelId);
+      if (submission.file && !submission.attachment) {
+        const attachment = await uploadAttachment(id, submission.file);
+        submission = { ...submission, attachment, file: undefined };
+        setPendingSends((value) => ({ ...value, [id]: { ...submission, error: undefined, modelUnavailable: undefined } }));
+      }
+      const { messageId, runId } = await sendMessage(id, submission.requestId, submission.question, submission.modelId,
+        submission.attachment?.attachmentId);
       // Reload the canonical transcript because another tab can write to this conversation.
       const synced = await getConversation(id, AbortSignal.timeout(1250)).catch(() => undefined);
       const fallbackTitle = conversation.exchanges.length === 0
-        ? Array.from(submission.question.replace(/\s+/gu, " ")).slice(0, 60).join("")
+        ? Array.from((submission.question || submission.attachment?.name || "新对话").replace(/\s+/gu, " ")).slice(0, 60).join("")
         : conversation.title;
       const title = synced?.title ?? fallbackTitle;
       const updatedAt = synced?.updatedAt ?? new Date().toISOString();
@@ -338,6 +352,7 @@ export function useWorkbench() {
         const exchanges = previous ? latest.exchanges : [...latest.exchanges, {
           id: messageId,
           question: submission.question,
+          attachment: submission.attachment,
           run: acknowledgedRun(id, messageId, runId, submission.modelId),
         }];
         return { ...value, [id]: { id, title, updatedAt, exchanges } };
@@ -359,12 +374,12 @@ export function useWorkbench() {
     }
   }
 
-  function sendQuestion(rawQuestion: string): boolean {
+  function sendQuestion(rawQuestion: string, file?: File): boolean {
     const question = rawQuestion.trim();
-    if (!question || selection.kind === "legacy") return false;
+    if ((!question && !file) || selection.kind === "legacy") return false;
     automaticInitialSelection.current = false;
 
-    if (requestsPractice(question) || selection.kind === "practice") {
+    if (!file && (requestsPractice(question) || selection.kind === "practice")) {
       const previous = selection.kind === "practice" ? practice : [];
       const entry: Exchange = {
         id: crypto.randomUUID(),
@@ -378,7 +393,7 @@ export function useWorkbench() {
 
     if (!serverId || connection !== "ready" || !selectedModel || runningRunId || needsDetail
       || currentSend || pendingOperations.current.has(serverId)) return false;
-    void submitRemote(serverId, { requestId: crypto.randomUUID(), question, modelId: selectedModel.id });
+    void submitRemote(serverId, { requestId: crypto.randomUUID(), question, modelId: selectedModel.id, file });
     return true;
   }
 
@@ -424,7 +439,7 @@ export function useWorkbench() {
   }
 
   const latestMessageId = currentDetail?.exchanges.at(-1)?.id;
-  const exchanges: DisplayExchange[] = (currentDetail?.exchanges ?? []).map(({ id, question, run }) => {
+  const exchanges: DisplayExchange[] = (currentDetail?.exchanges ?? []).map(({ id, question, run, attachment }) => {
     const retry = currentRetry?.messageId === id ? currentRetry : undefined;
     const modelUnavailable = Boolean(retry?.modelUnavailable || run.error?.code === "MODEL_UNAVAILABLE"
       || (run.modelId && modelCatalog && !modelCatalog.models.some((model) => model.id === run.modelId)));
@@ -432,6 +447,7 @@ export function useWorkbench() {
     return {
       id,
       question,
+      attachment,
       status: run.status,
       answer: run.answer,
       text: run.text,
@@ -442,7 +458,8 @@ export function useWorkbench() {
       retryable: canRecover && !modelUnavailable,
       retrying: Boolean(retry && !retry.error),
       needsAnotherModel: canRecover && modelUnavailable,
-      canResend: Boolean(selectedModel && selectedModel.id !== run.modelId),
+      canResend: Boolean(selectedModel && selectedModel.id !== run.modelId
+        && (!attachment?.mediaType.startsWith("image/") || selectedModel.supportsImage)),
     };
   });
 
@@ -450,11 +467,15 @@ export function useWorkbench() {
     exchanges.push({
       id: currentSend.requestId,
       question: currentSend.question,
+      attachment: currentSend.attachment,
+      uploadingFile: currentSend.file?.name,
       status: currentSend.error ? "failed" : "running",
       error: currentSend.error,
       retryable: Boolean(currentSend.error && !currentSend.modelUnavailable),
+      canDiscard: Boolean(currentSend.error),
       needsAnotherModel: currentSend.modelUnavailable,
-      canResend: Boolean(selectedModel && selectedModel.id !== currentSend.modelId),
+      canResend: Boolean(selectedModel && selectedModel.id !== currentSend.modelId
+        && (!currentSend.attachment?.mediaType.startsWith("image/") || selectedModel.supportsImage)),
     });
   }
 
@@ -463,14 +484,21 @@ export function useWorkbench() {
       || pendingOperations.current.has(serverId)) return false;
     const exchange = exchanges.at(-1);
     if (!exchange || exchange.id !== id || !exchange.needsAnotherModel || !exchange.canResend) return false;
-    void submitRemote(serverId, { requestId: crypto.randomUUID(), question: exchange.question, modelId: selectedModel.id });
+    void submitRemote(serverId, { requestId: crypto.randomUUID(), question: exchange.question, modelId: selectedModel.id,
+      attachment: exchange.attachment, file: currentSend?.file });
+    return true;
+  }
+
+  function discardUnacceptedSend(id: string): boolean {
+    if (!serverId || currentSend?.requestId !== id || !currentSend.error) return false;
+    setPendingSends((value) => ({ ...value, [serverId]: undefined }));
     return true;
   }
 
   const legacy = selection.kind === "legacy"
     ? legacyHistory.find((entry) => entry.id === selection.id) : undefined;
   const pendingHistory = Object.entries(pendingSends).flatMap(([id, pending]) =>
-    pending && !history.some((entry) => entry.id === id) ? [{ id, title: pending.question }] : []);
+    pending && !history.some((entry) => entry.id === id) ? [{ id, title: pending.question || pending.attachment?.name || pending.file?.name || "新对话" }] : []);
   const drafts = Array.from(modelPreferences).flatMap(([id, preference]) =>
     preference.draft && !pendingSends[id] && !history.some((entry) => entry.id === id)
       ? [{ id, title: "未发送的对话" }] : []);
@@ -503,5 +531,6 @@ export function useWorkbench() {
     sendQuestion,
     retryExchange,
     resendExchange,
+    discardUnacceptedSend,
   };
 }

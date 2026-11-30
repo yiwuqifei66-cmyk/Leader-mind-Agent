@@ -55,12 +55,18 @@ export function mergeRunTrace(previous: RunTraceStep[] = [], incoming: unknown):
 
 export type RunAnswer = {
   id: string;
-  kind: "answered" | "needs_more_info" | "insufficient" | "needs_verification";
+  kind: "answered" | "needs_more_info" | "insufficient" | "needs_verification" | "attachment_read";
   title: string;
   steps: string[];
   followUp?: string;
   clarifications?: Clarification[];
   citations: ServerCitation[];
+  attachmentEvidence?: AttachmentInfo & {
+    excerpts: { text: string; startLine?: number; endLine?: number }[];
+    fields?: { campus?: string; format?: "online" | "offline"; reviewStatus?: string };
+    effectiveConditions?: { campus?: string; format?: "online" | "offline" };
+    description?: string;
+  };
 };
 
 export type Run = {
@@ -77,11 +83,12 @@ export type Run = {
 };
 
 export type ConversationSummary = { id: string; title: string; updatedAt: string };
+export type AttachmentInfo = { attachmentId: string; name: string; mediaType: string; size: number };
 export type ConversationDetail = ConversationSummary & {
-  exchanges: { id: string; question: string; run: Run }[];
+  exchanges: { id: string; question: string; run: Run; attachment?: AttachmentInfo }[];
 };
 
-export type ModelCatalog = { models: { id: string; label: string }[]; defaultModelId: string };
+export type ModelCatalog = { models: { id: string; label: string; supportsImage?: boolean }[]; defaultModelId: string };
 
 type AcceptedMessage = { messageId: string; runId: string };
 type Delta = { sequence: number; text: string };
@@ -148,9 +155,20 @@ export function getConversation(id: string, signal?: AbortSignal) {
   return request<ConversationDetail>(`/api/conversations/${encodeURIComponent(id)}`, { signal });
 }
 
-export function sendMessage(conversationId: string, requestId: string, question: string, modelId?: string) {
+export function attachmentUrl(conversationId: string, attachmentId: string) {
+  return `/api/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}`;
+}
+
+export function uploadAttachment(conversationId: string, file: File) {
+  const query = new URLSearchParams({ fileName: file.name });
+  return request<AttachmentInfo>(`/api/conversations/${encodeURIComponent(conversationId)}/attachments?${query}`, {
+    method: "POST", headers: { "Content-Type": "application/octet-stream", Accept: "application/json" }, body: file,
+  });
+}
+
+export function sendMessage(conversationId: string, requestId: string, question: string, modelId?: string, attachmentId?: string) {
   const base = `/api/conversations/${encodeURIComponent(conversationId)}`;
-  return post<AcceptedMessage>(`${base}/messages`, { requestId, question, modelId });
+  return post<AcceptedMessage>(`${base}/messages`, { requestId, question, modelId, attachmentId });
 }
 
 export function getRun(id: string) {

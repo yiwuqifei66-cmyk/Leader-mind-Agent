@@ -1,4 +1,10 @@
-export type AnswerKind = 'answered' | 'needs_more_info' | 'insufficient' | 'needs_verification'
+export type AnswerKind = 'answered' | 'needs_more_info' | 'insufficient' | 'needs_verification' | 'attachment_read'
+
+export type SearchConditions = { campus?: string; format?: 'online' | 'offline' }
+export type KnowledgeScope = {
+  campus?: { kind: 'all' | 'unknown' } | { kind: 'specific'; names: string[] }
+  format?: 'online' | 'offline' | 'any' | 'unknown'
+}
 
 export interface PassageKey {
   documentId: string
@@ -10,12 +16,30 @@ export interface Citation extends PassageKey {
   title: string
   section: string
   status: string
+  highlights?: string[]
+}
+
+export type TracePhase = 'retrieving' | 'checking_scope' | 'composing' | 'verifying_citations'
+export type RunTraceStep = { stepIndex: number; phase: TracePhase; at: string }
+export type Clarification = { id: string; label: string; fill: string }
+export type AttachmentMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'text/markdown' | 'text/plain'
+export type AttachmentInfo = { attachmentId: string; name: string; mediaType: AttachmentMediaType; size: number }
+export type AttachmentInput = AttachmentInfo & { bytes: Uint8Array }
+export type AttachmentExcerpt = { text: string; startLine?: number; endLine?: number }
+export type AttachmentEvidence = AttachmentInfo & {
+  excerpts: AttachmentExcerpt[]
+  fields?: { campus?: string; format?: 'online' | 'offline'; reviewStatus?: string }
+  effectiveConditions?: SearchConditions
+  description?: string
+  sourceText?: string
 }
 
 export interface AgentInput {
   runId: string
   question: string
   history: { question: string; answer?: Answer }[]
+  attachment?: AttachmentInput
+  previousAttachment?: AttachmentInput
 }
 
 export interface AgentResult {
@@ -24,13 +48,17 @@ export interface AgentResult {
   steps: string[]
   followUp?: string
   referenceIds: string[]
+  clarifications?: Clarification[]
+  excerpts?: { referenceId: string; quote: string }[]
+  attachmentEvidence?: AttachmentEvidence
 }
 
 export interface AgentAdapter {
-  generate(input: AgentInput, onDelta: (text: string) => void, signal: AbortSignal): Promise<AgentResult>
+  generate(input: AgentInput, onDelta: (text: string) => void, signal: AbortSignal,
+    onPhase?: (phase: TracePhase) => void): Promise<AgentResult>
 }
 
-export type Answer = Omit<AgentResult, 'referenceIds'> & { id: string; citations: Citation[] }
+export type Answer = Omit<AgentResult, 'referenceIds' | 'excerpts'> & { id: string; citations: Citation[] }
 export type ApiError = { code: string; message: string }
 
 export interface Run {
@@ -41,6 +69,7 @@ export interface Run {
   sequence: number
   text: string
   modelId?: string
+  trace?: RunTraceStep[]
   answer?: Answer
   error?: ApiError
 }
@@ -52,7 +81,7 @@ export interface ConversationSummary {
 }
 
 export interface Conversation extends ConversationSummary {
-  exchanges: { id: string; question: string; run: Run }[]
+  exchanges: { id: string; question: string; run: Run; attachment?: AttachmentInfo }[]
 }
 
 export type Submission = { messageId: string; runId: string }

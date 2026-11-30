@@ -2,18 +2,21 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { RequestError } from './contracts.js'
 import type {
-  AgentInput, Answer, ApiError, Conversation, ConversationSummary, PassageKey, Run, Submission,
+  AgentInput, Answer, ApiError, AttachmentInfo, AttachmentInput, AttachmentMediaType, Conversation, ConversationSummary,
+  PassageKey, Run, RunTraceStep, Submission, TracePhase,
 } from './contracts.js'
 
 type Row = {
   id: string; conversation_id: string; message_id: string; status: Run['status']; sequence: number;
-  text: string; model_id: string | null; answer: string | null; error: string | null;
+  text: string; model_id: string | null; answer: string | null; error: string | null; trace: string | null;
 }
 
 type ReferenceRow = PassageKey & { referenceId: string }
-type MessageRow = { id: string; question: string; rowid: number }
-type ModelSelection = { requested?: string; resolve: (requested?: string) => string }
+type MessageRow = { id: string; question: string; rowid: number; attachment_id: string | null }
+type ModelSelection = { requested?: string; resolve: (requested?: string, mediaType?: AttachmentMediaType) => string }
 const runWithModel = 'SELECT runs.*, messages.model_id FROM runs JOIN messages ON messages.id = runs.message_id'
+const attachmentFields = 'attachments.id AS attachmentId, name, media_type AS mediaType, length(bytes) AS size'
+const attachmentLifetime = 24 * 60 * 60 * 1000
 
 export function notFound(): RequestError {
   return new RequestError(404, 'NOT_FOUND', '找不到这条记录。')
@@ -28,6 +31,7 @@ function toRun(row: Row): Run {
     sequence: row.sequence,
     text: row.text,
     ...(row.model_id ? { modelId: row.model_id } : {}),
+    ...(row.trace ? { trace: JSON.parse(row.trace) as RunTraceStep[] } : {}),
     ...(row.answer ? { answer: JSON.parse(row.answer) as Answer } : {}),
     ...(row.error ? { error: JSON.parse(row.error) as ApiError } : {}),
   }
@@ -46,6 +50,14 @@ export class WorkbenchStore {
         updated_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS conversations_session ON conversations(session_id, updated_at);
+      CREATE TABLE IF NOT EXISTS attachments (
+        id TEXT PRIMARY KEY NOT NULL,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        name TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        bytes BLOB NOT NULL,
+        expires_at INTEGER
+      );
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY NOT NULL,
         conversation_id TEXT NOT NULL REFERENCES conversations(id),
@@ -92,6 +104,12 @@ export class WorkbenchStore {
       if (!columns.some((column) => column.name === 'model_id')) {
         this.db.exec('ALTER TABLE messages ADD COLUMN model_id TEXT')
       }
+      if (!columns.some((column) => column.name === 'attachment_id')) {
+        this.db.exec('ALTER TABLE messages ADD COLUMN attachment_id TEXT REFERENCES attachments(id)')
+      }
+      if (!this.db.prepare('PRAGMA table_info(runs)').all().some(({ name }) => name === 'trace')) {
+        this.db.exec('ALTER TABLE runs ADD COLUMN trace TEXT')
+      }
     })
   }
 
@@ -99,6 +117,7 @@ export class WorkbenchStore {
     const error: ApiError = { code: 'INTERRUPTED', message: '服务已重启，之前的回复中断了。可以重试。' }
     this.db.prepare(`UPDATE runs SET status = 'failed', sequence = sequence + 1, error = ?
       WHERE status = 'running'`).run(JSON.stringify(error))
+    this.removeExpiredAttachments()
   }
 
   hasSession(id: string): boolean {
@@ -123,41 +142,72 @@ export class WorkbenchStore {
     return this.conversation(sessionId, id)
   }
 
+  saveAttachment(sessionId: string, conversationId: string, name: string, mediaType: AttachmentMediaType, bytes: Uint8Array): AttachmentInfo {
+    return this.transaction(() => {
+      if (!this.db.prepare('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?').get(conversationId, sessionId)) {
+        throw notFound()
+      }
+      this.removeExpiredAttachments()
+      const attachmentId = randomUUID()
+      this.db.prepare(`INSERT INTO attachments (id, conversation_id, name, media_type, bytes, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?)`).run(attachmentId, conversationId, name, mediaType, bytes, Date.now() + attachmentLifetime)
+      return { attachmentId, name, mediaType, size: bytes.byteLength }
+    })
+  }
+
+  ownedAttachment(sessionId: string, conversationId: string, attachmentId: string): AttachmentInput {
+    const attachment = this.db.prepare(`SELECT ${attachmentFields}, bytes FROM attachments
+      JOIN conversations ON conversations.id = attachments.conversation_id
+      WHERE attachments.id = ? AND conversations.id = ? AND conversations.session_id = ?
+      AND (expires_at IS NULL OR expires_at > ?)`).get(attachmentId, conversationId, sessionId, Date.now()) as AttachmentInput | undefined
+    if (!attachment) throw notFound()
+    return attachment
+  }
+
+  private removeExpiredAttachments(): void {
+    this.db.prepare('DELETE FROM attachments WHERE expires_at <= ?').run(Date.now())
+  }
+
   conversation(sessionId: string, id: string): Conversation {
     const summary = this.db.prepare(`SELECT id, title, updated_at AS updatedAt FROM conversations
       WHERE id = ? AND session_id = ?`).get(id, sessionId) as ConversationSummary | undefined
     if (!summary) throw notFound()
-    const messages = this.db.prepare(`SELECT id, question, rowid FROM messages
+    const messages = this.db.prepare(`SELECT id, question, rowid, attachment_id FROM messages
       WHERE conversation_id = ? ORDER BY rowid`).all(id) as MessageRow[]
     return { ...summary, exchanges: messages.map((message) => ({
       id: message.id, question: message.question, run: this.latestRun(message.id),
+      ...(message.attachment_id ? { attachment: this.db.prepare(`SELECT ${attachmentFields} FROM attachments WHERE id = ?`)
+        .get(message.attachment_id) as AttachmentInfo } : {}),
     })) }
   }
 
-  submit(sessionId: string, conversationId: string, requestId: string, question: string, model?: ModelSelection): {
+  submit(sessionId: string, conversationId: string, requestId: string, question: string, model?: ModelSelection, attachmentId?: string): {
     submission: Submission; start: boolean;
   } {
     return this.transaction(() => {
       if (!this.db.prepare('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?').get(conversationId, sessionId)) {
         throw notFound()
       }
-      const existing = this.db.prepare(`SELECT id, question, model_id FROM messages WHERE conversation_id = ? AND request_id = ?`)
-        .get(conversationId, requestId) as { id: string; question: string; model_id: string | null } | undefined
+      const existing = this.db.prepare(`SELECT id, question, model_id, attachment_id FROM messages WHERE conversation_id = ? AND request_id = ?`)
+        .get(conversationId, requestId) as (MessageRow & { model_id: string | null }) | undefined
       if (existing) {
-        if (question !== existing.question || (model?.requested !== undefined && model.requested !== existing.model_id)) {
-          throw new RequestError(409, 'REQUEST_CONFLICT', '这个发送编号已用于其他内容或模型。')
+        if (question !== existing.question || (attachmentId ?? null) !== existing.attachment_id
+          || (model?.requested !== undefined && model.requested !== existing.model_id)) {
+          throw new RequestError(409, 'REQUEST_CONFLICT', '这个发送编号已用于其他内容、附件或模型。')
         }
         const first = this.db.prepare('SELECT id FROM runs WHERE message_id = ? AND retry_of IS NULL').get(existing.id) as { id: string }
         return { submission: { messageId: existing.id, runId: first.id }, start: false }
       }
 
       this.ensureIdle(conversationId)
-      const modelId = model?.resolve(model.requested) ?? null
+      const attachment = attachmentId ? this.ownedAttachment(sessionId, conversationId, attachmentId) : undefined
+      const modelId = model?.resolve(model.requested, attachment?.mediaType) ?? null
       const messageId = randomUUID()
       const firstMessage = !this.db.prepare('SELECT 1 FROM messages WHERE conversation_id = ?').get(conversationId)
-      this.db.prepare(`INSERT INTO messages (id, conversation_id, request_id, question, model_id) VALUES (?, ?, ?, ?, ?)`)
-        .run(messageId, conversationId, requestId, question, modelId)
-      const title = Array.from(question.replace(/\s+/gu, ' ')).slice(0, 60).join('')
+      this.db.prepare(`INSERT INTO messages (id, conversation_id, request_id, question, model_id, attachment_id) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(messageId, conversationId, requestId, question, modelId, attachmentId ?? null)
+      if (attachmentId) this.db.prepare('UPDATE attachments SET expires_at = NULL WHERE id = ?').run(attachmentId)
+      const title = Array.from((question || attachment?.name || '新对话').replace(/\s+/gu, ' ')).slice(0, 60).join('')
       this.db.prepare(`UPDATE conversations SET updated_at = ?, title = CASE WHEN ? THEN ? ELSE title END WHERE id = ?`)
         .run(new Date().toISOString(), Number(firstMessage), title, conversationId)
       return { submission: this.insertRun(conversationId, messageId), start: true }
@@ -193,13 +243,19 @@ export class WorkbenchStore {
 
   agentInput(runId: string): AgentInput & { modelId?: string } {
     const run = this.run(runId)
-    const message = this.db.prepare('SELECT id, question, rowid FROM messages WHERE id = ?').get(run.messageId) as MessageRow
-    const earlier = this.db.prepare(`SELECT id, question, rowid FROM messages WHERE conversation_id = ? AND rowid < ?
+    const message = this.db.prepare('SELECT id, question, rowid, attachment_id FROM messages WHERE id = ?').get(run.messageId) as MessageRow
+    const earlier = this.db.prepare(`SELECT id, question, rowid, attachment_id FROM messages WHERE conversation_id = ? AND rowid < ?
       ORDER BY rowid DESC LIMIT 8`).all(run.conversationId, message.rowid) as MessageRow[]
+    const latest = earlier[0]
+    const previousId = latest && (this.latestRun(latest.id).answer?.attachmentEvidence?.attachmentId ?? latest.attachment_id)
+    const open = (id: string) => this.db.prepare(`SELECT ${attachmentFields}, bytes FROM attachments
+      WHERE id = ? AND conversation_id = ? AND expires_at IS NULL`).get(id, run.conversationId) as AttachmentInput | undefined
     return {
       runId,
       modelId: run.modelId,
       question: message.question,
+      ...(message.attachment_id ? { attachment: open(message.attachment_id) }
+        : previousId ? { previousAttachment: open(previousId) } : {}),
       history: earlier.reverse().map((entry) => {
         const { answer } = this.latestRun(entry.id)
         return { question: entry.question, ...(answer ? { answer } : {}) }
@@ -211,6 +267,13 @@ export class WorkbenchStore {
     const row = this.db.prepare(`UPDATE runs SET sequence = sequence + 1, text = text || ?
       WHERE id = ? AND status = 'running' RETURNING sequence`).get(text, id) as { sequence: number } | undefined
     return row?.sequence
+  }
+
+  appendTrace(id: string, phase: TracePhase): RunTraceStep | undefined {
+    const row = this.db.prepare(`UPDATE runs SET trace = json_insert(COALESCE(trace, '[]'), '$[#]',
+      json_object('stepIndex', json_array_length(COALESCE(trace, '[]')) + 1, 'phase', ?, 'at', ?))
+      WHERE id = ? AND status = 'running' RETURNING trace`).get(phase, new Date().toISOString(), id) as { trace: string } | undefined
+    return row ? (JSON.parse(row.trace) as RunTraceStep[]).at(-1) : undefined
   }
 
   complete(id: string, answer: Answer, referenceIds: string[]): Run {

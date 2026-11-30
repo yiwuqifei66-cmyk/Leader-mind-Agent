@@ -5,7 +5,7 @@ import { RunTracePanel } from './RunTracePanel'
 import { createActionDraft, createExperienceCandidate } from './actionDraft'
 import type { ExperienceCandidate } from './actionDraft'
 import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
-import { citationKey } from './workbenchApi'
+import { attachmentUrl, citationKey } from './workbenchApi'
 import type { CitationReference } from './workbenchApi'
 
 interface ExchangeViewProps {
@@ -24,11 +24,13 @@ interface ExchangeViewProps {
   onFeedback: (assistantMessageId: string) => void
   onRetry: () => void
   onResend: () => void
+  onDiscard: () => void
   retryDisabled: boolean
 }
 
 const followUpHeadings = {
   answered: '还需确认',
+  attachment_read: '还需确认',
   insufficient: '证据缺口与核实方向',
   needs_verification: '人工核实方向',
 } as const
@@ -41,17 +43,31 @@ const unresolvedStatuses = {
 
 export function ExchangeView({
   exchange, conversationId, referencePanelId, streamingText, copied, actionDraft, onDraftChange, onCopyDraft,
-  onCandidate, onFill, onCopy, onOpenCitation, onFeedback, onRetry, onResend, retryDisabled,
+  onCandidate, onFill, onCopy, onOpenCitation, onFeedback, onRetry, onResend, onDiscard, retryDisabled,
 }: ExchangeViewProps) {
-  const { answer, question, status, text, error, retryable, retrying, trace, runId } = exchange
+  const { answer, question, status, text, error, retryable, retrying, trace, runId, attachment, uploadingFile } = exchange
   const assistantMessageId = answer?.id
   const running = status === 'running'
   const candidate = answer && createExperienceCandidate(answer, question, conversationId, runId)
-  const unresolved = answer?.kind && answer.kind !== 'answered' ? unresolvedStatuses[answer.kind] : undefined
+  const unresolved = answer?.kind && answer.kind !== 'answered' && answer.kind !== 'attachment_read'
+    ? unresolvedStatuses[answer.kind] : undefined
+  const evidence = answer?.attachmentEvidence
+  const fields = evidence?.fields
+  const effective = evidence?.effectiveConditions
+  const observations = [fields?.campus && `校区：${fields.campus}`,
+    fields?.format && `形式：${fields.format === 'online' ? '线上' : '线下'}`,
+    fields?.reviewStatus && `原件显示：${fields.reviewStatus}`].filter(Boolean)
+  const corrections = [effective?.campus && effective.campus !== fields?.campus && `校区：${effective.campus}`,
+    effective?.format && effective.format !== fields?.format && `形式：${effective.format === 'online' ? '线上' : '线下'}`].filter(Boolean)
 
   return (
     <article className="exchange" aria-label="一轮问答">
-      <p className="question-bubble">{question}</p>
+      <div className="question-bubble">
+        {question && <div>{question}</div>}
+        {attachment && <a className="underline underline-offset-4" href={attachmentUrl(conversationId, attachment.attachmentId)}
+          target="_blank" rel="noreferrer">{attachment.name}</a>}
+        {!attachment && uploadingFile && <div role="status">{status === 'running' ? '正在上传 · ' : ''}{uploadingFile}</div>}
+      </div>
       <div className="answer-stack">
         <div>
           <RunTracePanel key={runId ?? exchange.id} steps={trace} running={running} showFallback={Boolean(streamingText)} />
@@ -69,6 +85,9 @@ export function ExchangeView({
                     用当前模型重新发送
                   </button>
                 )}
+                {exchange.canDiscard && <button className="button-secondary" type="button" onClick={onDiscard}>
+                  取消本次发送
+                </button>}
               </div>
             ) : answer ? (
               <>
@@ -78,6 +97,15 @@ export function ExchangeView({
                   <ol className="answer-steps">
                     {answer.steps.map((step, index) => <li key={index}>{step}</li>)}
                   </ol>
+                )}
+                {evidence && (
+                  <details className="mt-3 rounded-lg bg-[var(--wash)] p-2.5 text-sm">
+                    <summary>附件来源 · {evidence.name}</summary>
+                    {observations.length > 0 && <p>{observations.join(' · ')}</p>}
+                    {corrections.length > 0 && <p>本轮采用 {corrections.join(' · ')}</p>}
+                    {answer.kind !== 'attachment_read' && evidence.excerpts.map(({ text, startLine }, index) =>
+                      <p key={index}>{startLine ? `第 ${startLine} 行 · ` : ''}{text}</p>)}
+                  </details>
                 )}
                 {answer.kind === 'needs_more_info' ? (
                   <MissingInfoCard followUp={answer.followUp} clarifications={answer.clarifications} onFill={onFill} />

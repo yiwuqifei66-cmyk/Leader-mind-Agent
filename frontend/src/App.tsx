@@ -9,10 +9,12 @@ import {
   ClipboardCheck,
   PanelLeft,
   PanelRight,
+  Paperclip,
   Plus,
   Send,
   Settings,
   UserRound,
+  X,
 } from 'lucide-react'
 import { requestsPractice } from './demo'
 import { experienceCandidateEvent } from './actionDraft'
@@ -35,6 +37,8 @@ import type { SidebarLayout, WorkbenchPreferences } from './workbenchPreferences
 const conversationSidebarId = 'conversation-sidebar'
 const referencePanelId = 'reference-panel'
 const questionLimit = 6000
+const imageFile = /\.(?:png|jpe?g|webp)$/iu
+const textFile = /\.(?:md|txt)$/iu
 
 const exampleQuestions = [
   { icon: ClipboardCheck, question: '预约试听前要核对什么？' },
@@ -85,6 +89,9 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   const { nickname, rememberSidebars, theme, sidebars } = preferences
   const { sidebarOpen, sidebarWidth, referenceOpen, referenceWidth } = sidebars
   const [draft, setDraft] = useState('')
+  const [draftAttachment, setDraftAttachment] = useState<File>()
+  const [attachmentPreview, setAttachmentPreview] = useState<{ file: File; url: string }>()
+  const fileInput = useRef<HTMLInputElement>(null)
   const [actionDrafts, setActionDrafts] = useState<Record<string, string>>({})
   const [candidate, setCandidate] = useState<ExperienceCandidate | null>(null)
   const [sendPulse, setSendPulse] = useState<{ left: number; top: number; key: number } | null>(null)
@@ -111,12 +118,19 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   const streamingText = useStreamingText(streaming?.runId, streaming?.text ?? '', streaming?.restoredCharacters ?? 0)
   const isGenerating = workbench.isSending
   const questionToSend = draft.trim()
-  const localPracticeAllowed = workbench.view === 'practice' || requestsPractice(questionToSend)
-  const sendDisabled = !questionToSend || isGenerating || (!localPracticeAllowed && (
+  const localPracticeAllowed = !draftAttachment && (workbench.view === 'practice' || requestsPractice(questionToSend))
+  const needsVision = Boolean(draftAttachment && imageFile.test(draftAttachment.name) && !workbench.selectedModel?.supportsImage)
+  const sendDisabled = (!questionToSend && !draftAttachment) || isGenerating || needsVision || (!localPracticeAllowed && (
     workbench.connection !== 'ready' || workbench.detailLoading || Boolean(workbench.detailError)
     || !workbench.selectedModel || workbench.hasUnacceptedQuestion
   ))
   const hasModelPicker = workbench.view === 'server'
+  useEffect(() => {
+    if (!draftAttachment || !imageFile.test(draftAttachment.name)) return
+    const url = URL.createObjectURL(draftAttachment)
+    setAttachmentPreview({ file: draftAttachment, url })
+    return () => URL.revokeObjectURL(url)
+  }, [draftAttachment])
   const modelHint = workbench.modelChoiceUnavailable ? '此对话原选的模型已不可用，请重新选择。' : workbench.modelCatalogError
   const modelLabel = workbench.selectedModel?.label ?? (workbench.modelCatalog ? '请选择模型'
     : workbench.modelCatalogError || workbench.connection === 'offline' ? '模型不可用' : '加载模型…')
@@ -228,6 +242,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
     lastScrollTop.current = 0
     setShowLatest(false)
     setDraft('')
+    setDraftAttachment(undefined)
     setReferenceSelection(null)
     referenceTriggerRef.current = referenceToggleRef.current
     referenceRestoreFocusRef.current = null
@@ -258,9 +273,24 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   }
 
   function send() {
-    if (sendDisabled || !workbench.sendQuestion(questionToSend)) return
+    if (sendDisabled || !workbench.sendQuestion(questionToSend, draftAttachment)) return
     stickToBottom.current = true
     setDraft('')
+    setDraftAttachment(undefined)
+  }
+
+  function chooseAttachment(file?: File) {
+    if (!file) return
+    const isImage = imageFile.test(file.name)
+    if (!isImage && !textFile.test(file.name)) {
+      setToast({ message: '请选择 PNG、JPEG、WebP、Markdown 或 TXT 文件。' })
+      return
+    }
+    if (!file.size || file.size > (isImage ? 8 * 1024 * 1024 : 256 * 1024)) {
+      setToast({ message: isImage ? '图片须有内容，且不超过 8 MiB。' : '文本文件须有内容，且不超过 256 KiB。' })
+      return
+    }
+    setDraftAttachment(file)
   }
 
   function submitQuestion(event: FormEvent<HTMLFormElement>) {
@@ -475,6 +505,9 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                       onResend={() => {
                         if (workbench.resendExchange(exchange.id)) stickToBottom.current = true
                       }}
+                      onDiscard={() => {
+                        if (workbench.discardUnacceptedSend(exchange.id)) setDraft((current) => current || exchange.question)
+                      }}
                       retryDisabled={isGenerating || workbench.connection !== 'ready'}
                     />
                   )
@@ -513,6 +546,15 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
             {workbench.view === 'legacy' ? (
               <p className="readonly-conversation">旧版浏览器记录 · 仅供查阅</p>
             ) : <form className="composer" data-model-picker={hasModelPicker || undefined} onSubmit={submitQuestion}>
+              {draftAttachment && (
+                <div className="composer-attachment">
+                  {attachmentPreview?.file === draftAttachment && <img src={attachmentPreview.url} alt="待发送图片预览" />}
+                  <span>{draftAttachment.name}</span>
+                  <button type="button" className="button-secondary" aria-label="移除附件" onClick={() => setDraftAttachment(undefined)}>
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
               <label className="sr-only" htmlFor="question">输入问题</label>
               <textarea
                 ref={composerRef}
@@ -525,6 +567,18 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                 rows={1}
               />
               <div className="composer-actions">
+                {hasModelPicker && (
+                  <>
+                    <input ref={fileInput} type="file" hidden accept=".png,.jpg,.jpeg,.webp,.md,.txt" onChange={(event) => {
+                      chooseAttachment(event.currentTarget.files?.[0]); event.currentTarget.value = ''
+                    }} />
+                    <button type="button" className="button-secondary composer-attach-button" aria-label="添加附件"
+                      title="添加图片、Markdown 或 TXT" disabled={isGenerating || workbench.hasUnacceptedQuestion}
+                      onClick={() => fileInput.current?.click()}>
+                      <Paperclip size={18} aria-hidden="true" />
+                    </button>
+                  </>
+                )}
                 {hasModelPicker && (
                   <ModelPicker
                     key={workbench.activeId}
@@ -549,6 +603,10 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                   )}
                 </button>
               </div>
+              {needsVision && <div className="composer-model-notice" role="status">
+                {workbench.modelCatalog?.models.some((model) => model.supportsImage)
+                  ? '请在发送前切换到支持图片的模型。' : '目前没有已配置的视觉模型。你可以移除图片并补充文字。'}
+              </div>}
               {hasModelPicker && modelHint && (
                 <div className="composer-model-notice" role="status">
                   <span id="composer-model-hint">{modelHint}</span>

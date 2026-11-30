@@ -2,9 +2,11 @@ export type ModelRequest = {
   instructions: string
   input: string
   schema: Record<string, unknown>
+  image?: { mediaType: string; bytes: Uint8Array }
 }
 
 export interface ModelClient {
+  readonly supportsImage?: true
   generate(request: ModelRequest, signal: AbortSignal): Promise<unknown>
 }
 

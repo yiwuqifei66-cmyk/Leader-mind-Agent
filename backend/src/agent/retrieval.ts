@@ -1,16 +1,11 @@
 import type { KnowledgePassage } from '../knowledge.js'
-import type { AgentContext, Format } from './context.js'
+import type { SearchConditions } from '../contracts.js'
+import type { AgentContext } from './context.js'
 import { trialChecklistFields } from './checklist.js'
 import { approvalSteps, fitsKnownScope, preparationSteps } from './evidence.js'
 
-export type SearchMatch = KnowledgePassage & {
-  referenceId: string
-  scope?: {
-    campus?: { kind: 'all' | 'unknown' } | { kind: 'specific'; names: string[] }
-    format?: Format | 'any' | 'unknown'
-  }
-}
-export type Search = (runId: string, query: string, signal: AbortSignal) => SearchMatch[] | Promise<SearchMatch[]>
+export type SearchMatch = KnowledgePassage & { referenceId: string }
+export type Search = (runId: string, query: string, signal: AbortSignal, conditions?: SearchConditions) => SearchMatch[] | Promise<SearchMatch[]>
 
 const sceneEvidence = {
   trial: /(?:预约|安排|线上|线下)试听|试听(?:预约|前|条件|名额|核对|审批)|咨询审核/,
@@ -46,13 +41,18 @@ function matchScore(context: AgentContext, hit: SearchMatch): number {
   return relevance
 }
 
-export async function retrieveEvidence(context: AgentContext, search: Search, runId: string, signal: AbortSignal) {
+export async function retrieveEvidence(context: AgentContext, search: Search, runId: string, signal: AbortSignal,
+  onScopeCheck?: () => void) {
   const hits = new Map<string, { hit: SearchMatch; score: number }>()
+  const conditions = { ...(context.campus ? { campus: context.campus } : {}), ...(context.format ? { format: context.format } : {}) }
 
   async function collect(query: string) {
     if (!query) return
     signal.throwIfAborted()
-    for (const hit of await search(runId, query, signal)) {
+    const matches = await search(runId, query, signal, Object.keys(conditions).length ? conditions : undefined)
+    signal.throwIfAborted()
+    if (matches.length) onScopeCheck?.()
+    for (const hit of matches) {
       if (!fitsKnownScope(context, hit)) continue
       const key = JSON.stringify([hit.documentId, hit.version, hit.passageId])
       const score = matchScore(context, hit)

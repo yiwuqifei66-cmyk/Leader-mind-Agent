@@ -675,6 +675,22 @@ button > svg { flex: none; }
 .composer[data-model-picker] {
   grid-template: "question" "actions" / minmax(0, 1fr);
 }
+.composer[data-model-picker]:has(.composer-attachment) {
+  grid-template: "attachment" "question" "actions" / minmax(0, 1fr);
+}
+.composer-attachment {
+  grid-area: attachment;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--wash);
+}
+.composer-attachment img { width: 48px; height: 38px; object-fit: contain; }
+.composer-attachment span { flex: 1; overflow-wrap: anywhere; font-size: .875rem; }
+.composer-attach-button { min-width: 40px; justify-content: center; }
 .composer:has(textarea:focus-visible) {
   outline: 2px solid var(--focus);
   outline-offset: 1px;

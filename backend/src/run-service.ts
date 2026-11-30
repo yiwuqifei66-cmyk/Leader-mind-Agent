@@ -2,18 +2,19 @@ import { randomUUID } from 'node:crypto'
 import { createAcademicAgent } from './agent/index.js'
 import type { SearchMatch } from './agent/retrieval.js'
 import { RequestError } from './contracts.js'
-import type { AgentAdapter, AgentResult, Answer, Citation, Run } from './contracts.js'
+import type { AgentAdapter, AgentResult, Answer, Citation, Run, RunTraceStep, SearchConditions, TracePhase } from './contracts.js'
 import type { KnowledgeStore } from './knowledge.js'
 import type { ModelCatalog } from './model-catalog.js'
 import { notFound, type WorkbenchStore } from './workbench-store.js'
 
 type RunEvent =
   | { type: 'delta'; payload: { sequence: number; text: string } }
+  | { type: 'trace'; payload: RunTraceStep & { runId: string } }
   | { type: 'final' | 'failed'; payload: Run }
 
 type Listener = (event: RunEvent) => void
 
-const answerKinds = new Set(['answered', 'needs_more_info', 'insufficient', 'needs_verification'])
+const answerKinds = new Set(['answered', 'needs_more_info', 'insufficient', 'needs_verification', 'attachment_read'])
 
 function validateResult(result: AgentResult): void {
   if (!result || !answerKinds.has(result.kind) || typeof result.title !== 'string' || !result.title.trim()
@@ -37,16 +38,16 @@ export class RunService {
   ) {
     this.models = options.models
     this.agents = new Map(this.models.choices.map(({ id, client }) => [id, options.agent ?? createAcademicAgent({
-      search: this.search.bind(this), model: client, chunkDelay: options.chunkDelay,
+      search: (runId, query, _signal, conditions) => this.search(runId, query, conditions), model: client, chunkDelay: options.chunkDelay,
     })]))
     this.onError = options.onError
   }
 
   private readonly onError: (error: unknown, runId: string) => void
 
-  search(runId: string, query: string): SearchMatch[] {
+  search(runId: string, query: string, conditions?: SearchConditions): SearchMatch[] {
     if (!this.store.hasActiveRun(runId)) throw notFound()
-    return this.knowledge.search(query).map((passage) => ({
+    return this.knowledge.search(query, conditions).map((passage) => ({
       ...passage, referenceId: this.store.registerReference(runId, passage),
     }))
   }
@@ -98,6 +99,14 @@ export class RunService {
       const choice = this.models.resolve(modelId)
       const agent = this.agents.get(choice.id)
       if (!agent) throw new Error('Configured model has no Agent adapter')
+      const phases = new Set<TracePhase>()
+      const onPhase = (phase: TracePhase) => {
+        if (signal.aborted || phases.has(phase)) return
+        const step = this.store.appendTrace(id, phase)
+        if (!step) return
+        phases.add(phase)
+        this.emit(id, { type: 'trace', payload: { runId: id, ...step } })
+      }
       const result = await Promise.race([aborted, agent.generate(input, (text) => {
         if (signal.aborted || !text) return
         length += text.length
@@ -107,10 +116,15 @@ export class RunService {
         }
         const sequence = this.store.append(id, text)
         if (sequence !== undefined) this.emit(id, { type: 'delta', payload: { sequence, text } })
-      }, signal)])
+      }, signal, onPhase)])
       validateResult(result)
 
-      const { kind, title, steps, followUp, referenceIds } = result
+      const { kind, title, steps, followUp, referenceIds, clarifications, excerpts, attachmentEvidence } = result
+      const attachedId = (input.attachment ?? input.previousAttachment)?.attachmentId
+      if ((kind === 'attachment_read' && !attachmentEvidence) || (attachmentEvidence && attachmentEvidence.attachmentId !== attachedId)) {
+        throw new RequestError(502, 'UNVERIFIED_ANSWER', '答复的附件来源未能核验，请重试。')
+      }
+      if (referenceIds.length) onPhase('verifying_citations')
       const citations: Citation[] = []
       const verified: string[] = []
       for (const referenceId of new Set(referenceIds)) {
@@ -119,14 +133,18 @@ export class RunService {
         const passage = this.knowledge.preview(reference.documentId, reference.version, reference.passageId)
         if (!passage) continue
         const { documentId, version, passageId, title, section, status } = passage
-        citations.push({ documentId, version, passageId, title, section, status })
+        const highlights = [...new Set((excerpts ?? []).filter(({ referenceId: id, quote }) => id === referenceId
+          && typeof quote === 'string' && quote.trim() && passage.text.includes(quote)).map(({ quote }) => quote))]
+        citations.push({ documentId, version, passageId, title, section, status, ...(highlights.length ? { highlights } : {}) })
         verified.push(referenceId)
       }
       // Material-backed answers must carry a verifiable citation. Other terminal kinds can ask for clarification.
       if (kind === 'answered' && citations.length === 0) {
         throw new RequestError(502, 'UNVERIFIED_ANSWER', '答复的资料依据暂时无法核实，请重试。')
       }
-      const answer: Answer = { id: randomUUID(), kind, title, steps, ...(followUp ? { followUp } : {}), citations }
+      const answer: Answer = { id: randomUUID(), kind, title, steps, ...(followUp ? { followUp } : {}),
+        ...(kind === 'needs_more_info' && clarifications?.length ? { clarifications } : {}),
+        ...(attachmentEvidence ? { attachmentEvidence } : {}), citations }
       this.emit(id, { type: 'final', payload: this.store.complete(id, answer, verified) })
     } catch (error) {
       this.onError(error, id)

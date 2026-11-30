@@ -1,4 +1,4 @@
-import type { AgentInput } from '../contracts.js'
+import type { AgentInput, AttachmentEvidence } from '../contracts.js'
 
 type Intent = 'method' | 'trial_rule' | 'trial_checklist' | 'actual_record'
 type Scene = 'trial' | 'review_relation' | 'handover' | 'morning_reading' | 'training' | 'refund' | 'schedule' | 'profile' | 'general'
@@ -108,7 +108,7 @@ function getConditions(question: string): Conditions {
   return { campus: getCampus(question), format: getFormat(question) }
 }
 
-function isConditionReply(question: string): boolean {
+export function isConditionReply(question: string): boolean {
   const { campus, format } = getConditions(question)
   if ((!campus && !format) || question.length > 64
     || /怎么|如何|哪些|什么|哪一|多少|为什么|请问|区别|流程|规则|要求|处理|报名|退款|排班|带教|新人|档案|交接|审核/.test(question)) {
@@ -120,10 +120,14 @@ function isConditionReply(question: string): boolean {
     .replace(/[\p{P}\p{Z}\s]/gu, '') === ''
 }
 
+function hasTrialClues(attachment?: AttachmentEvidence): boolean {
+  return Boolean(attachment && trial.test(`${attachment.sourceText ?? ''}\n${attachment.description ?? ''}`))
+}
+
 function topicTrail(input: AgentInput, question: string): string[] {
   const history = input.history
   const correcting = correction.test(question)
-  if (!isConditionReply(question)) return [question]
+  if (input.attachment || !isConditionReply(question)) return [question]
 
   const trail = [question]
   for (let index = history.length - 1; index >= 0; index -= 1) {
@@ -133,7 +137,10 @@ function topicTrail(input: AgentInput, question: string): string[] {
 
     const earlier = turn.question.trim()
     trail.unshift(earlier)
-    if (!isConditionReply(earlier)) return getScene(earlier) === 'trial' ? trail : [question]
+    if (!isConditionReply(earlier)) {
+      return getScene(earlier) === 'trial' || (hasTrialClues(turn.answer.attachmentEvidence) && bookingQuestion.test(earlier))
+        ? trail : [question]
+    }
   }
 
   return [question]
@@ -157,18 +164,23 @@ export function formatLabel(format?: Format): string {
   return ''
 }
 
-export function prepareContext(input: AgentInput): AgentContext {
+export function prepareContext(input: AgentInput, attachment?: AttachmentEvidence): AgentContext {
   const question = input.question.trim()
   const trail = topicTrail(input, question)
   const topicQuestion = trail[0] ?? question
-  const conditions: Conditions = {}
+  const previous = input.history.at(-1)?.answer?.attachmentEvidence
+  const inherited = !input.attachment && attachment && previous?.attachmentId === attachment.attachmentId
+    ? previous.effectiveConditions : undefined
+  const conditions: Conditions = { campus: inherited?.campus ?? attachment?.fields?.campus,
+    format: inherited?.format ?? attachment?.fields?.format }
   for (const text of trail) {
     const next = getConditions(text)
     if (next.campus) conditions.campus = next.campus
     if (next.format) conditions.format = next.format
   }
 
-  const scene = getScene(topicQuestion)
+  const detected = getScene(topicQuestion)
+  const scene = detected === 'general' && hasTrialClues(attachment) && bookingQuestion.test(topicQuestion) ? 'trial' : detected
   const original = getConditions(topicQuestion)
   const intent = isActualRecord(question) || isActualRecord(topicQuestion) ? 'actual_record'
     : scene === 'trial' && asksTrialRule(topicQuestion, original.campus) ? 'trial_rule'
