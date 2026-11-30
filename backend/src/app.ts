@@ -4,12 +4,15 @@ import cookie from '@fastify/cookie'
 import Fastify, { LogController } from 'fastify'
 import type { FastifyRequest } from 'fastify'
 import type { ModelClient } from './agent/model-client.js'
+import { extractPersonalMemory } from './agent/memory-extraction.js'
 import { imageLimit, validateAttachment } from './attachment.js'
-import type { AgentAdapter, Run, SearchConditions } from './contracts.js'
+import type { AgentAdapter, MemoryKind, Run, SearchConditions } from './contracts.js'
 import { RequestError } from './contracts.js'
 import { openDatabase } from './database.js'
 import { KnowledgeStore } from './knowledge.js'
 import { ModelCatalog } from './model-catalog.js'
+import { documentLimit, PersonalKnowledge } from './personal-knowledge.js'
+import { PersonalMemory, type MemoryExtractor } from './personal-memory.js'
 import { RunService } from './run-service.js'
 import { notFound, WorkbenchStore } from './workbench-store.js'
 
@@ -38,6 +41,16 @@ function objectField(value: unknown, field: string): unknown {
 function requiredText(value: unknown, label: string, limit: number): string {
   if (typeof value !== 'string' || value.length > limit || !value.trim()) throw badInput(label)
   return value.trim()
+}
+
+function optionalBoolean(value: unknown, label: string): boolean | undefined {
+  if (value === undefined || typeof value === 'boolean') return value
+  throw badInput(label)
+}
+
+function memoryKind(value: unknown): MemoryKind {
+  if (value === 'preference' || value === 'fact') return value
+  throw badInput('记忆类型')
 }
 
 function searchConditions(value: unknown): SearchConditions | undefined {
@@ -91,6 +104,7 @@ export interface AppOptions {
   agentToken?: string
   chunkDelay?: number
   logger?: boolean
+  memoryExtractor?: MemoryExtractor
 }
 
 export function createApp(options: AppOptions = {}) {
@@ -102,10 +116,13 @@ export function createApp(options: AppOptions = {}) {
   const db = options.db ?? openDatabase()
   const knowledge = new KnowledgeStore(db)
   const store = new WorkbenchStore(db)
+  const personalKnowledge = new PersonalKnowledge(db, knowledge)
   const models = options.models ?? new ModelCatalog(options.model
     ? [{ id: 'configured', label: '已配置模型', client: options.model }]
     : [])
-  const runs = new RunService(store, knowledge, {
+  const memory = new PersonalMemory(db, options.memoryExtractor
+    ?? ((input) => extractPersonalMemory({ ...input, model: models.resolve().client })))
+  const runs = new RunService(store, knowledge, memory, {
     agent: options.agent,
     models,
     chunkDelay: options.chunkDelay,
@@ -118,16 +135,20 @@ export function createApp(options: AppOptions = {}) {
 
   app.register(cookie)
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_request, body, done) => done(null, body))
-  app.addHook('onListen', async () => store.recoverInterruptedRuns())
+  app.addHook('onListen', async () => {
+    store.recoverInterruptedRuns()
+    personalKnowledge.recover()
+    memory.recover()
+  })
   app.addHook('onRequest', async (request, reply) => {
     reply.header('Cache-Control', 'no-store')
-    if (request.method === 'POST' && request.url.startsWith('/api/') && !sameOrigin(request)) {
+    if (['POST', 'PATCH', 'DELETE'].includes(request.method) && request.url.startsWith('/api/') && !sameOrigin(request)) {
       throw new RequestError(403, 'ORIGIN_FORBIDDEN', '请从工作台页面发起请求。')
     }
   })
   app.addHook('preClose', async () => {
     for (const close of openStreams) close()
-    await runs.stop()
+    await Promise.all([runs.stop(), memory.stop()])
   })
   if (!options.db) app.addHook('onClose', async () => db.close())
 
@@ -169,13 +190,19 @@ export function createApp(options: AppOptions = {}) {
   })
 
   app.get('/api/conversations', (request) => ({ conversations: store.listConversations(requireSession(request, store)) }))
-  app.post('/api/conversations', (request) => store.createConversation(
-    requireSession(request, store), uuid(objectField(request.body, 'id'), '对话编号'),
-  ))
+  app.post('/api/conversations', (request) => {
+    const owner = requireSession(request, store)
+    const id = uuid(objectField(request.body, 'id'), '对话编号')
+    const temporary = optionalBoolean(objectField(request.body, 'temporary'), '临时对话标记')
+    const conversation = store.createConversation(owner, id, temporary)
+    if (!conversation.temporary && !conversation.exchanges.length) memory.enqueueRecent(owner, id)
+    return conversation
+  })
   app.get('/api/conversations/:id', (request) => {
-    const conversation = store.conversation(requireSession(request, store), routeId(request))
+    const owner = requireSession(request, store)
+    const conversation = store.conversation(owner, routeId(request))
     return { ...conversation, exchanges: conversation.exchanges.map((exchange) => ({
-      ...exchange, run: runs.visibleRun(exchange.run),
+      ...exchange, run: runs.visibleRun(exchange.run, owner),
     })) }
   })
   app.post('/api/conversations/:id/attachments', { bodyLimit: imageLimit }, (request, reply) => {
@@ -216,7 +243,10 @@ export function createApp(options: AppOptions = {}) {
     if (start) runs.start(submission.runId)
     return reply.code(202).send(submission)
   })
-  app.get('/api/runs/:id', (request) => runs.visibleRun(store.ownedRun(requireSession(request, store), routeId(request))))
+  app.get('/api/runs/:id', (request) => {
+    const owner = requireSession(request, store)
+    return runs.visibleRun(store.ownedRun(owner, routeId(request)), owner)
+  })
   app.post('/api/runs/:id/retry', (request, reply) => {
     const { submission, start } = store.retry(requireSession(request, store), routeId(request), (modelId) => {
       models.resolve(modelId)
@@ -226,7 +256,8 @@ export function createApp(options: AppOptions = {}) {
   })
 
   app.get('/api/runs/:id/events', (request, reply) => {
-    const run = runs.visibleRun(store.ownedRun(requireSession(request, store), routeId(request)))
+    const owner = requireSession(request, store)
+    const run = runs.visibleRun(store.ownedRun(owner, routeId(request)), owner)
     const output = reply.hijack().raw
     output.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -270,11 +301,79 @@ export function createApp(options: AppOptions = {}) {
     const version = identifier(objectField(request.query, 'version'), '文档版本')
     const passageId = identifier(objectField(request.query, 'passageId'), '段落编号')
     if (!store.canPreview(session, { documentId, version, passageId })) throw notFound()
-    const preview = knowledge.preview(documentId, version, passageId)
+    const preview = knowledge.preview(documentId, version, passageId, session)
     if (!preview) throw notFound()
     return { ...preview, isCurrent: knowledge.isCurrent(documentId, version),
       scope: preview.scope ?? { campus: { kind: 'unknown' }, format: 'unknown' } }
   })
+
+  app.get('/api/knowledge/documents', (request) => ({ documents: personalKnowledge.list(requireSession(request, store)) }))
+  app.post('/api/knowledge/documents', { bodyLimit: documentLimit }, (request, reply) => {
+    const owner = requireSession(request, store)
+    return reply.code(201).send(personalKnowledge.upload(owner, objectField(request.query, 'fileName'), request.body))
+  })
+  app.get('/api/knowledge/documents/:id', (request) => personalKnowledge.detail(requireSession(request, store),
+    identifier(objectField(request.params, 'id'), '文档编号')))
+  app.post('/api/knowledge/documents/:id/retry', (request) => personalKnowledge.retry(requireSession(request, store),
+    identifier(objectField(request.params, 'id'), '文档编号')))
+  app.delete('/api/knowledge/documents/:id', (request) => personalKnowledge.remove(requireSession(request, store),
+    identifier(objectField(request.params, 'id'), '文档编号')))
+  app.get('/api/knowledge/search', (request) => {
+    const owner = requireSession(request, store)
+    const query = requiredText(objectField(request.query, 'q'), '检索词', 500)
+    return { matches: knowledge.search(query, {}, owner) }
+  })
+
+  app.get('/api/memory/settings', (request) => memory.settings(requireSession(request, store)))
+  app.patch('/api/memory/settings', (request) => {
+    const owner = requireSession(request, store)
+    const enabled = optionalBoolean(objectField(request.body, 'enabled'), '记忆使用设置')
+    const autoExtract = optionalBoolean(objectField(request.body, 'autoExtract'), '自动提炼设置')
+    return memory.updateSettings(owner, { ...(enabled !== undefined ? { enabled } : {}),
+      ...(autoExtract !== undefined ? { autoExtract } : {}) })
+  })
+  app.get('/api/memory/items', (request) => memory.list(requireSession(request, store)))
+  app.post('/api/memory/items', (request, reply) => {
+    const owner = requireSession(request, store)
+    const text = objectField(request.body, 'text')
+    const messageId = objectField(request.body, 'messageId')
+    const scope = objectField(request.body, 'scope')
+    return reply.code(201).send(memory.remember(owner, {
+      ...(text !== undefined ? { text: requiredText(text, '记忆内容', 600) } : {}),
+      ...(messageId !== undefined ? { messageId: uuid(messageId, '来源消息') } : {}),
+      kind: memoryKind(objectField(request.body, 'kind') ?? 'preference'),
+      scope: scope === undefined ? '通用' : requiredText(scope, '记忆范围', 120),
+    }))
+  })
+  app.patch('/api/memory/items/:id', (request) => {
+    const owner = requireSession(request, store)
+    const id = routeId(request)
+    const text = objectField(request.body, 'text')
+    const kind = objectField(request.body, 'kind')
+    const scope = objectField(request.body, 'scope')
+    const action = objectField(request.body, 'action')
+    if (action !== undefined && action !== 'confirm') throw badInput('记忆操作')
+    if ([text, kind, scope, action].every((value) => value === undefined)) throw badInput('记忆修改')
+    return memory.update(owner, id, {
+      ...(text !== undefined ? { text: requiredText(text, '记忆内容', 600) } : {}),
+      ...(kind !== undefined ? { kind: memoryKind(kind) } : {}),
+      ...(scope !== undefined ? { scope: requiredText(scope, '记忆范围', 120) } : {}),
+      ...(action ? { action } : {}),
+    })
+  })
+  app.delete('/api/memory/items/:id', (request) => memory.remove(requireSession(request, store), routeId(request)))
+  app.get('/api/memory/jobs', (request) => ({ jobs: memory.jobs(requireSession(request, store)) }))
+  app.post('/api/memory/jobs', (request, reply) => {
+    const owner = requireSession(request, store)
+    const conversationId = objectField(request.body, 'conversationId')
+    const text = objectField(request.body, 'text')
+    if ((text === undefined) === (conversationId === undefined)) throw badInput('提炼来源')
+    const job = memory.enqueue(owner, conversationId !== undefined
+      ? { conversationId: uuid(conversationId, '来源对话') } : { text: requiredText(text, '本人发言', 6000) })
+    return reply.code(202).send(job)
+  })
+  app.post('/api/memory/jobs/:id/retry', (request, reply) => reply.code(202)
+    .send(memory.retry(requireSession(request, store), routeId(request))))
 
   app.post('/api/messages/:id/feedback', (request) => store.saveFeedback(
     requireSession(request, store), routeId(request), requiredText(objectField(request.body, 'reason'), '反馈内容', 2_000),

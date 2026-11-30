@@ -11,6 +11,7 @@ export type KnowledgePassage = {
   status: "sample" | "reviewed";
   text: string;
   scope?: KnowledgeScope;
+  visibility?: 'personal' | 'team';
 };
 
 type DocumentMetadata = Pick<KnowledgePassage, "documentId" | "version" | "title" | "source" | "status" | "scope">;
@@ -36,6 +37,7 @@ const schema = `
     status TEXT NOT NULL CHECK (status IN ('sample', 'reviewed')),
     markdown TEXT NOT NULL,
     scope_json TEXT,
+    owner_session TEXT,
     active INTEGER NOT NULL CHECK (active IN (0, 1)),
     withdrawn INTEGER NOT NULL DEFAULT 0 CHECK (withdrawn IN (0, 1)),
     PRIMARY KEY (document_id, version),
@@ -210,6 +212,7 @@ function toPassage(row: Record<string, SQLOutputValue>): KnowledgePassage {
     status: row.status as KnowledgePassage["status"],
     text: row.text as string,
     ...(typeof row.scopeJson === 'string' ? { scope: decodeScope(row.scopeJson) } : {}),
+    ...(typeof row.ownerSession === 'string' ? { visibility: 'personal' as const } : {}),
   };
 }
 
@@ -218,8 +221,12 @@ export class KnowledgeStore {
     db.exec(schema);
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (!db.prepare('PRAGMA table_info(knowledge_documents)').all().some(({ name }) => name === 'scope_json')) {
+      const columns = db.prepare('PRAGMA table_info(knowledge_documents)').all();
+      if (!columns.some(({ name }) => name === 'scope_json')) {
         db.exec('ALTER TABLE knowledge_documents ADD COLUMN scope_json TEXT');
+      }
+      if (!columns.some(({ name }) => name === 'owner_session')) {
+        db.exec('ALTER TABLE knowledge_documents ADD COLUMN owner_session TEXT');
       }
       db.exec('COMMIT');
     } catch (error) {
@@ -230,20 +237,31 @@ export class KnowledgeStore {
 
   importMarkdown(raw: string, options: { seed?: boolean } = {}) {
     const { metadata, markdown, passages } = parseMarkdown(raw);
+    if (metadata.documentId.startsWith('personal-')) throw new Error('个人资料编号由工作台分配。');
+    return this.publish(metadata, markdown, passages, null, options.seed);
+  }
+
+  importPersonal(owner: string, documentId: string, title: string, raw: string) {
+    const text = raw.replace(/^\uFEFF/u, '').replace(/\r\n?/gu, '\n');
+    return this.publish({ documentId, title, version: '1', source: '个人上传', status: 'sample' },
+      text, splitPassages(text.split('\n'), title), owner);
+  }
+
+  private publish(metadata: DocumentMetadata, markdown: string, passages: Passage[], owner: string | null, seed = false) {
     const { documentId, version, title, source, status, scope } = metadata;
     this.db.exec("BEGIN IMMEDIATE");
 
     try {
-      if (options.seed && this.db.prepare("SELECT 1 FROM knowledge_documents WHERE document_id = ?").get(documentId)) {
+      if (seed && this.db.prepare("SELECT 1 FROM knowledge_documents WHERE document_id = ?").get(documentId)) {
         this.db.exec("COMMIT");
         return { documentId, version, imported: false, passageCount: passages.length };
       }
       const existing = this.db.prepare(`
-        SELECT markdown FROM knowledge_documents WHERE document_id = ? AND version = ?
+        SELECT markdown, owner_session FROM knowledge_documents WHERE document_id = ? AND version = ?
       `).get(documentId, version);
 
       if (existing) {
-        if (existing.markdown !== markdown) {
+        if (existing.markdown !== markdown || existing.owner_session !== owner) {
           throw new Error(`资料 ${documentId} 的版本 ${version} 已存在且内容不同。请使用新版本号。`);
         }
 
@@ -253,9 +271,9 @@ export class KnowledgeStore {
 
       this.db.prepare("UPDATE knowledge_documents SET active = 0 WHERE document_id = ? AND active = 1").run(documentId);
       this.db.prepare(`
-        INSERT INTO knowledge_documents (document_id, version, title, source, status, markdown, active, scope_json)
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-      `).run(documentId, version, title, source, status, markdown, scope ? JSON.stringify(scope) : null);
+        INSERT INTO knowledge_documents (document_id, version, title, source, status, markdown, active, scope_json, owner_session)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+      `).run(documentId, version, title, source, status, markdown, scope ? JSON.stringify(scope) : null, owner);
 
       const insertPassage = this.db.prepare(`
         INSERT INTO knowledge_passages (document_id, version, passage_id, section, text) VALUES (?, ?, ?, ?, ?)
@@ -278,32 +296,34 @@ export class KnowledgeStore {
     }
   }
 
-  search(query: string, conditions: SearchConditions = {}): KnowledgePassage[] {
+  search(query: string, conditions: SearchConditions = {}, owner?: string): KnowledgePassage[] {
     const terms = tokenize(query.slice(0, 500)).slice(0, 32);
     if (terms.length === 0) return [];
 
     const match = terms.map((term) => `"${term}"`).join(" OR ");
     return this.db.prepare(`
-      SELECT ${selectedPassage}, d.scope_json AS scopeJson
+      SELECT ${selectedPassage}, d.scope_json AS scopeJson, d.owner_session AS ownerSession
       FROM knowledge_search
       JOIN knowledge_passages p ON p.row_id = knowledge_search.rowid
       JOIN knowledge_documents d ON d.document_id = p.document_id AND d.version = p.version
       WHERE knowledge_search MATCH ? AND d.active = 1 AND d.withdrawn = 0
+        AND (d.owner_session IS NULL OR d.owner_session = ?)
         AND (? IS NULL OR COALESCE(json_extract(d.scope_json, '$.campus.kind'), 'unknown') <> 'specific'
           OR EXISTS (SELECT 1 FROM json_each(d.scope_json, '$.campus.names') WHERE value = ?))
         AND (? IS NULL OR COALESCE(json_extract(d.scope_json, '$.format'), 'unknown') IN ('unknown', 'any', ?))
       ORDER BY bm25(knowledge_search, 3.0, 2.0, 1.0), p.row_id
       LIMIT 6
-    `).all(match, conditions.campus ?? null, conditions.campus ?? null, conditions.format ?? null, conditions.format ?? null).map(toPassage);
+    `).all(match, owner ?? null, conditions.campus ?? null, conditions.campus ?? null, conditions.format ?? null, conditions.format ?? null).map(toPassage);
   }
 
-  preview(documentId: string, version: string, passageId: string): KnowledgePassage | null {
+  preview(documentId: string, version: string, passageId: string, owner?: string): KnowledgePassage | null {
     const row = this.db.prepare(`
-      SELECT ${selectedPassage}, d.scope_json AS scopeJson
+      SELECT ${selectedPassage}, d.scope_json AS scopeJson, d.owner_session AS ownerSession
       FROM knowledge_passages p
       JOIN knowledge_documents d ON d.document_id = p.document_id AND d.version = p.version
       WHERE p.document_id = ? AND p.version = ? AND p.passage_id = ? AND d.withdrawn = 0
-    `).get(documentId, version, passageId);
+        AND (d.owner_session IS NULL OR d.owner_session = ?)
+    `).get(documentId, version, passageId, owner ?? null);
 
     return row ? toPassage(row) : null;
   }

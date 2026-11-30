@@ -47,7 +47,8 @@ export class WorkbenchStore {
         id TEXT PRIMARY KEY NOT NULL,
         session_id TEXT NOT NULL REFERENCES sessions(id),
         title TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        temporary INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS conversations_session ON conversations(session_id, updated_at);
       CREATE TABLE IF NOT EXISTS attachments (
@@ -100,6 +101,9 @@ export class WorkbenchStore {
       );
     `)
     this.transaction(() => {
+      if (!this.db.prepare('PRAGMA table_info(conversations)').all().some(({ name }) => name === 'temporary')) {
+        this.db.exec('ALTER TABLE conversations ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0')
+      }
       const columns = this.db.prepare('PRAGMA table_info(messages)').all()
       if (!columns.some((column) => column.name === 'model_id')) {
         this.db.exec('ALTER TABLE messages ADD COLUMN model_id TEXT')
@@ -129,16 +133,22 @@ export class WorkbenchStore {
   }
 
   listConversations(sessionId: string): ConversationSummary[] {
-    return this.db.prepare(`SELECT id, title, updated_at AS updatedAt FROM conversations
+    return this.db.prepare(`SELECT id, title, updated_at AS updatedAt, temporary FROM conversations
       WHERE session_id = ? AND EXISTS (SELECT 1 FROM messages WHERE conversation_id = conversations.id)
       ORDER BY updated_at DESC, rowid DESC`).all(sessionId).map((row) => ({
         id: String(row.id), title: String(row.title), updatedAt: String(row.updatedAt),
+        ...(row.temporary ? { temporary: true } : {}),
       }))
   }
 
-  createConversation(sessionId: string, id: string): Conversation {
-    this.db.prepare(`INSERT INTO conversations (id, session_id, title, updated_at)
-      VALUES (?, ?, '新对话', ?) ON CONFLICT(id) DO NOTHING`).run(id, sessionId, new Date().toISOString())
+  createConversation(sessionId: string, id: string, temporary?: boolean): Conversation {
+    const existing = this.db.prepare('SELECT temporary FROM conversations WHERE id = ? AND session_id = ?')
+      .get(id, sessionId)
+    if (existing && temporary !== undefined && Boolean(existing.temporary) !== temporary) {
+      throw new RequestError(409, 'REQUEST_CONFLICT', '对话建立后不能更改临时模式。')
+    }
+    this.db.prepare(`INSERT INTO conversations (id, session_id, title, updated_at, temporary)
+      VALUES (?, ?, '新对话', ?, ?) ON CONFLICT(id) DO NOTHING`).run(id, sessionId, new Date().toISOString(), Number(temporary === true))
     return this.conversation(sessionId, id)
   }
 
@@ -169,12 +179,13 @@ export class WorkbenchStore {
   }
 
   conversation(sessionId: string, id: string): Conversation {
-    const summary = this.db.prepare(`SELECT id, title, updated_at AS updatedAt FROM conversations
-      WHERE id = ? AND session_id = ?`).get(id, sessionId) as ConversationSummary | undefined
+    const summary = this.db.prepare(`SELECT id, title, updated_at AS updatedAt, temporary FROM conversations
+      WHERE id = ? AND session_id = ?`).get(id, sessionId) as (Omit<ConversationSummary, 'temporary'> & { temporary: number }) | undefined
     if (!summary) throw notFound()
     const messages = this.db.prepare(`SELECT id, question, rowid, attachment_id FROM messages
       WHERE conversation_id = ? ORDER BY rowid`).all(id) as MessageRow[]
-    return { ...summary, exchanges: messages.map((message) => ({
+    const { temporary, ...head } = summary
+    return { ...head, ...(temporary ? { temporary: true } : {}), exchanges: messages.map((message) => ({
       id: message.id, question: message.question, run: this.latestRun(message.id),
       ...(message.attachment_id ? { attachment: this.db.prepare(`SELECT ${attachmentFields} FROM attachments WHERE id = ?`)
         .get(message.attachment_id) as AttachmentInfo } : {}),
@@ -239,6 +250,14 @@ export class WorkbenchStore {
 
   hasActiveRun(id: string): boolean {
     return Boolean(this.db.prepare(`SELECT 1 FROM runs WHERE id = ? AND status = 'running'`).get(id))
+  }
+
+  runOwner(id: string, activeOnly = false) {
+    const row = this.db.prepare(`SELECT conversations.session_id AS owner, conversations.temporary FROM runs
+      JOIN conversations ON conversations.id = runs.conversation_id
+      WHERE runs.id = ? AND (? = 0 OR runs.status = 'running')`).get(id, Number(activeOnly))
+    if (!row) throw notFound()
+    return { owner: String(row.owner), temporary: Boolean(row.temporary) }
   }
 
   agentInput(runId: string): AgentInput & { modelId?: string } {

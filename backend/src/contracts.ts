@@ -17,7 +17,12 @@ export interface Citation extends PassageKey {
   section: string
   status: string
   highlights?: string[]
+  visibility?: 'personal' | 'team'
 }
+
+export type MemoryKind = 'preference' | 'fact'
+export type MemoryContextItem = { id: string; text: string; kind: MemoryKind; scope: string }
+export type PersonalMemoryContext = { version: number; items: MemoryContextItem[] }
 
 export type TracePhase = 'retrieving' | 'checking_scope' | 'composing' | 'verifying_citations'
 export type RunTraceStep = { stepIndex: number; phase: TracePhase; at: string }
@@ -40,6 +45,7 @@ export interface AgentInput {
   history: { question: string; answer?: Answer }[]
   attachment?: AttachmentInput
   previousAttachment?: AttachmentInput
+  personalMemory?: PersonalMemoryContext
 }
 
 export interface AgentResult {
@@ -51,6 +57,7 @@ export interface AgentResult {
   clarifications?: Clarification[]
   excerpts?: { referenceId: string; quote: string }[]
   attachmentEvidence?: AttachmentEvidence
+  usedMemoryIds?: string[]
 }
 
 export interface AgentAdapter {
@@ -58,7 +65,9 @@ export interface AgentAdapter {
     onPhase?: (phase: TracePhase) => void): Promise<AgentResult>
 }
 
-export type Answer = Omit<AgentResult, 'referenceIds' | 'excerpts'> & { id: string; citations: Citation[] }
+export type Answer = Omit<AgentResult, 'referenceIds' | 'excerpts' | 'usedMemoryIds'> & {
+  id: string; citations: Citation[]; usedMemories?: MemoryContextItem[]
+}
 export type ApiError = { code: string; message: string }
 
 export interface Run {
@@ -78,6 +87,7 @@ export interface ConversationSummary {
   id: string
   title: string
   updatedAt: string
+  temporary?: boolean
 }
 
 export interface Conversation extends ConversationSummary {

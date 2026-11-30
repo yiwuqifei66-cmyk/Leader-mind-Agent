@@ -5,7 +5,8 @@ import { RequestError } from './contracts.js'
 import type { AgentAdapter, AgentResult, Answer, Citation, Run, RunTraceStep, SearchConditions, TracePhase } from './contracts.js'
 import type { KnowledgeStore } from './knowledge.js'
 import type { ModelCatalog } from './model-catalog.js'
-import { notFound, type WorkbenchStore } from './workbench-store.js'
+import type { PersonalMemory } from './personal-memory.js'
+import type { WorkbenchStore } from './workbench-store.js'
 
 type RunEvent =
   | { type: 'delta'; payload: { sequence: number; text: string } }
@@ -34,6 +35,7 @@ export class RunService {
   constructor(
     private readonly store: WorkbenchStore,
     private readonly knowledge: KnowledgeStore,
+    private readonly memory: PersonalMemory,
     options: { agent?: AgentAdapter; models: ModelCatalog; chunkDelay?: number; onError: (error: unknown, runId: string) => void },
   ) {
     this.models = options.models
@@ -46,16 +48,18 @@ export class RunService {
   private readonly onError: (error: unknown, runId: string) => void
 
   search(runId: string, query: string, conditions?: SearchConditions): SearchMatch[] {
-    if (!this.store.hasActiveRun(runId)) throw notFound()
-    return this.knowledge.search(query, conditions).map((passage) => ({
+    const { owner } = this.store.runOwner(runId, true)
+    return this.knowledge.search(query, conditions, owner).map((passage) => ({
       ...passage, referenceId: this.store.registerReference(runId, passage),
     }))
   }
 
-  visibleRun(run: Run): Run {
+  visibleRun(run: Run, owner: string): Run {
     if (!run.answer) return run
-    const citations = run.answer.citations.filter((cite) => this.knowledge.preview(cite.documentId, cite.version, cite.passageId))
-    return { ...run, answer: { ...run.answer, citations } }
+    const { usedMemories, ...answer } = run.answer
+    const citations = answer.citations.filter((cite) => this.knowledge.preview(cite.documentId, cite.version, cite.passageId, owner))
+    const current = usedMemories?.filter((item) => this.memory.stillCurrent(owner, item))
+    return { ...run, answer: { ...answer, citations, ...(current?.length ? { usedMemories: current } : {}) } }
   }
 
   subscribe(runId: string, listener: Listener): () => void {
@@ -96,6 +100,8 @@ export class RunService {
         removeAbortListener = () => signal.removeEventListener('abort', onAbort)
       })
       const { modelId, ...input } = this.store.agentInput(id)
+      const { owner, temporary } = this.store.runOwner(id)
+      const personalMemory = temporary ? undefined : this.memory.context(owner, input.question)
       const choice = this.models.resolve(modelId)
       const agent = this.agents.get(choice.id)
       if (!agent) throw new Error('Configured model has no Agent adapter')
@@ -107,7 +113,7 @@ export class RunService {
         phases.add(phase)
         this.emit(id, { type: 'trace', payload: { runId: id, ...step } })
       }
-      const result = await Promise.race([aborted, agent.generate(input, (text) => {
+      const result = await Promise.race([aborted, agent.generate({ ...input, ...(personalMemory ? { personalMemory } : {}) }, (text) => {
         if (signal.aborted || !text) return
         length += text.length
         if (length > 32_000) {
@@ -119,7 +125,9 @@ export class RunService {
       }, signal, onPhase)])
       validateResult(result)
 
-      const { kind, title, steps, followUp, referenceIds, clarifications, excerpts, attachmentEvidence } = result
+      const { kind, title, steps, followUp, referenceIds, clarifications, excerpts, attachmentEvidence, usedMemoryIds } = result
+      const used = new Set(Array.isArray(usedMemoryIds) ? usedMemoryIds.slice(0, 5) : [])
+      const usedMemories = personalMemory?.items.filter((item) => used.has(item.id) && this.memory.stillCurrent(owner, item))
       const attachedId = (input.attachment ?? input.previousAttachment)?.attachmentId
       if ((kind === 'attachment_read' && !attachmentEvidence) || (attachmentEvidence && attachmentEvidence.attachmentId !== attachedId)) {
         throw new RequestError(502, 'UNVERIFIED_ANSWER', '答复的附件来源未能核验，请重试。')
@@ -130,12 +138,13 @@ export class RunService {
       for (const referenceId of new Set(referenceIds)) {
         const reference = this.store.reference(id, referenceId)
         if (!reference) continue
-        const passage = this.knowledge.preview(reference.documentId, reference.version, reference.passageId)
+        const passage = this.knowledge.preview(reference.documentId, reference.version, reference.passageId, owner)
         if (!passage) continue
         const { documentId, version, passageId, title, section, status } = passage
         const highlights = [...new Set((excerpts ?? []).filter(({ referenceId: id, quote }) => id === referenceId
           && typeof quote === 'string' && quote.trim() && passage.text.includes(quote)).map(({ quote }) => quote))]
-        citations.push({ documentId, version, passageId, title, section, status, ...(highlights.length ? { highlights } : {}) })
+        citations.push({ documentId, version, passageId, title, section, status,
+          ...(passage.visibility ? { visibility: passage.visibility } : {}), ...(highlights.length ? { highlights } : {}) })
         verified.push(referenceId)
       }
       // Material-backed answers must carry a verifiable citation. Other terminal kinds can ask for clarification.
@@ -144,7 +153,7 @@ export class RunService {
       }
       const answer: Answer = { id: randomUUID(), kind, title, steps, ...(followUp ? { followUp } : {}),
         ...(kind === 'needs_more_info' && clarifications?.length ? { clarifications } : {}),
-        ...(attachmentEvidence ? { attachmentEvidence } : {}), citations }
+        ...(attachmentEvidence ? { attachmentEvidence } : {}), ...(usedMemories?.length ? { usedMemories } : {}), citations }
       this.emit(id, { type: 'final', payload: this.store.complete(id, answer, verified) })
     } catch (error) {
       this.onError(error, id)
