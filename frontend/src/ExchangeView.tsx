@@ -1,4 +1,4 @@
-import { ChevronRight, FileText } from 'lucide-react'
+import { BookmarkPlus, ChevronRight, FileText } from 'lucide-react'
 import { ActionDraftBar } from './ActionDraftBar'
 import { MissingInfoCard } from './MissingInfoCard'
 import { RunTracePanel } from './RunTracePanel'
@@ -25,6 +25,8 @@ interface ExchangeViewProps {
   onRetry: () => void
   onResend: () => void
   onDiscard: () => void
+  onRemember?: () => void
+  onOpenMemory: (id: string) => void
   retryDisabled: boolean
 }
 
@@ -43,7 +45,7 @@ const unresolvedStatuses = {
 
 export function ExchangeView({
   exchange, conversationId, referencePanelId, streamingText, copied, actionDraft, onDraftChange, onCopyDraft,
-  onCandidate, onFill, onCopy, onOpenCitation, onFeedback, onRetry, onResend, onDiscard, retryDisabled,
+  onCandidate, onFill, onCopy, onOpenCitation, onFeedback, onRetry, onResend, onDiscard, onRemember, onOpenMemory, retryDisabled,
 }: ExchangeViewProps) {
   const { answer, question, status, text, error, retryable, retrying, trace, runId, attachment, uploadingFile } = exchange
   const assistantMessageId = answer?.id
@@ -62,11 +64,15 @@ export function ExchangeView({
 
   return (
     <article className="exchange" aria-label="一轮问答">
-      <div className="question-bubble">
-        {question && <div>{question}</div>}
-        {attachment && <a className="underline underline-offset-4" href={attachmentUrl(conversationId, attachment.attachmentId)}
-          target="_blank" rel="noreferrer">{attachment.name}</a>}
-        {!attachment && uploadingFile && <div role="status">{status === 'running' ? '正在上传 · ' : ''}{uploadingFile}</div>}
+      <div className="grid min-w-0 justify-items-end gap-1">
+        <div className="question-bubble" id={`message-${exchange.id}`} tabIndex={-1}>
+          {question && <div>{question}</div>}
+          {attachment && <a className="underline underline-offset-4" href={attachmentUrl(conversationId, attachment.attachmentId)}
+            target="_blank" rel="noreferrer">{attachment.name}</a>}
+          {!attachment && uploadingFile && <div role="status">{status === 'running' ? '正在上传 · ' : ''}{uploadingFile}</div>}
+        </div>
+        {onRemember && <button type="button" className="inline-flex min-h-8 items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-xs text-[var(--subtle)] hover:bg-[var(--wash)]"
+          aria-haspopup="dialog" onClick={onRemember}><BookmarkPlus size={14} aria-hidden="true" />记住这点</button>}
       </div>
       <div className="answer-stack">
         <div>
@@ -130,13 +136,30 @@ export function ExchangeView({
                   <button key={citationKey(citation)} className="citation-row" type="button" aria-controls={referencePanelId}
                     onClick={(event) => onOpenCitation(citation, event.currentTarget)}>
                     <span className="citation-icon"><FileText size={14} aria-hidden="true" /></span>
-                    <span className="citation-text"><strong>{citation.title}</strong><span>{citation.section}</span></span>
+                    <span className="citation-text">
+                      <strong>{citation.title}</strong><span>{citation.section}</span>
+                      {'visibility' in citation && citation.visibility && <span>{citation.visibility === 'personal' ? '个人资料' : '团队资料'}</span>}
+                    </span>
                     <span className="citation-action">
                       <span className="citation-link-label">查看原文</span><ChevronRight size={17} aria-hidden="true" />
                     </span>
                   </button>
                 ))}
               </div>
+            )}
+            {answer.usedMemories && answer.usedMemories.length > 0 && (
+              <details className="rounded-lg border border-solid border-[var(--line)] bg-[var(--wash)] px-2.5 py-1.5 text-xs">
+                <summary className="cursor-pointer">使用了我的记忆（{answer.usedMemories.length}）</summary>
+                <ul className="my-1 grid list-none gap-1 p-0">
+                  {answer.usedMemories.map((memory) => (
+                    <li key={memory.id} className="flex flex-wrap items-baseline gap-2">
+                      <button type="button" className="min-h-8 rounded-md border-0 bg-transparent px-1 text-left text-[var(--accent-strong)] underline [overflow-wrap:anywhere]"
+                        onClick={() => onOpenMemory(memory.id)}>{memory.text}</button>
+                      <span className="text-[var(--subtle)]">{memory.scope}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
             )}
             <ActionDraftBar
               key={assistantMessageId ?? exchange.id}

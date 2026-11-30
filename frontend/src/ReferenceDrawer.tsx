@@ -104,6 +104,8 @@ function ReferenceDocument({ source }: { source: CitationReference }) {
           {serverCitation && <span className="rounded bg-[var(--accent-wash)] px-1.5 py-0.5 text-xs text-[var(--accent-strong)]">版本 {serverCitation.version}</span>}
           {(metadata?.isCurrent === true || metadata?.isCurrent === false) && <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">{metadata.isCurrent ? "当前版本" : "历史版本"}</span>}
           <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">{source.status === "sample" ? "演示样例" : source.status === "reviewed" ? "已审核" : source.status}</span>
+          {(metadata?.visibility ?? serverCitation?.visibility) === "personal" && <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">个人资料</span>}
+          {(metadata?.visibility ?? serverCitation?.visibility) === "team" && <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">团队资料</span>}
           {metadata && scopeLabels(metadata.scope).map((label) => <span key={label} className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">{label}</span>)}
         </div>
         {metadata && <span>{metadata.source}</span>}

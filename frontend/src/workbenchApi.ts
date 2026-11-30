@@ -5,6 +5,7 @@ export type ServerCitation = Omit<Citation, "excerpt"> & {
   version: string | number;
   passageId: string;
   highlights?: string[];
+  visibility?: "personal" | "team";
 };
 
 export type CitationReference = Citation | ServerCitation;
@@ -53,6 +54,8 @@ export function mergeRunTrace(previous: RunTraceStep[] = [], incoming: unknown):
   return merged.size === previous.length ? previous : [...merged.values()].sort((a, b) => a.stepIndex - b.stepIndex);
 }
 
+export type UsedMemory = { id: string; text: string; kind: "preference" | "fact"; scope: string };
+
 export type RunAnswer = {
   id: string;
   kind: "answered" | "needs_more_info" | "insufficient" | "needs_verification" | "attachment_read";
@@ -61,6 +64,7 @@ export type RunAnswer = {
   followUp?: string;
   clarifications?: Clarification[];
   citations: ServerCitation[];
+  usedMemories?: UsedMemory[];
   attachmentEvidence?: AttachmentInfo & {
     excerpts: { text: string; startLine?: number; endLine?: number }[];
     fields?: { campus?: string; format?: "online" | "offline"; reviewStatus?: string };
@@ -82,7 +86,7 @@ export type Run = {
   error?: { code: string; message: string };
 };
 
-export type ConversationSummary = { id: string; title: string; updatedAt: string };
+export type ConversationSummary = { id: string; title: string; updatedAt: string; temporary?: boolean };
 export type AttachmentInfo = { attachmentId: string; name: string; mediaType: string; size: number };
 export type ConversationDetail = ConversationSummary & {
   exchanges: { id: string; question: string; run: Run; attachment?: AttachmentInfo }[];
@@ -101,16 +105,17 @@ export class WorkbenchRequestError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { credentials: "same-origin", ...init });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
     throw new WorkbenchRequestError(body?.error?.code, body?.error?.message || "工作台服务暂时无法响应，请稍后重试。");
   }
+  if (response.status === 204) return undefined as T;
   return await response.json() as T;
 }
 
-function post<T>(path: string, body?: object): Promise<T> {
+export function post<T>(path: string, body?: object): Promise<T> {
   return request<T>(path, {
     method: "POST",
     headers: body ? jsonHeaders : { Accept: "application/json" },
@@ -147,8 +152,8 @@ export async function getModelCatalog(signal: AbortSignal) {
   return catalog;
 }
 
-export function createConversation(id: string) {
-  return post<ConversationDetail>("/api/conversations", { id });
+export function createConversation(id: string, temporary?: boolean) {
+  return post<ConversationDetail>("/api/conversations", temporary ? { id, temporary: true } : { id });
 }
 
 export function getConversation(id: string, signal?: AbortSignal) {

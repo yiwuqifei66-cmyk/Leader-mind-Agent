@@ -34,6 +34,7 @@ export type DisplayAnswer = {
   followUp?: string;
   clarifications?: RunAnswer["clarifications"];
   attachmentEvidence?: RunAnswer["attachmentEvidence"];
+  usedMemories?: RunAnswer["usedMemories"];
   citations: CitationReference[];
 };
 
@@ -56,9 +57,9 @@ export type DisplayExchange = {
   canDiscard?: boolean;
 };
 
-type Selection = { kind: "server" | "legacy" | "practice"; id: string };
+type Selection = { kind: "server" | "legacy" | "practice"; id: string; temporary?: boolean };
 type SendFailure = { error?: string; modelUnavailable?: boolean };
-type PendingSend = { requestId: string; question: string; modelId: string; file?: File; attachment?: AttachmentInfo } & SendFailure;
+type PendingSend = { requestId: string; question: string; modelId: string; file?: File; attachment?: AttachmentInfo; temporary?: boolean } & SendFailure;
 type RetryState = { messageId: string } & SendFailure;
 type Connection = "connecting" | "ready" | "offline";
 type DetailLoad = { id: string; error?: string };
@@ -80,8 +81,8 @@ function sendFailure(error: unknown): SendFailure {
   return { error: errorMessage(error) };
 }
 
-function draftSelection(): Selection {
-  return { kind: "server", id: crypto.randomUUID() };
+function draftSelection(temporary = false): Selection {
+  return { kind: "server", id: crypto.randomUUID(), temporary };
 }
 
 function localDisplay({ id, question, answer }: Exchange): DisplayExchange {
@@ -161,8 +162,11 @@ export function useWorkbench() {
   const currentDetail = serverId ? details[serverId] : undefined;
   const currentSend = serverId ? pendingSends[serverId] : undefined;
   const currentRetry = serverId ? retryStates[serverId] : undefined;
-  const knownConversation = history.some((entry) => entry.id === serverId);
+  const historyEntry = history.find((entry) => entry.id === serverId);
+  const knownConversation = Boolean(historyEntry);
   const modelPreference = serverId ? modelPreferences.get(serverId) : undefined;
+  const temporary = Boolean(serverId && (selection.temporary || currentSend?.temporary || currentDetail?.temporary
+    || historyEntry?.temporary || modelPreference?.temporary));
   const preferredModelId = modelPreference?.modelId ?? modelCatalog?.defaultModelId;
   const selectedModel = modelCatalog?.models.find((model) => model.id === preferredModelId);
   const needsDetail = knownConversation && !currentDetail && !currentSend;
@@ -300,10 +304,10 @@ export function useWorkbench() {
     setDetailAttempt((attempt) => attempt + 1);
   }
 
-  function newConversation() {
+  function newConversation(temporary = false) {
     automaticInitialSelection.current = false;
     setDetailLoad(null);
-    setSelection(draftSelection());
+    setSelection(draftSelection(temporary));
   }
 
   function selectConversation(id: string, kind: "server" | "legacy") {
@@ -322,14 +326,17 @@ export function useWorkbench() {
 
   function selectModel(modelId: string) {
     if (!serverId || !modelCatalog?.models.some((model) => model.id === modelId)) return;
-    rememberModelPreference(serverId, { modelId, draft: !knownConversation });
+    rememberModelPreference(serverId, { modelId, draft: !knownConversation, temporary });
   }
 
   async function submitRemote(id: string, submission: PendingSend) {
     pendingOperations.current.add(id);
     setPendingSends((value) => ({ ...value, [id]: { ...submission, error: undefined, modelUnavailable: undefined } }));
     try {
-      const conversation = details[id] ?? await createConversation(id);
+      const conversation = details[id] ?? await createConversation(id, submission.temporary);
+      if (submission.temporary && conversation.temporary !== true) {
+        throw new Error("后端尚未确认临时对话，消息没有发送。请重新开始临时对话。");
+      }
       if (submission.file && !submission.attachment) {
         const attachment = await uploadAttachment(id, submission.file);
         submission = { ...submission, attachment, file: undefined };
@@ -344,6 +351,7 @@ export function useWorkbench() {
         : conversation.title;
       const title = synced?.title ?? fallbackTitle;
       const updatedAt = synced?.updatedAt ?? new Date().toISOString();
+      const summary = { id, title, updatedAt, temporary: synced?.temporary ?? conversation.temporary };
 
       setDetails((value) => {
         if (synced) return { ...value, [id]: restoreConversation(synced) };
@@ -355,9 +363,9 @@ export function useWorkbench() {
           attachment: submission.attachment,
           run: acknowledgedRun(id, messageId, runId, submission.modelId),
         }];
-        return { ...value, [id]: { id, title, updatedAt, exchanges } };
+        return { ...value, [id]: { ...summary, exchanges } };
       });
-      setHistory((value) => [{ id, title, updatedAt }, ...value.filter((entry) => entry.id !== id)]);
+      setHistory((value) => [summary, ...value.filter((entry) => entry.id !== id)]);
       setPendingSends((value) => ({ ...value, [id]: undefined }));
       const preference = latestModelPreferences.current.get(id);
       if (preference?.draft) rememberModelPreference(id, { ...preference, draft: false });
@@ -379,7 +387,7 @@ export function useWorkbench() {
     if ((!question && !file) || selection.kind === "legacy") return false;
     automaticInitialSelection.current = false;
 
-    if (!file && (requestsPractice(question) || selection.kind === "practice")) {
+    if (!file && !temporary && (requestsPractice(question) || selection.kind === "practice")) {
       const previous = selection.kind === "practice" ? practice : [];
       const entry: Exchange = {
         id: crypto.randomUUID(),
@@ -393,7 +401,7 @@ export function useWorkbench() {
 
     if (!serverId || connection !== "ready" || !selectedModel || runningRunId || needsDetail
       || currentSend || pendingOperations.current.has(serverId)) return false;
-    void submitRemote(serverId, { requestId: crypto.randomUUID(), question, modelId: selectedModel.id, file });
+    void submitRemote(serverId, { requestId: crypto.randomUUID(), question, modelId: selectedModel.id, file, temporary });
     return true;
   }
 
@@ -485,7 +493,7 @@ export function useWorkbench() {
     const exchange = exchanges.at(-1);
     if (!exchange || exchange.id !== id || !exchange.needsAnotherModel || !exchange.canResend) return false;
     void submitRemote(serverId, { requestId: crypto.randomUUID(), question: exchange.question, modelId: selectedModel.id,
-      attachment: exchange.attachment, file: currentSend?.file });
+      attachment: exchange.attachment, file: currentSend?.file, temporary });
     return true;
   }
 
@@ -495,20 +503,39 @@ export function useWorkbench() {
     return true;
   }
 
+  function invalidateMemory(id: string) {
+    setDetails((current) => Object.fromEntries(Object.entries(current).map(([conversationId, conversation]) => [
+      conversationId, {
+        ...conversation,
+        exchanges: conversation.exchanges.map((exchange) => {
+          const answer = exchange.run.answer;
+          if (!answer?.usedMemories?.some((memory) => memory.id === id)) return exchange;
+          return { ...exchange, run: { ...exchange.run, answer: {
+            ...answer, usedMemories: answer.usedMemories.filter((memory) => memory.id !== id),
+          } } };
+        }),
+      },
+    ])));
+  }
+
   const legacy = selection.kind === "legacy"
     ? legacyHistory.find((entry) => entry.id === selection.id) : undefined;
   const pendingHistory = Object.entries(pendingSends).flatMap(([id, pending]) =>
-    pending && !history.some((entry) => entry.id === id) ? [{ id, title: pending.question || pending.attachment?.name || pending.file?.name || "新对话" }] : []);
+    pending && !history.some((entry) => entry.id === id)
+      ? [{ id, temporary: pending.temporary, title: pending.question || pending.attachment?.name || pending.file?.name || "新对话" }]
+      : []);
   const drafts = Array.from(modelPreferences).flatMap(([id, preference]) =>
     preference.draft && !pendingSends[id] && !history.some((entry) => entry.id === id)
-      ? [{ id, title: "未发送的对话" }] : []);
+      ? [{ id, title: "未发送的对话", temporary: preference.temporary }] : []);
 
   return {
     activeId: selection.id,
     view: selection.kind,
+    temporary,
     exchanges: legacy ? legacy.exchanges.map(localDisplay)
       : selection.kind === "practice" ? practice.map(localDisplay) : exchanges,
     conversations: [...pendingHistory, ...drafts, ...history],
+    memoryConversations: history.filter((entry) => !entry.temporary),
     legacyHistory,
     connection,
     connectionError,
@@ -532,5 +559,6 @@ export function useWorkbench() {
     retryExchange,
     resendExchange,
     discardUnacceptedSend,
+    invalidateMemory,
   };
 }

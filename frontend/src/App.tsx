@@ -2,11 +2,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, FormEvent, KeyboardEvent, MouseEvent } from 'react'
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUpRight,
   Bot,
+  Brain,
   BookOpen,
   CalendarClock,
   ClipboardCheck,
+  LibraryBig,
   PanelLeft,
   PanelRight,
   Paperclip,
@@ -21,9 +24,12 @@ import { experienceCandidateEvent } from './actionDraft'
 import type { ExperienceCandidate } from './actionDraft'
 import { ConversationHistory } from './ConversationHistory'
 import { ExchangeView } from './ExchangeView'
+import { KnowledgeWorkspace } from './KnowledgeWorkspace'
+import { MemoryWorkspace, RememberMessageDialog } from './MemoryWorkspace'
 import { ModelPicker } from './ModelPicker'
 import { PanelResizeHandle } from './PanelResizeHandle'
 import { PersonalCenter } from './PersonalCenter'
+import type { MemorySource } from './personalApi'
 import { ReferenceDrawer } from './ReferenceDrawer'
 import { FeedbackDialog, WorkbenchDialog } from './WorkbenchDialogs'
 import { useWorkbench } from './useWorkbench'
@@ -39,6 +45,8 @@ const referencePanelId = 'reference-panel'
 const questionLimit = 6000
 const imageFile = /\.(?:png|jpe?g|webp)$/iu
 const textFile = /\.(?:md|txt)$/iu
+const workspaceTitles = { chat: '对话', knowledge: '知识库', memory: '我的记忆' } as const
+type WorkspacePage = keyof typeof workspaceTitles
 
 const exampleQuestions = [
   { icon: ClipboardCheck, question: '预约试听前要核对什么？' },
@@ -86,8 +94,13 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   const workbench = useWorkbench()
   const [preferences, setPreferences] = useState(initialPreferences)
   const [personalCenterSection, setPersonalCenterSection] = useState<'profile' | 'settings' | null>(null)
+  const [page, setPage] = useState<WorkspacePage>('chat')
+  const [selectedMemory, setSelectedMemory] = useState<string>()
+  const [sourceJump, setSourceJump] = useState<{ conversationId: string; messageId: string }>()
+  const [remember, setRemember] = useState<{ id: string; text: string }>()
   const { nickname, rememberSidebars, theme, sidebars } = preferences
   const { sidebarOpen, sidebarWidth, referenceOpen, referenceWidth } = sidebars
+  const referenceVisible = page === 'chat' && referenceOpen
   const [draft, setDraft] = useState('')
   const [draftAttachment, setDraftAttachment] = useState<File>()
   const [attachmentPreview, setAttachmentPreview] = useState<{ file: File; url: string }>()
@@ -103,6 +116,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   const sidebarRef = useRef<HTMLElement>(null)
   const revealSidebarOnOpen = useRef(false)
   const chatViewRef = useRef<HTMLElement>(null)
+  const personalViewRef = useRef<HTMLElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const chatScrollRef = useRef<HTMLDivElement>(null)
   const transcriptRef = useRef<HTMLDivElement>(null)
@@ -118,7 +132,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   const streamingText = useStreamingText(streaming?.runId, streaming?.text ?? '', streaming?.restoredCharacters ?? 0)
   const isGenerating = workbench.isSending
   const questionToSend = draft.trim()
-  const localPracticeAllowed = !draftAttachment && (workbench.view === 'practice' || requestsPractice(questionToSend))
+  const localPracticeAllowed = !draftAttachment && !workbench.temporary && (workbench.view === 'practice' || requestsPractice(questionToSend))
   const needsVision = Boolean(draftAttachment && imageFile.test(draftAttachment.name) && !workbench.selectedModel?.supportsImage)
   const sendDisabled = (!questionToSend && !draftAttachment) || isGenerating || needsVision || (!localPracticeAllowed && (
     workbench.connection !== 'ready' || workbench.detailLoading || Boolean(workbench.detailError)
@@ -145,7 +159,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
     ? referenceSelection.citation : conversationCitations.at(-1) ?? null
   const columnWidths = {
     '--sidebar-width': sidebarOpen ? `${sidebarWidth}px` : '0px',
-    '--reference-width': referenceOpen ? `${referenceWidth}px` : '0px',
+    '--reference-width': referenceVisible ? `${referenceWidth}px` : '0px',
   } as CSSProperties
 
   useLayoutEffect(() => {
@@ -160,12 +174,25 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
     if (sidebarOpen && revealSidebarOnOpen.current) {
       revealSideColumn(workspaceScrollRef.current, sidebarRef.current, 'left')
     } else {
-      revealColumn(chatViewRef.current)
+      revealColumn(page === 'chat' ? chatViewRef.current : personalViewRef.current)
     }
-  }, [sidebarOpen])
+  }, [sidebarOpen, page])
 
   useLayoutEffect(() => {
-    if (referenceOpen) {
+    if (page !== 'chat') personalViewRef.current?.focus({ preventScroll: true })
+  }, [page])
+
+  useLayoutEffect(() => {
+    if (page !== 'chat' || sourceJump?.conversationId !== workbench.activeId) return
+    const target = document.getElementById(`message-${sourceJump.messageId}`)
+    if (!target) return
+    setSourceJump(undefined)
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [exchanges, page, sourceJump, workbench.activeId])
+
+  useLayoutEffect(() => {
+    if (referenceVisible) {
       if (referenceTriggerRef.current) {
         revealSideColumn(workspaceScrollRef.current, referencePanelRef.current, 'right')
         referenceHeadingRef.current?.focus({ preventScroll: true })
@@ -178,7 +205,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
     revealColumn(chatViewRef.current)
     if (target.isConnected) target.focus({ preventScroll: true })
     else referenceToggleRef.current?.focus({ preventScroll: true })
-  }, [referenceOpen])
+  }, [referenceVisible])
 
   useLayoutEffect(() => {
     const scroller = chatScrollRef.current
@@ -258,8 +285,9 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
     setShowLatest(false)
   }
 
-  function startConversation() {
-    workbench.newConversation()
+  function startConversation(temporary = false) {
+    setPage('chat')
+    workbench.newConversation(temporary)
     resetChatView()
     window.requestAnimationFrame(() => {
       composerRef.current?.focus({ preventScroll: true })
@@ -267,9 +295,24 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   }
 
   function openConversation(id: string, kind: 'server' | 'legacy') {
+    setPage('chat')
     if (workbench.activeId === id && workbench.view === kind) return
     workbench.selectConversation(id, kind)
     resetChatView()
+  }
+
+  function openWorkspacePage(next: Exclude<WorkspacePage, 'chat'>, memoryId?: string) {
+    revealSidebarOnOpen.current = false
+    referenceTriggerRef.current = null
+    referenceRestoreFocusRef.current = null
+    setSelectedMemory(memoryId)
+    setPage(next)
+  }
+
+  function openMemorySource(source: MemorySource) {
+    if (!source.conversationId) return
+    openConversation(source.conversationId, 'server')
+    if (source.messageId) setSourceJump({ conversationId: source.conversationId, messageId: source.messageId })
   }
 
   function send() {
@@ -361,7 +404,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
 
   return (
     <div className="workbench" onKeyDown={(event) => {
-      if (event.key === 'Escape' && referenceOpen && !feedbackMessageId && !personalCenterSection && !candidate) {
+      if (event.key === 'Escape' && referenceVisible && !feedbackMessageId && !personalCenterSection && !candidate && !remember) {
         event.preventDefault()
         closeReferencePanel()
       }
@@ -379,15 +422,15 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
             <PanelLeft size={18} aria-hidden="true" />
             <span className="panel-toggle-label">对话栏</span>
           </button>
-          <h1 id="workspace-title">对话</h1>
+          <h1 id="workspace-title">{page === 'chat' && workbench.temporary ? '临时对话' : workspaceTitles[page]}</h1>
           {!sidebarOpen && (
-            <button className="panel-toggle topbar-new" type="button" aria-label="新建对话" title="新建对话" onClick={startConversation}>
+            <button className="panel-toggle topbar-new" type="button" aria-label="新建对话" title="新建对话" onClick={() => startConversation()}>
               <Plus size={20} aria-hidden="true" />
             </button>
           )}
         </div>
         <div className="topbar-end">
-          <button
+          {page === 'chat' ? <button
             className="panel-toggle reference-toggle"
             type="button"
             ref={referenceToggleRef}
@@ -401,21 +444,33 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
           >
             <PanelRight size={18} aria-hidden="true" />
             <span className="panel-toggle-label">资料栏</span>
-          </button>
+          </button> : <button className="panel-toggle" type="button" aria-label="返回对话" title="返回对话" onClick={() => setPage('chat')}>
+            <ArrowLeft size={18} aria-hidden="true" /><span className="panel-toggle-label">返回对话</span>
+          </button>}
         </div>
       </header>
 
       <div className="workspace-scroll" ref={workspaceScrollRef}>
-        <div className="workspace-body" data-sidebar-open={sidebarOpen} data-reference-open={referenceOpen} style={columnWidths}>
+        <div className="workspace-body" data-sidebar-open={sidebarOpen} data-reference-open={referenceVisible} style={columnWidths}>
           <aside id={conversationSidebarId} ref={sidebarRef} className="sidebar" aria-label="工作台导航" hidden={!sidebarOpen}>
             <div className="brand"><BrandMark /><span>Leader 智能体</span></div>
-            <button className="new-conversation" type="button" onClick={startConversation}>
-              <Plus size={24} aria-hidden="true" /> <span>新建对话</span>
-            </button>
+            <div className="sidebar-commands">
+              <button className="new-conversation" type="button" onClick={() => startConversation()}>
+                <Plus size={24} aria-hidden="true" /> <span>新建对话</span>
+              </button>
+              <nav className="sidebar-tools" aria-label="个人工作台">
+                <button type="button" aria-current={page === 'knowledge' ? 'page' : undefined} onClick={() => openWorkspacePage('knowledge')}>
+                  <LibraryBig size={17} aria-hidden="true" />知识库
+                </button>
+                <button type="button" aria-current={page === 'memory' ? 'page' : undefined} onClick={() => openWorkspacePage('memory')}>
+                  <Brain size={17} aria-hidden="true" />我的记忆
+                </button>
+              </nav>
+            </div>
             <ConversationHistory
               conversations={workbench.conversations}
               legacyHistory={workbench.legacyHistory}
-              activeId={workbench.activeId}
+              activeId={page === 'chat' ? workbench.activeId : ''}
               activeKind={workbench.view}
               onOpen={openConversation}
             />
@@ -446,7 +501,13 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
           {sidebarOpen && (
             <PanelResizeHandle side="left" panelId={conversationSidebarId} label="调整对话栏宽度" width={sidebarWidth} limits={sidebarLimits} onResize={(width) => updateSidebarLayout({ sidebarWidth: width })} />
           )}
-          <main className="chat-view" ref={chatViewRef} aria-labelledby="workspace-title">
+          {page !== 'chat' && <main className="personal-workspace" ref={personalViewRef} tabIndex={-1} aria-labelledby="workspace-title">
+            <div className="personal-workspace-content">
+              {page === 'knowledge' ? <KnowledgeWorkspace /> : <MemoryWorkspace conversations={workbench.memoryConversations}
+                selectedId={selectedMemory} onOpenSource={openMemorySource} onMemoryChanged={workbench.invalidateMemory} />}
+            </div>
+          </main>}
+          <main className="chat-view" ref={chatViewRef} aria-labelledby="workspace-title" hidden={page !== 'chat'}>
             <div
               className="chat-scroll"
               ref={chatScrollRef}
@@ -464,6 +525,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
               }}
             >
               <div className="chat-transcript" ref={transcriptRef}>
+                {workbench.temporary && <p className="view-label">临时对话 · 跳过个人记忆的读取和提炼</p>}
                 {workbench.view === 'server' && workbench.connection === 'offline' && (
                   <div className="workbench-notice" role="status">
                     <p>{workbench.connectionError}</p>
@@ -508,6 +570,9 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                       onDiscard={() => {
                         if (workbench.discardUnacceptedSend(exchange.id)) setDraft((current) => current || exchange.question)
                       }}
+                      onRemember={workbench.view === 'server' && !workbench.temporary && exchange.runId && exchange.question.trim()
+                        ? () => setRemember({ id: exchange.id, text: exchange.question }) : undefined}
+                      onOpenMemory={(id) => openWorkspacePage('memory', id)}
                       retryDisabled={isGenerating || workbench.connection !== 'ready'}
                     />
                   )
@@ -617,13 +682,13 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
               )}
             </form>}
           </main>
-          {referenceOpen && (
+          {referenceVisible && (
             <PanelResizeHandle side="right" panelId={referencePanelId} label="调整资料栏宽度" width={referenceWidth} limits={referenceLimits} onResize={(width) => updateSidebarLayout({ referenceWidth: width })} />
           )}
           <ReferenceDrawer
             id={referencePanelId}
             panelRef={referencePanelRef}
-            open={referenceOpen}
+            open={referenceVisible}
             citations={conversationCitations}
             selectedCitation={selectedCitation}
             requestKey={referenceSelection?.requestKey ?? 0}
@@ -635,6 +700,10 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
       </div>
 
       <div className={toast ? 'toast' : 'sr-only'} role="status">{toast?.message}</div>
+      {remember && <RememberMessageDialog messageId={remember.id} text={remember.text} onClose={() => setRemember(undefined)} onSaved={() => {
+        setRemember(undefined)
+        setToast({ message: '已记住，可在「我的记忆」里查看。' })
+      }} />}
       {candidate && (
         <WorkbenchDialog title="候选经验 · 待提交" onClose={() => setCandidate(null)}>
           <dl className="mb-3 grid gap-2 text-sm [overflow-wrap:anywhere]">
@@ -656,6 +725,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
           onSaveNickname={(value) => setPreferences((current) => ({ ...current, nickname: value }))}
           onRememberSidebars={(value) => setPreferences((current) => ({ ...current, rememberSidebars: value }))}
           onChangeTheme={(value) => setPreferences((current) => ({ ...current, theme: value }))}
+          onStartTemporary={() => { setPersonalCenterSection(null); startConversation(true) }}
           onClose={() => setPersonalCenterSection(null)}
         />
       )}

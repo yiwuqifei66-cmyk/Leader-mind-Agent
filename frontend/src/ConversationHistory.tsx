@@ -1,6 +1,6 @@
 import { Clock3 } from "lucide-react";
 
-type HistoryEntry = { id: string; title: string };
+type HistoryEntry = { id: string; title: string; temporary?: boolean };
 
 type ConversationHistoryProps = {
   conversations: HistoryEntry[];
@@ -14,7 +14,7 @@ export function ConversationHistory({ conversations, legacyHistory, activeId, ac
   function renderHistory(entries: HistoryEntry[], kind: "server" | "legacy") {
     return (
       <ul className="history-list">
-        {entries.map(({ id, title }) => (
+        {entries.map(({ id, title, temporary }) => (
           <li key={id}>
             <button
               type="button"
@@ -22,7 +22,7 @@ export function ConversationHistory({ conversations, legacyHistory, activeId, ac
               aria-current={id === activeId && kind === activeKind ? "true" : undefined}
               onClick={() => onOpen(id, kind)}
             >
-              <span>{title}</span>
+              <span>{temporary ? `临时 · ${title}` : title}</span>
             </button>
           </li>
         ))}

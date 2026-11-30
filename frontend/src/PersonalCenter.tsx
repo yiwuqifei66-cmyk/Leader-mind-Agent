@@ -1,6 +1,7 @@
 import { Moon, Sun, UserRound } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
+import { MemorySettingsPanel } from './MemorySettingsPanel'
 import { WorkbenchDialog } from './WorkbenchDialogs'
 import { nicknameLimit } from './workbenchPreferences'
 import type { WorkbenchTheme } from './workbenchPreferences'
@@ -13,6 +14,7 @@ interface PersonalCenterProps {
   onSaveNickname: (nickname: string) => void
   onRememberSidebars: (remember: boolean) => void
   onChangeTheme: (theme: WorkbenchTheme) => void
+  onStartTemporary: () => void
   onClose: () => void
 }
 
@@ -29,6 +31,7 @@ export function PersonalCenter({
   onSaveNickname,
   onRememberSidebars,
   onChangeTheme,
+  onStartTemporary,
   onClose,
 }: PersonalCenterProps) {
   const nicknameId = useId()
@@ -111,6 +114,7 @@ export function PersonalCenter({
           ))}
         </div>
       </fieldset>
+      <MemorySettingsPanel onStartTemporary={onStartTemporary} />
     </WorkbenchDialog>
   )
 }

@@ -1,7 +1,7 @@
 const preferencePrefix = "leader-mind-agent.conversation-model.v1.";
 const lastConversationKey = "leader-mind-agent.last-model-conversation.v1";
 
-export type ConversationModelPreference = { modelId: string; draft: boolean };
+export type ConversationModelPreference = { modelId: string; draft: boolean; temporary?: boolean };
 
 export function readConversationModelPreferences() {
   const preferences = new Map<string, ConversationModelPreference>();
@@ -14,7 +14,7 @@ export function readConversationModelPreferences() {
         const value = JSON.parse(storage.getItem(key) ?? "null") as Partial<ConversationModelPreference> | null;
         const id = key.slice(preferencePrefix.length);
         if (id && typeof value?.modelId === "string" && value.modelId) {
-          preferences.set(id, { modelId: value.modelId, draft: value.draft === true });
+          preferences.set(id, { modelId: value.modelId, draft: value.draft === true, temporary: value.temporary === true });
         }
       } catch {
         // A damaged entry must not prevent other conversations from restoring.
