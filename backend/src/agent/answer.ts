@@ -124,12 +124,28 @@ function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], prepara
     [`现有资料未确认${scenario}的具体规则，无法判断能否直接安排。请向该校区负责教务核实现行审批口径。`])
 }
 
+function describeCorrection(context: AgentContext): string | undefined {
+  const before = context.correctedFrom
+  if (!before) return undefined
+  const format = formatLabel(context.format)
+  const changes = [
+    before.campus && `校区由${before.campus}改为${context.campus}`,
+    before.format && `试听形式由${formatLabel(before.format)}改为${format}`,
+  ].filter(Boolean)
+  return `本轮${changes.join('，')}，已按${context.campus ?? ''}${format}试听的条件重新核对。`
+}
+
 export async function generateAnswer(
   context: AgentContext, passages: SearchMatch[], model: ModelClient | undefined, signal: AbortSignal,
 ): Promise<AgentResult> {
   signal.throwIfAborted()
   const candidates = passages.slice(0, 5).flatMap((hit) => preparationSteps(context, hit).slice(0, 6))
-  if (context.intent === 'trial_rule') return trialRuleAnswer(context, passages, candidates.slice(0, 6))
+  if (context.intent === 'trial_rule') {
+    const result = trialRuleAnswer(context, passages, candidates.slice(0, 6))
+    const correction = describeCorrection(context)
+    if (correction) result.steps.push(correction)
+    return result
+  }
   if (context.intent === 'trial_checklist') {
     const fields = trialChecklistFields(candidates)
     if (fields.length) return makeAnswer('answered', '预约前核对表（空白）', fields, passages)

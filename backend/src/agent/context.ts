@@ -11,6 +11,7 @@ export interface AgentContext extends Conditions {
   question: string
   topicQuestion: string
   asksWhetherCanBook: boolean
+  correctedFrom?: Conditions
   primaryQuery: string
   fallbackQuery: string
 }
@@ -171,13 +172,21 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
   const previous = input.history.at(-1)?.answer?.attachmentEvidence
   const inherited = !input.attachment && attachment && previous?.attachmentId === attachment.attachmentId
     ? previous.effectiveConditions : undefined
-  const conditions: Conditions = { campus: inherited?.campus ?? attachment?.fields?.campus,
+  const earlierConditions: Conditions = { campus: inherited?.campus ?? attachment?.fields?.campus,
     format: inherited?.format ?? attachment?.fields?.format }
-  for (const text of trail) {
+  for (const text of trail.slice(0, -1)) {
     const next = getConditions(text)
-    if (next.campus) conditions.campus = next.campus
-    if (next.format) conditions.format = next.format
+    if (next.campus) earlierConditions.campus = next.campus
+    if (next.format) earlierConditions.format = next.format
   }
+  const current = getConditions(question)
+  const conditions: Conditions = {
+    campus: current.campus ?? earlierConditions.campus,
+    format: current.format ?? earlierConditions.format,
+  }
+  const correcting = trail.length > 1 && correction.test(question)
+  const correctedCampus = correcting && conditions.campus !== earlierConditions.campus ? earlierConditions.campus : undefined
+  const correctedFormat = correcting && conditions.format !== earlierConditions.format ? earlierConditions.format : undefined
 
   const detected = getScene(topicQuestion)
   const scene = detected === 'general' && hasTrialClues(attachment) && bookingQuestion.test(topicQuestion) ? 'trial' : detected
@@ -204,6 +213,7 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
     topicQuestion,
     asksWhetherCanBook: intent === 'trial_rule' && bookingQuestion.test(topicQuestion),
     ...conditions,
+    ...(correctedCampus || correctedFormat ? { correctedFrom: { campus: correctedCampus, format: correctedFormat } } : {}),
     primaryQuery: [searchQuestion, trialAliases, ...details.filter((value) => !searchQuestion.includes(value))].filter(Boolean).join(' '),
     fallbackQuery: [fallback || searchQuestion, ...details.filter((value) => !fallback.includes(value))].join(' '),
   }

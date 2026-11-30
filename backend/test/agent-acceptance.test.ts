@@ -26,8 +26,8 @@ function acceptanceSession(t: TestContext, fixtures = sampleNames, extraMarkdown
   const searches: { query: string; matches: { id: string; status: SearchMatch['status']; scope?: SearchMatch['scope'] }[] }[] = []
   const agent = createAcademicAgent({
     chunkDelay: 0,
-    search: (_runId, query) => {
-      const matches = store.search(query).map((hit) => ({
+    search: (_runId, query, _signal, conditions) => {
+      const matches = store.search(query, conditions).map((hit) => ({
         ...hit, referenceId: `${hit.documentId}/${hit.version}/${hit.passageId}`,
       }))
       searches.push({ query, matches: matches.map((hit: SearchMatch) => ({
@@ -116,6 +116,7 @@ test('Agent acceptance: uses SQLite across campus and format corrections', async
   const pending = await ask('这个线上试听能直接排吗？')
   assert.equal(pending.result.kind, 'needs_more_info')
   assert.equal(pending.result.followUp, '请补充这次试听适用的校区。')
+  assert.deepEqual(pending.result.clarifications?.map(({ id }) => id), ['campus'])
   const campus = await ask('武汉校区')
   assert.equal(campus.result.kind, 'insufficient')
   assert.equal(campus.trace.format, 'online')
@@ -123,9 +124,45 @@ test('Agent acceptance: uses SQLite across campus and format corrections', async
   assert.equal(offline.result.kind, 'insufficient')
   assert.equal(offline.trace.campus, '武汉校区')
   assert.ok(offline.trace.searches.every(({ query }) => /线下/.test(query) && !/线上/.test(query)))
+  assert.match(offline.text, /试听形式由线上改为线下/u)
+  assert.match(offline.text, /核实现行审批口径/u)
   const changedTopic = await ask('退费要核对哪些材料？')
   assert.equal(changedTopic.trace.scene, 'refund')
   assert.equal(changedTopic.trace.campus, undefined)
+  assert.doesNotMatch(changedTopic.text, /武汉校区|试听形式/u)
+})
+
+test('Agent acceptance: a correction explains the changed condition and replaces the cited rule', async (t) => {
+  const onlineQuote = '可以直接安排试听。'
+  const offlineQuote = '审批通过后方可安排试听。'
+  const rules = [['online', onlineQuote], ['offline', offlineQuote]].map(([format, quote]) => [
+    '---', `id: wuhan-${format}`, 'version: 1', 'title: 武汉校区试听审批', 'status: reviewed', 'source: 合成验收',
+    `scope: ${JSON.stringify({ campus: { kind: 'specific', names: ['武汉校区'] }, format })}`,
+    '---', '', '## 预约试听审批', '', quote,
+  ].join('\n'))
+
+  const ask = acceptanceSession(t, [], rules)
+  const initial = await ask('武汉校区线上试听能直接排吗？')
+  assert.equal(initial.result.kind, 'answered')
+  assert.equal(initial.result.title, '试听可直接安排')
+  assert.deepEqual(initial.result.referenceIds, ['wuhan-online/1/p1'])
+  assert.deepEqual(initial.result.excerpts, [{ referenceId: 'wuhan-online/1/p1', quote: onlineQuote }])
+  assert.doesNotMatch(initial.text, /试听形式由/u)
+
+  const corrected = await ask('改线下')
+  assert.equal(corrected.result.kind, 'answered')
+  assert.equal(corrected.result.title, '试听安排前需要审批')
+  assert.deepEqual(corrected.result.referenceIds, ['wuhan-offline/1/p1'])
+  assert.deepEqual(corrected.result.excerpts, [{ referenceId: 'wuhan-offline/1/p1', quote: offlineQuote }])
+  const explanation = '本轮试听形式由线上改为线下，已按武汉校区线下试听的条件重新核对。'
+  assert.ok(corrected.result.steps.includes(explanation))
+  assert.ok(corrected.text.includes(explanation))
+  assert.doesNotMatch(corrected.text, /可以直接安排/u)
+
+  const changedAgain = await ask('改线上')
+  assert.equal(changedAgain.result.title, initial.result.title)
+  assert.deepEqual(changedAgain.result.referenceIds, initial.result.referenceIds)
+  assert.match(changedAgain.text, /试听形式由线下改为线上/u)
 })
 
 test('Agent acceptance: a new template cites the active version and keeps the original preparation scope', async (t) => {
