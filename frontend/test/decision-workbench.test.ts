@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createActionDraft, createExperienceCandidate } from '../src/actionDraft.ts'
-import type { DisplayAnswer } from '../src/useWorkbench.ts'
+import { formatReplyForCopy, pendingClarification } from '../src/dialoguePresentation.ts'
+import type { DisplayAnswer, DisplayExchange } from '../src/useWorkbench.ts'
 import { mergeRunTrace, subscribeRun } from '../src/workbenchApi.ts'
 import type { RunTraceStep } from '../src/workbenchApi.ts'
 
@@ -69,4 +70,18 @@ test('action drafts preserve checklist line structure and candidates require ver
     [{ documentId: 'sample', version: '2.1', passageId: 'p1' }])
   assert.equal(createExperienceCandidate({ ...answer, citations: [] }, '测试场景', 'conversation'), undefined)
   assert.equal(createExperienceCandidate({ ...answer, kind: 'insufficient' }, '测试场景', 'conversation'), undefined)
+})
+
+test('conversation paragraphs copy cleanly and only small talk keeps the previous clarification active', () => {
+  const pending: DisplayExchange = { id: 'pending', question: '线上试听能排吗？', status: 'completed',
+    answer: { kind: 'needs_more_info', title: '确认校区', steps: [], followUp: '哪个校区？', citations: [] } }
+  const social: DisplayExchange = { id: 'social', question: '谢谢', status: 'completed',
+    answer: { kind: 'conversation', conversationMode: 'social', title: '对话答复', steps: ['不客气。'], citations: [] } }
+  const plain: DisplayExchange = { ...social, id: 'plain',
+    answer: { kind: 'conversation', conversationMode: 'general', title: '对话答复', steps: ['第一段。', '第二段。'], citations: [] } }
+  assert.equal(pendingClarification([pending, social]), pending)
+  assert.equal(pendingClarification([pending, plain]), undefined)
+  assert.equal(pendingClarification([pending, { ...social, status: 'running' }]), undefined)
+  assert.equal(formatReplyForCopy(plain.answer!), '第一段。\n\n第二段。')
+  assert.match(formatReplyForCopy(pending.answer!), /还需确认\n哪个校区/u)
 })

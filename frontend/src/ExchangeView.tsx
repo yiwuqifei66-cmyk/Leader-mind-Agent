@@ -33,6 +33,7 @@ interface ExchangeViewProps {
 const followUpHeadings = {
   answered: '还需确认',
   attachment_read: '还需确认',
+  conversation: '还需确认',
   insufficient: '证据缺口与核实方向',
   needs_verification: '人工核实方向',
 } as const
@@ -51,8 +52,9 @@ export function ExchangeView({
   const assistantMessageId = answer?.id
   const running = status === 'running'
   const candidate = answer && createExperienceCandidate(answer, question, conversationId, runId)
-  const unresolved = answer?.kind && answer.kind !== 'answered' && answer.kind !== 'attachment_read'
-    ? unresolvedStatuses[answer.kind] : undefined
+  const kind = answer?.kind
+  const unresolved = kind === 'needs_more_info' || kind === 'insufficient' || kind === 'needs_verification'
+    ? unresolvedStatuses[kind] : undefined
   const evidence = answer?.attachmentEvidence
   const fields = evidence?.fields
   const effective = evidence?.effectiveConditions
@@ -96,7 +98,11 @@ export function ExchangeView({
                 </button>}
               </div>
             ) : answer ? (
-              <>
+              answer.kind === 'conversation' ? (
+                <div className="space-y-2">
+                  {answer.steps.map((paragraph, index) => <p key={index} className="streaming-answer">{paragraph}</p>)}
+                </div>
+              ) : <>
                 {unresolved && <span className="mb-1.5 inline-block rounded bg-[var(--wash)] px-1.5 py-0.5 text-xs font-semibold text-[var(--subtle)]">{unresolved}</span>}
                 <h2>{answer.title}</h2>
                 {answer.steps.length > 0 && (
@@ -165,6 +171,7 @@ export function ExchangeView({
               key={assistantMessageId ?? exchange.id}
               copied={copied}
               onCopy={() => onCopy(answer)}
+              copyLabel={answer.kind === 'conversation' ? '复制回答' : undefined}
               onFeedback={assistantMessageId ? () => onFeedback(assistantMessageId) : undefined}
               draft={answer.kind === 'answered' ? actionDraft ?? createActionDraft(answer) : undefined}
               onDraftChange={onDraftChange}

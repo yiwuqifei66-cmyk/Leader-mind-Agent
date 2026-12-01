@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { RequestError } from './contracts.js'
+import { isSocialAnswer, RequestError } from './contracts.js'
 import type {
   AgentInput, Answer, ApiError, AttachmentInfo, AttachmentInput, AttachmentMediaType, Conversation, ConversationSummary,
   PassageKey, Run, RunTraceStep, Submission, TracePhase,
@@ -265,8 +265,9 @@ export class WorkbenchStore {
     const message = this.db.prepare('SELECT id, question, rowid, attachment_id FROM messages WHERE id = ?').get(run.messageId) as MessageRow
     const earlier = this.db.prepare(`SELECT id, question, rowid, attachment_id FROM messages WHERE conversation_id = ? AND rowid < ?
       ORDER BY rowid DESC LIMIT 8`).all(run.conversationId, message.rowid) as MessageRow[]
-    const latest = earlier[0]
-    const previousId = latest && (this.latestRun(latest.id).answer?.attachmentEvidence?.attachmentId ?? latest.attachment_id)
+    const turns = earlier.map((entry) => ({ entry, answer: this.latestRun(entry.id).answer }))
+    const latest = turns.find(({ answer }) => !isSocialAnswer(answer))
+    const previousId = latest && (latest.answer?.attachmentEvidence?.attachmentId ?? latest.entry.attachment_id)
     const open = (id: string) => this.db.prepare(`SELECT ${attachmentFields}, bytes FROM attachments
       WHERE id = ? AND conversation_id = ? AND expires_at IS NULL`).get(id, run.conversationId) as AttachmentInput | undefined
     return {
@@ -275,10 +276,7 @@ export class WorkbenchStore {
       question: message.question,
       ...(message.attachment_id ? { attachment: open(message.attachment_id) }
         : previousId ? { previousAttachment: open(previousId) } : {}),
-      history: earlier.reverse().map((entry) => {
-        const { answer } = this.latestRun(entry.id)
-        return { question: entry.question, ...(answer ? { answer } : {}) }
-      }),
+      history: turns.reverse().map(({ entry, answer }) => ({ question: entry.question, ...(answer ? { answer } : {}) })),
     }
   }
 

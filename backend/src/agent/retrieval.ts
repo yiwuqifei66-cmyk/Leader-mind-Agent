@@ -2,7 +2,7 @@ import type { KnowledgePassage } from '../knowledge.js'
 import type { SearchConditions } from '../contracts.js'
 import type { AgentContext } from './context.js'
 import { trialChecklistFields } from './checklist.js'
-import { approvalSteps, fitsKnownScope, preparationSteps } from './evidence.js'
+import { approvalSteps, fitsKnownScope, potentialApprovalScenarios, preparationSteps } from './evidence.js'
 
 export type SearchMatch = KnowledgePassage & { referenceId: string }
 export type Search = (runId: string, query: string, signal: AbortSignal, conditions?: SearchConditions) => SearchMatch[] | Promise<SearchMatch[]>
@@ -53,7 +53,8 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
     signal.throwIfAborted()
     if (matches.length) onScopeCheck?.()
     for (const hit of matches) {
-      if (!fitsKnownScope(context, hit)) continue
+      if (!fitsKnownScope(context, hit)
+        && (context.intent !== 'trial_rule' || !potentialApprovalScenarios(context, hit).length)) continue
       const key = JSON.stringify([hit.documentId, hit.version, hit.passageId])
       const score = matchScore(context, hit)
       if (score > 0 && !hits.has(key)) hits.set(key, { hit, score })
@@ -71,6 +72,7 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
     return context.intent === 'trial_checklist' ? trialChecklistFields(steps).length > 0 : steps.length > 0
   })
   const shouldRephrase = !hasUsefulEvidence
+    || (context.intent === 'trial_rule' && (!context.campus || !context.format))
     || (context.scene !== 'general' && !firstHits.some(({ score }) => score >= 3))
   if (shouldRephrase && context.fallbackQuery !== context.primaryQuery) await collect(context.fallbackQuery)
 

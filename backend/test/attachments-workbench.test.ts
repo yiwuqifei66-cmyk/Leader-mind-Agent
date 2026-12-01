@@ -177,6 +177,8 @@ test('image recognition preserves visible evidence, asks only for missing campus
   assert.equal(first.run.answer?.kind, 'needs_more_info')
   assert.deepEqual(first.run.answer?.clarifications?.map(({ id }) => id), ['campus'])
   assert.equal(first.run.answer?.attachmentEvidence?.fields?.reviewStatus, '审核通过')
+  const thanks = await s.ask('谢谢')
+  assert.equal(thanks.run.answer?.conversationMode, 'social')
   const second = await s.ask('武汉校区')
   assert.equal(second.run.answer?.title, '试听可直接安排')
   const third = await s.ask('改线下')

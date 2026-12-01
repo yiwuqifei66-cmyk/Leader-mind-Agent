@@ -55,7 +55,7 @@ HTTP 错误返回 `{"error":{"code":"…","message":"…"}}`，分别提供可�
 
 ## 运行结果与 SSE
 
-`Run` 包含 `id`、`conversationId`、`messageId`、`status`、`sequence` 和 `text`。`status` 取 `running`、`completed` 或 `failed`。完成时提供 `answer`，其 `kind` 可以是 `answered`、`needs_more_info`、`insufficient`、`needs_verification` 或 `attachment_read`，分别对应完整建议、需要补问、现有资料不足、需要业务人员核实和附件阅读。失败时提供 `error`，结构为 `{code,message}`。
+`Run` 包含 `id`、`conversationId`、`messageId`、`status`、`sequence` 和 `text`。`status` 取 `running`、`completed` 或 `failed`。完成时提供 `answer`，其 `kind` 可以是 `answered`、`needs_more_info`、`insufficient`、`needs_verification`、`attachment_read` 或 `conversation`，分别对应有依据的业务答复、需要补问、现有资料不足、需要核实业务实际状态、附件阅读和普通对话。失败时提供 `error`，结构为 `{code,message}`。
 
 连接开始先发送 `snapshot`，携带完整的 `Run`，包括重连前累积的文本和序号。运行中发送 `delta`，其 `text` 是该段新文本。终态通过 `final` 或 `failed` 发送完整 `Run` 后关闭连接。首条 `snapshot` 已是终态时，可直接按其结果完成界面显示。断线后可重连或通过 `GET /api/runs/:id` 读取最新快照。
 
@@ -71,6 +71,14 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 ```
 
 `answer` 的 `followUp` 可省略，`citations` 无引用时为空数组。预览资料时使用引用返回的版本和片段编号，会话须已收到该引用。手工测试本地演示失败和重试时，发送 `模拟故障`。
+
+普通对话新增 `kind: "conversation"`。`steps` 承载按顺序显示的自然段，`citations` 为空。可选的 `conversationMode` 取 `social`、`general` 或 `draft`。只有 `social` 可跨过该轮继续同话题的业务补问。此类答复沿用原 SSE 事件、运行状态和历史格式，正文增量直接传段落。
+
+```json
+{"id":"027a5244-4a13-48d6-a378-1f38e04e028a","kind":"conversation","conversationMode":"social","title":"对话答复","steps":["你好！有什么想一起处理的？"],"citations":[]}
+```
+
+业务补问仍返回 `needs_more_info`。例如问「家长想约线上试听，能直接排吗？我怎么回？」时，`steps` 依次提供可发送草稿和已核验准备项，`followUp` 只问校区，`clarifications` 可带 `{"id":"campus","label":"填写校区","fill":"校区："}`，现有引用字段定位准备项原文。用户条件已齐全但缺适用制度时返回 `insufficient`。查询某位学员或某笔款项的实际状态用 `needs_verification`。旧记录无 `conversationMode` 时按原类型显示。
 
 如果后端重启时仍有运行未完成，查询该 run 会得到 `failed` 和 `INTERRUPTED` 错误。这个结果也可以出现在终态 `snapshot` 中。
 
@@ -166,6 +174,8 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 同进程 Agent 通过 `ModelClient.generate({ instructions, input, schema }, signal)` 接入可选模型。DeepSeek 使用官方非流式 Responses API 的 `text.format: json_schema`。其他兼容模型继续使用非流式 Chat Completions 和严格 `response_format: json_schema`。发送内容是问题、必要上下文及已筛选的可引用原文。模型返回 JSON 字符串，格式为 `{"steps":[{"referenceId":"<本次候选引用编号>","quote":"<候选中的一段完整原文>"}]}`。没有适用原文时返回 `{"steps":[]}`。
 
 Agent 核对每个编号和完整原文后才发送文本，并汇总实际使用的编号。状态、标题、补问和核实指引由本地代码生成，试听审批结论由本地代码依据已审核、适用的明确条款判定。浏览器仍接收现有 `AgentResult` 对应的 SSE。结构无效或引文无法核验时，该运行以失败结束。开启方式与所需凭据见[可选模型接入](RUNBOOK.md#可选模型接入)。
+
+普通问题和自由写作走独立的模型请求，返回 `{"paragraphs":["第一段","第二段"]}`。输入是当前问题。明确要求修改上一段一般答复或草稿时，附带该段文字。业务检索候选、附件字节和个人记忆不进入此请求。Agent 校验完整段落数组后才发送正文。选本地规则模式时，保留问候、意图澄清和可本地生成的回复草稿，一般问题提示切换模型。
 
 ## 决策工作台扩展契约（第二阶段联调）
 

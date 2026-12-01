@@ -12,6 +12,18 @@ export function fitsKnownScope(context: AgentContext, hit: SearchMatch): boolean
   return (format !== 'online' && format !== 'offline') || format === context.format
 }
 
+export function potentialApprovalScenarios(context: AgentContext, hit: SearchMatch) {
+  const { campus, format } = hit.scope ?? {}
+  const missingCampuses = !context.campus && campus?.kind === 'specific' ? campus.names.slice(0, 2) : [undefined]
+  const missingFormat = !context.format && (format === 'online' || format === 'offline') ? format : undefined
+  return missingCampuses.flatMap((missingCampus) => {
+    if (!missingCampus && !missingFormat) return []
+    const candidate = { ...context, campus: context.campus ?? missingCampus, format: context.format ?? missingFormat }
+    return approvalSteps(candidate, hit).map((step) => ({ ...step, missingCampus, missingFormat,
+      label: [candidate.campus, formatLabel(candidate.format), '试听'].filter(Boolean).join('') }))
+  })
+}
+
 const sentenceSegmenter = new Intl.Segmenter('zh', { granularity: 'sentence' })
 const paragraphs = (text: string) => text.split(/\n\s*\n/u)
 const sentences = (text: string) => Array.from(sentenceSegmenter.segment(text), ({ segment }) => segment.trim()).filter(Boolean)

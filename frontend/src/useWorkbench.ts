@@ -29,6 +29,7 @@ import type { AttachmentInfo, CitationReference, ConversationDetail, Conversatio
 export type DisplayAnswer = {
   id?: string;
   kind?: RunAnswer["kind"];
+  conversationMode?: RunAnswer["conversationMode"];
   title: string;
   steps: string[];
   followUp?: string;

@@ -23,6 +23,7 @@ import { requestsPractice } from './demo'
 import { experienceCandidateEvent } from './actionDraft'
 import type { ExperienceCandidate } from './actionDraft'
 import { ConversationHistory } from './ConversationHistory'
+import { formatReplyForCopy, pendingClarification } from './dialoguePresentation'
 import { ExchangeView } from './ExchangeView'
 import { KnowledgeWorkspace } from './KnowledgeWorkspace'
 import { MemoryWorkspace, RememberMessageDialog } from './MemoryWorkspace'
@@ -128,6 +129,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   const stickToBottom = useRef(false)
   const lastScrollTop = useRef(0)
   const exchanges = workbench.exchanges
+  const activeClarification = pendingClarification(exchanges)
   const streaming = exchanges.find((exchange) => exchange.status === 'running')
   const streamingText = useStreamingText(streaming?.runId, streaming?.text ?? '', streaming?.restoredCharacters ?? 0)
   const isGenerating = workbench.isSending
@@ -359,9 +361,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   }
 
   async function copyAnswer(id: string, answer: DisplayAnswer) {
-    const lines = [answer.title, ...answer.steps.map((step, index) => `${index + 1}. ${step}`)]
-    if (answer.followUp) lines.push('', '还需确认', answer.followUp)
-    await copyText(lines.join('\n'), '清单已复制', id)
+    await copyText(formatReplyForCopy(answer), answer.kind === 'conversation' ? '回答已复制' : '清单已复制', id)
   }
 
   async function copyText(text: string, message: string, copiedId?: string) {
@@ -559,7 +559,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                       onDraftChange={(value) => setActionDrafts((current) => ({ ...current, [draftKey]: value }))}
                       onCopyDraft={(value) => void copyText(value, '行动草稿已复制')}
                       onCandidate={prepareCandidate}
-                      onFill={workbench.view === 'server' && exchange === exchanges.at(-1) ? fillClarification : undefined}
+                      onFill={workbench.view === 'server' && exchange === activeClarification ? fillClarification : undefined}
                       onCopy={(answer) => void copyAnswer(exchange.id, answer)}
                       onOpenCitation={(citation, trigger) => openReferencePanel(trigger, citation)}
                       onFeedback={setFeedbackMessageId}

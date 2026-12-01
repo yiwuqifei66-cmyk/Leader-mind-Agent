@@ -1,8 +1,11 @@
+import { isSocialAnswer } from '../contracts.js'
 import type { AgentInput, AttachmentEvidence } from '../contracts.js'
+import { isUnknownReply, isVagueRequest, previousTaskTurn } from './dialogue.js'
 
-type Intent = 'method' | 'trial_rule' | 'trial_checklist' | 'actual_record'
+type Intent = 'method' | 'trial_rule' | 'trial_checklist' | 'refund_case' | 'actual_record'
 type Scene = 'trial' | 'review_relation' | 'handover' | 'morning_reading' | 'training' | 'refund' | 'schedule' | 'profile' | 'general'
 export type Format = 'online' | 'offline'
+type RefundStage = 'not_submitted' | 'submitted'
 type Conditions = { campus?: string; format?: Format }
 
 export interface AgentContext extends Conditions {
@@ -11,12 +14,15 @@ export interface AgentContext extends Conditions {
   question: string
   topicQuestion: string
   asksWhetherCanBook: boolean
+  refundStage?: RefundStage
+  cannotSupplyDetails?: boolean
+  hasOrphanedConditions?: boolean
   correctedFrom?: Conditions
   primaryQuery: string
   fallbackQuery: string
 }
 
-const trial = /咨询|试听|公开课|试课|试(?:一|1)节课|先听(?:一|1)节|体验(?:(?:一|1)节课?|(?:一|1)?课)|课程介绍/
+const trial = /咨询(?:审核|阶段)|试听|公开课|试课|试(?:一|1)节课|先听(?:一|1)节|体验(?:(?:一|1)节课?|(?:一|1)?课)|课程介绍/
 const review = /咨询审核|公开课审核|试听审核|两道审核|两次审核/
 const training = /后备教务|新人|培养|带教|演练|情景练习|实操|评分|考核|独立(?:开展|做|处理)|转正/
 const correction = /更正|纠正|说错|其实|应该是|不是|改成|改为|改到|换成|换到|换为|改(?:线上|线下|远程)|实际是|(?:改|换)[\p{Script=Han}a-z\d]{1,8}校区/iu
@@ -125,23 +131,40 @@ function hasTrialClues(attachment?: AttachmentEvidence): boolean {
   return Boolean(attachment && trial.test(`${attachment.sourceText ?? ''}\n${attachment.description ?? ''}`))
 }
 
+function readRefundStage(text: string): RefundStage | undefined {
+  if (/(?:还?没(?:有)?|尚未|还未|未|没来得及)\s*(?:提交|申请)|只是(?:想问|咨询)|还在咨询|(?:尚未|没)发起/u.test(text)) return 'not_submitted'
+  if (/(?:已经|已)\s*(?:提交|发起|申请)|提交了|申请已发送|申请了/u.test(text)) return 'submitted'
+  return undefined
+}
+
+function isRefundStageReply(text: string): boolean {
+  return Boolean(readRefundStage(text)) && text.length <= 32 && !/[?？]|怎么|如何|材料|步骤|流程/u.test(text)
+}
+
 function topicTrail(input: AgentInput, question: string): string[] {
   const history = input.history
   const correcting = correction.test(question)
-  if (input.attachment || !isConditionReply(question)) return [question]
+  const vague = isVagueRequest(question)
+  const filling = isConditionReply(question) || isRefundStageReply(question) || isUnknownReply(question)
+  if (input.attachment || (!filling && !vague)) return [question]
 
   const trail = [question]
   for (let index = history.length - 1; index >= 0; index -= 1) {
     const turn = history[index]
+    if (isSocialAnswer(turn?.answer)) continue
     if (!turn?.answer || (turn.answer.kind !== 'needs_more_info'
-      && !(correcting && (turn.answer.kind === 'answered' || turn.answer.kind === 'insufficient')))) break
+      && !((correcting || vague) && (turn.answer.kind === 'answered' || turn.answer.kind === 'insufficient'))
+      && !(filling && turn.answer.kind === 'insufficient' && isUnknownReply(turn.question)))) break
 
     const earlier = turn.question.trim()
     trail.unshift(earlier)
-    if (!isConditionReply(earlier)) {
-      return getScene(earlier) === 'trial' || (hasTrialClues(turn.answer.attachmentEvidence) && bookingQuestion.test(earlier))
-        ? trail : [question]
-    }
+    if (isConditionReply(earlier) || isRefundStageReply(earlier) || isUnknownReply(earlier) || isVagueRequest(earlier)) continue
+    const scene = getScene(earlier)
+    if (isRefundStageReply(question)) return scene === 'refund' ? trail : [question]
+    if (isConditionReply(question)) return scene === 'trial' || (hasTrialClues(turn.answer.attachmentEvidence) && bookingQuestion.test(earlier))
+      ? trail : [question]
+    return scene !== 'general' || (hasTrialClues(turn.answer.attachmentEvidence) && bookingQuestion.test(earlier))
+      ? trail : [question]
   }
 
   return [question]
@@ -159,6 +182,10 @@ function asksTrialChecklist(question: string): boolean {
   return /(?:核对表|检查表)|空白(?:的)?(?:清单|表格|模板)|(?:预约试听|试听(?:前|准备|预约)).{0,12}模板/u.test(question)
 }
 
+function asksRefundCase(question: string): boolean {
+  return /(?:能不能|能否|可不可以|是否能|是否可以|能|可以)\s*(?:直接)?(?:退费|退款|退吗|退么)|要(?:退费|退款).{0,9}(?:怎么办|怎么处理)|(?:这笔|这单|家长|这位学员|学生).{0,22}(?:退费|退款).{0,12}(?:怎么办|怎么处理|怎么走|怎样办)|(?:退费|退款).{0,12}(?:可以吗|能退吗)/u.test(question)
+}
+
 export function formatLabel(format?: Format): string {
   if (format === 'online') return '线上'
   if (format === 'offline') return '线下'
@@ -169,7 +196,7 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
   const question = input.question.trim()
   const trail = topicTrail(input, question)
   const topicQuestion = trail[0] ?? question
-  const previous = input.history.at(-1)?.answer?.attachmentEvidence
+  const previous = previousTaskTurn(input.history)?.answer?.attachmentEvidence
   const inherited = !input.attachment && attachment && previous?.attachmentId === attachment.attachmentId
     ? previous.effectiveConditions : undefined
   const earlierConditions: Conditions = { campus: inherited?.campus ?? attachment?.fields?.campus,
@@ -193,7 +220,9 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
   const original = getConditions(topicQuestion)
   const intent = isActualRecord(question) || isActualRecord(topicQuestion) ? 'actual_record'
     : scene === 'trial' && asksTrialRule(topicQuestion, original.campus) ? 'trial_rule'
-      : scene === 'trial' && asksTrialChecklist(topicQuestion) ? 'trial_checklist' : 'method'
+      : scene === 'trial' && asksTrialChecklist(topicQuestion) ? 'trial_checklist'
+        : scene === 'refund' && asksRefundCase(topicQuestion) ? 'refund_case' : 'method'
+  const refundStage = intent === 'refund_case' ? trail.map(readRefundStage).findLast(Boolean) : undefined
   const format = formatLabel(conditions.format)
   let searchQuestion = topicQuestion
   if (original.campus && conditions.campus && original.campus !== conditions.campus) {
@@ -212,6 +241,10 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
     question,
     topicQuestion,
     asksWhetherCanBook: intent === 'trial_rule' && bookingQuestion.test(topicQuestion),
+    ...(refundStage ? { refundStage } : {}),
+    ...(trail.length > 1 && isUnknownReply(question) ? { cannotSupplyDetails: true } : {}),
+    ...(trail.length === 1 && !input.attachment && (isConditionReply(question) || isRefundStageReply(question))
+      ? { hasOrphanedConditions: true } : {}),
     ...conditions,
     ...(correctedCampus || correctedFormat ? { correctedFrom: { campus: correctedCampus, format: correctedFormat } } : {}),
     primaryQuery: [searchQuestion, trialAliases, ...details.filter((value) => !searchQuestion.includes(value))].filter(Boolean).join(' '),

@@ -58,7 +58,8 @@ export type UsedMemory = { id: string; text: string; kind: "preference" | "fact"
 
 export type RunAnswer = {
   id: string;
-  kind: "answered" | "needs_more_info" | "insufficient" | "needs_verification" | "attachment_read";
+  kind: "answered" | "needs_more_info" | "insufficient" | "needs_verification" | "attachment_read" | "conversation";
+  conversationMode?: "social" | "general" | "draft";
   title: string;
   steps: string[];
   followUp?: string;

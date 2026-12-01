@@ -3,7 +3,7 @@ import type { AgentResult } from '../contracts.js'
 import { trialChecklistFields } from './checklist.js'
 import { formatLabel } from './context.js'
 import type { AgentContext } from './context.js'
-import { approvalSteps, preparationSteps } from './evidence.js'
+import { approvalSteps, potentialApprovalScenarios, preparationSteps } from './evidence.js'
 import type { EvidenceStep } from './evidence.js'
 import type { ModelClient } from './model-client.js'
 import type { SearchMatch } from './retrieval.js'
@@ -58,13 +58,6 @@ function verifySelection(value: unknown, candidates: EvidenceStep[]): EvidenceSt
   return [...selected]
 }
 
-function nextQuestion(context: AgentContext): string | undefined {
-  if (!context.campus && !context.format) return '请补充校区，以及这次是线上还是线下试听。'
-  if (!context.campus) return '请补充这次试听适用的校区。'
-  if (!context.format) return '请补充这次试听是线上还是线下。'
-  return undefined
-}
-
 export function verificationAnswer(question: string): AgentResult {
   const records = /退款|退费|到账/.test(question) ? '退款申请及审批记录'
     : /试听|预约|约上|约好/.test(question) ? '试听预约记录'
@@ -99,20 +92,31 @@ function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], prepara
   }
 
   const applicable = required ?? (context.asksWhetherCanBook ? allowsDirectBooking : direct)
-  if (applicable) {
+  const potential = (!context.campus || !context.format) ? passages.flatMap((hit) => potentialApprovalScenarios(context, hit)) : []
+  const possibleDifferences = applicable ? potential.filter((step) => step.approval !== applicable.approval
+    || (context.asksWhetherCanBook && step.allowsDirectBooking !== applicable.allowsDirectBooking)) : potential
+  if (applicable && !possibleDifferences.length) {
     const title = required ? '试听安排前需要审批' : applicable.allowsDirectBooking ? '试听可直接安排' : '试听安排前无需审批'
     return makeAnswer('answered', title, [applicable, ...preparation], passages)
   }
 
-  const followUp = nextQuestion(context)
-  if (followUp) {
-    const clarifications = []
-    if (!context.campus) clarifications.push({ id: 'campus', label: '填写校区', fill: '校区：' })
-    if (!context.format) clarifications.push(
-      { id: 'online', label: '线上试听', fill: '线上试听' },
-      { id: 'offline', label: '线下试听', fill: '线下试听' },
-    )
-    return { ...makeAnswer('needs_more_info', '确认试听适用条件', preparation, passages), followUp, clarifications }
+  if (!context.campus || !context.format) {
+    if (context.cannotSupplyDetails) {
+      const alternatives = possibleDifferences.filter((step, index, steps) => steps.findIndex((other) =>
+        other.label === step.label && other.quote === step.quote) === index).slice(0, 2)
+        .map((step) => ({ ...step, displayText: `如果是${step.label}，对应条款写的是「${step.quote}」` }))
+      return makeAnswer('insufficient', '先核实这次试听的适用条件', [...alternatives, ...preparation], passages, [
+        '可以先核对准备项。请通过预约申请或负责教务核实校区和试听形式，再确认能否直接安排。',
+      ])
+    }
+    const askForFormat = !context.format && (Boolean(context.campus) || (possibleDifferences.length > 0
+      && possibleDifferences.every(({ missingCampus, missingFormat }) => !missingCampus && missingFormat)))
+    const followUp = askForFormat ? '请补充这次试听是线上还是线下。' : '请补充这次试听适用的校区。'
+    const reason = askForFormat ? '试听形式会影响适用的审批要求。' : '需要用校区核对该次试听适用的审批要求。'
+    const clarifications = askForFormat ? [
+      { id: 'online', label: '线上试听', fill: '线上试听' }, { id: 'offline', label: '线下试听', fill: '线下试听' },
+    ] : [{ id: 'campus', label: '填写校区', fill: '校区：' }]
+    return { ...makeAnswer('needs_more_info', '确认试听适用条件', preparation, passages, [reason]), followUp, clarifications }
   }
 
   const scenario = `${context.campus}${formatLabel(context.format)}试听`
@@ -122,6 +126,29 @@ function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], prepara
   }
   return makeAnswer('insufficient', '缺少适用的试听审批依据', preparation, passages,
     [`现有资料未确认${scenario}的具体规则，无法判断能否直接安排。请向该校区负责教务核实现行审批口径。`])
+}
+
+function refundCaseAnswer(context: AgentContext, passages: SearchMatch[], candidates: EvidenceStep[]): AgentResult {
+  const preparation = candidates.filter(({ quote }) => /核对|准备|查验|查看|记录|询问|收集/u.test(quote)
+    && !/到账|应退|可退|不可退|能退|不能退|不予退|无需审批|允许退|退费比例|承诺/u.test(quote)).slice(0, 4)
+  if (context.refundStage || context.cannotSupplyDetails) {
+    const nextStep = context.refundStage === 'submitted'
+      ? '既然已经提交，先请负责岗位核对申请、审批和处理记录，再确认能否答复家长。'
+      : '先核对退费申请是否已提交；如尚未提交，向负责岗位确认申请依据和需要准备的材料。'
+    return makeAnswer('insufficient', '退费处理方向', preparation, passages, [
+      nextStep, '这笔退费能否办理仍需核对适用制度和申请依据。',
+    ])
+  }
+  return {
+    ...makeAnswer('needs_more_info', '先确认退费申请阶段', preparation, passages, [
+      '是否已经提交决定了下一步是补材料，还是核对已有申请的处理情况。',
+    ]),
+    followUp: '这笔退费已经提交申请了吗？',
+    clarifications: [
+      { id: 'refund-not-submitted', label: '还没提交', fill: '还没提交申请' },
+      { id: 'refund-submitted', label: '已经提交', fill: '已经提交申请' },
+    ],
+  }
 }
 
 function describeCorrection(context: AgentContext): string | undefined {
@@ -146,6 +173,7 @@ export async function generateAnswer(
     if (correction) result.steps.push(correction)
     return result
   }
+  if (context.intent === 'refund_case') return refundCaseAnswer(context, passages, candidates)
   if (context.intent === 'trial_checklist') {
     const fields = trialChecklistFields(candidates)
     if (fields.length) return makeAnswer('answered', '预约前核对表（空白）', fields, passages)

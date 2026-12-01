@@ -4,6 +4,7 @@ import { useId, useState } from 'react'
 interface ActionDraftBarProps {
   copied: boolean
   onCopy: () => void
+  copyLabel?: string
   onFeedback?: () => void
   draft?: string
   onDraftChange?: (value: string) => void
@@ -11,7 +12,7 @@ interface ActionDraftBarProps {
   onCandidate?: () => void
 }
 
-export function ActionDraftBar({ copied, onCopy, onFeedback, draft, onDraftChange, onCopyDraft, onCandidate }: ActionDraftBarProps) {
+export function ActionDraftBar({ copied, onCopy, copyLabel = '复制清单', onFeedback, draft, onDraftChange, onCopyDraft, onCandidate }: ActionDraftBarProps) {
   const [open, setOpen] = useState(false)
   const draftId = useId()
   const evidenceHintId = useId()
@@ -22,7 +23,7 @@ export function ActionDraftBar({ copied, onCopy, onFeedback, draft, onDraftChang
     <>
       <div className="answer-actions" role="group" aria-label="回答操作">
         <button className="button-secondary" type="button" data-copied={copied} onClick={onCopy}>
-          <CopyIcon size={16} aria-hidden="true" />{copied ? '已复制' : '复制清单'}
+          <CopyIcon size={16} aria-hidden="true" />{copied ? '已复制' : copyLabel}
         </button>
         {draft !== undefined && (
           <>

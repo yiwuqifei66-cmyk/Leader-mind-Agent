@@ -1,4 +1,5 @@
-export type AnswerKind = 'answered' | 'needs_more_info' | 'insufficient' | 'needs_verification' | 'attachment_read'
+export type AnswerKind = 'answered' | 'needs_more_info' | 'insufficient' | 'needs_verification' | 'attachment_read' | 'conversation'
+export type ConversationMode = 'social' | 'general' | 'draft'
 
 export type SearchConditions = { campus?: string; format?: 'online' | 'offline' }
 export type KnowledgeScope = {
@@ -50,6 +51,7 @@ export interface AgentInput {
 
 export interface AgentResult {
   kind: AnswerKind
+  conversationMode?: ConversationMode
   title: string
   steps: string[]
   followUp?: string
@@ -67,6 +69,10 @@ export interface AgentAdapter {
 
 export type Answer = Omit<AgentResult, 'referenceIds' | 'excerpts' | 'usedMemoryIds'> & {
   id: string; citations: Citation[]; usedMemories?: MemoryContextItem[]
+}
+
+export function isSocialAnswer(answer?: Answer): boolean {
+  return answer?.kind === 'conversation' && answer.conversationMode === 'social'
 }
 export type ApiError = { code: string; message: string }
 

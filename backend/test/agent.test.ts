@@ -147,7 +147,7 @@ test('distinguishes no material, missing campus-specific evidence, and an actual
   assert.match(actual.steps.join('\n'), /试听预约记录/)
   assert.equal(calls.length, 2)
 
-  const noEvidence = await ask('火星移民怎么做？')
+  const noEvidence = await ask('教务排班怎么做？')
   assert.equal(noEvidence.kind, 'insufficient')
   assert.deepEqual(noEvidence.referenceIds, [])
   assert.ok(calls.length <= 4)

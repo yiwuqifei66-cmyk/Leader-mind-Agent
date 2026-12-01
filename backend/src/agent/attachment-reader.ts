@@ -2,6 +2,7 @@ import { decodeAttachmentText } from '../attachment.js'
 import { RequestError } from '../contracts.js'
 import type { AgentInput, AgentResult, AttachmentEvidence, AttachmentExcerpt, AttachmentInput } from '../contracts.js'
 import { getCampus, isConditionReply } from './context.js'
+import { isUnknownReply, isVagueRequest, previousTaskTurn } from './dialogue.js'
 import type { ModelClient } from './model-client.js'
 
 const imageSchema = {
@@ -19,9 +20,10 @@ const attachmentReadingQuestion = /(?:文件|附件|图|文档|截图).{0,20}(?:
 
 export function activeAttachment(input: AgentInput): AttachmentInput | undefined {
   if (input.attachment) return input.attachment
-  const lastAnswer = input.history.at(-1)?.answer
+  const lastAnswer = previousTaskTurn(input.history)?.answer
   if (referenceToAttachment.test(input.question) || pointsToCase.test(input.question)
-    || (lastAnswer?.attachmentEvidence && isConditionReply(input.question))) return input.previousAttachment
+    || (lastAnswer?.attachmentEvidence && (isConditionReply(input.question) || isUnknownReply(input.question)
+      || isVagueRequest(input.question)))) return input.previousAttachment
   return undefined
 }
 
