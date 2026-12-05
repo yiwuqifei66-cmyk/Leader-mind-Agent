@@ -1,10 +1,10 @@
 # Leader 智能体协作开发交接
 
-2026-12-01 · 开发基线 `docs/initial-project-planning`，代码提交 `d67b8b7`
+2026-12-05 更新提示 · 开发分支 `docs/initial-project-planning`；活页进度与切片以 [项目进度](PROGRESS.md) 文首为准，本文其余为 2026-12-01 前后的交接快照（当时基线提交 `d67b8b7`，其后另有团队知识接入等提交）
 
 ## 先确认你打开的是哪个目录
 
-- 正式仓库目录是 `Leader-mind-Agent/`。交接时，本机主工作目录在 `docs/initial-project-planning` 分支，本机 `main` 仍在较早的初始提交。从其他机器接手时，先确认拿到的代码包含 `d67b8b7`，再按本轮分工创建工作分支或独立工作树。
+- 正式仓库目录是 `Leader-mind-Agent/`。本机主工作目录通常在 `docs/initial-project-planning` 分支，本机 `main` 可能仍在较早的初始提交。接手时先看 [项目进度](PROGRESS.md) 文首的提交号与工作区状态，再按本轮分工创建工作分支或独立工作树。
 - 同级的 `Leader-mind-Agent-model-config/` 是旧模型配置工作树，交接时处于分离 HEAD，其提交已包含在上述开发基线。`智能体知识库/` 是学习材料，`研究资料/` 保存开源项目快照。正式开发、测试和提交都在项目仓库内完成。
 - 交接时，正式仓库已有 `.gitignore`、`AGENTS.md` 的本地修改，以及未跟踪的 `docs/ACADEMIC_AFFAIRS_REQUIREMENTS.md`。新一轮操作以自己的 `git status --short --branch` 为准，保留他人的工作。
 
@@ -64,6 +64,6 @@ node --import tsx --test frontend/test/decision-workbench.test.ts
 
 ## 接到任务后怎么协作
 
-1. 先读 [仓库开发规则](../AGENTS.md)、[项目需求](REQUIREMENTS.md)、[现有职责](TEAM.md)和[项目进度](PROGRESS.md)，结合团队给你的具体任务确认范围。现有文档按工作台和 Agent 职责分工。三人协作时，前端、后端与知识、Agent 可以作为对齐任务的边界，具体认领由团队确认。
+1. 先读 [当前范围](SCOPE.md)、[项目进度](PROGRESS.md) 文首、[共识日志](DECISIONS.md)、[仓库开发规则](../AGENTS.md)、[项目需求](REQUIREMENTS.md)和[现有职责](TEAM.md)，结合具体任务确认范围。现有文档按工作台和 Agent 职责分工。多窗口时一窗只认领一条切片。三人协作时，前端、后端与知识、Agent 可以作为对齐任务的边界，具体认领由团队确认。
 2. 每项开发先明确改哪个模块、会影响谁、用什么样例验收。工作台负责页面、会话、任务状态与资料服务，Agent 负责模型、补问、证据选择和输出。涉及共享接口、权限或持久化时，由相关负责人先对齐字段、错误与状态，再用同一组模拟或脱敏样例联调。
 3. 使用独立分支或工作树，提交范围聚焦本次任务，保留其他成员的本地改动。演示和测试使用模拟或脱敏资料，真实业务资料、模型密钥和本地数据库留在各自环境。提交前按改动范围验证并更新进度，区分实现完成、联调通过和业务验收。

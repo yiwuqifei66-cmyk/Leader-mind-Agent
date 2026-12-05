@@ -3,3 +3,4 @@ dist/
 *.local
 *.log
 .data/
+/docs/AGENT_ARCHITECTURE.local.md
