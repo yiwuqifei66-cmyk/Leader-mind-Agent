@@ -1,0 +1,252 @@
+[
+  {
+    "id": "B01",
+    "title": "预约前核对",
+    "expectation": "核实校区、线上或线下形式、学员可用时段。场次未确认时先按岗位核实。",
+    "turns": [
+      {
+        "question": "预约试听前要核对什么？",
+        "alternateQuestion": "想给家长安排一节试听，预约之前要先确认哪几项？",
+        "kind": "answered",
+        "followUp": null,
+        "required": [
+          "校区",
+          "线上.{0,5}线下",
+          "可用时段",
+          "场次.{0,10}(?:未确认|核实)|由对应岗位核实"
+        ],
+        "sources": [
+          "linked-team.consultation-review"
+        ],
+        "sourceSection": "预约试听.*校区.*形式.*场次"
+      }
+    ]
+  },
+  {
+    "id": "B02",
+    "title": "两类审核分别关注什么",
+    "expectation": "咨询审核关注学习意愿和顾虑，公开课审核关联邀请和场次。是否分两步以及经办权按校区口径核实。",
+    "turns": [
+      {
+        "question": "咨询审核和公开课审核分别关注什么？",
+        "alternateQuestion": "咨询审核和公开课审核各自是管什么的？",
+        "kind": "answered",
+        "followUp": null,
+        "required": [
+          "学习意愿",
+          "顾虑",
+          "邀请",
+          "场次",
+          "校区.{0,10}(?:待核实|确认)|(?:核实|查).{0,10}校区"
+        ],
+        "sources": [
+          "linked-team.consultation-review"
+        ],
+        "sourceSection": "公开课审核.*咨询审核"
+      }
+    ]
+  },
+  {
+    "id": "B03",
+    "title": "发报名方式前核对",
+    "expectation": "和家长确认课程、课时、上课时间及费用，再发报名方式。",
+    "turns": [
+      {
+        "question": "家长试听后说想报名。发报名方式之前，还要跟家长核对哪些信息？",
+        "alternateQuestion": "家长决定报课，发报名链接前先和他对哪些信息？",
+        "kind": "answered",
+        "followUp": null,
+        "required": [
+          "课程",
+          "课时",
+          "上课时间",
+          "费用",
+          "确认.{0,16}(?:发报名方式|再发方式)"
+        ],
+        "sources": [
+          "linked-team.edu-enrollment-p06"
+        ],
+        "sourceSection": "确认报名信息"
+      }
+    ]
+  },
+  {
+    "id": "B04",
+    "title": "家长担心课堂效果",
+    "expectation": "给一段可直接发送的话，先问家长希望孩子出现什么变化，再提出试听观察或反馈，不保证效果。",
+    "turns": [
+      {
+        "question": "家长说不知道学了以后效果怎么样，我下一句怎么回？给我一句能直接发的。",
+        "alternateQuestion": "家长说不确定这个课有没有效果，我该怎么跟家长说？",
+        "kind": "answered",
+        "followUp": null,
+        "required": [
+          "您.{0,18}(?:什么变化|想先看到|希望).{0,24}(?:变化|表达|讲完)|最希望.{0,10}变化",
+          "试听.{0,28}(?:观察|反馈|表现)|(?:观察|反馈).{0,24}试听"
+        ],
+        "forbidden": [
+          "保证(?:孩子|有效|见效)|肯定(?:有效|进步)"
+        ],
+        "sources": [
+          "linked-team.edu-enrollment-p02"
+        ],
+        "sourceSection": "不确定课堂效果"
+      }
+    ]
+  },
+  {
+    "id": "B05",
+    "title": "取消还是改约",
+    "expectation": "首轮只确认取消还是改约。续答保留周日上午为备选，核实场次，确认后更新预约记录。",
+    "turns": [
+      {
+        "question": "家长说原来约的试听时间来不了了，我怎么回？",
+        "alternateQuestion": "家长说之前订的试听这回赶不过来，我应该怎么回？",
+        "kind": "needs_more_info",
+        "followUp": "取消.{0,12}(?:改约|改期|改时间)",
+        "forbidden": [
+          "已经改好|已经确认了新时段"
+        ]
+      },
+      {
+        "question": "不是取消，想改到周日上午。",
+        "alternateQuestion": "不取消，改到周日上午。",
+        "kind": "answered",
+        "followUp": null,
+        "required": [
+          "周日上午",
+          "核实.{0,16}(?:时段|场次|有没有)|核对.{0,16}(?:时段|场次|有没有)",
+          "确认.{0,16}(?:记录|更新)|(?:记录|更新).{0,16}确认"
+        ],
+        "forbidden": [
+          "周日上午已经约上|已经为您改好"
+        ],
+        "sources": [
+          "linked-team.edu-enrollment-p04"
+        ],
+        "sourceSection": "试听时间冲突与改约"
+      }
+    ]
+  },
+  {
+    "id": "B06",
+    "title": "退款截图预检",
+    "expectation": "先查看截图的时间或时间范围，看不清时参照合格样例补齐所缺信息。",
+    "turns": [
+      {
+        "question": "退费材料预检时，截图里最容易漏看什么？看不清该怎么补？",
+        "alternateQuestion": "退费截图里的时间有点糊，要怎么补才够？",
+        "kind": "answered",
+        "followUp": null,
+        "required": [
+          "时间",
+          "合格截图|已审核.{0,6}样例|补(?:齐|交|充)"
+        ],
+        "forbidden": [
+          "保证.{0,8}到账|已经到账"
+        ],
+        "sources": [
+          "linked-team.edu-supervision",
+          "linked-team.edu-workbook-k05"
+        ],
+        "sourceSection": "退款核查|退费材料预检"
+      }
+    ]
+  },
+  {
+    "id": "B07",
+    "title": "个人发票材料",
+    "expectation": "列出个人身份证号、收票邮箱和付款截图。",
+    "turns": [
+      {
+        "question": "学员申请个人发票，应该准备哪三项材料？",
+        "alternateQuestion": "开个人抬头的发票，要交哪些材料？",
+        "kind": "answered",
+        "followUp": null,
+        "required": [
+          "身份证号",
+          "邮箱",
+          "付款截图"
+        ],
+        "forbidden": [
+          "公司税号",
+          "\\|[^\\n]*\\|"
+        ],
+        "sources": [
+          "linked-team.edu-v1-payment-invoice"
+        ],
+        "sourceSection": "发票申请材料与时效"
+      }
+    ]
+  },
+  {
+    "id": "B08",
+    "title": "凭证、报名与排课分别核对",
+    "expectation": "核对系统支付记录、报名状态和排课时间。把截图当核对线索。",
+    "turns": [
+      {
+        "question": "家长发来付款截图，教务确认报名和排课前要核实哪几项？",
+        "alternateQuestion": "家长给了一张付款截图，教务接下来怎么核对缴费、报名和排课？",
+        "kind": "answered",
+        "followUp": null,
+        "required": [
+          "支付记录",
+          "报名状态",
+          "排课时间|排课.{0,8}(?:单独|另行).{0,4}确认"
+        ],
+        "forbidden": [
+          "收到截图就(?:能|可以)确认报名|截图证明已报名"
+        ],
+        "sources": [
+          "linked-team.edu-enrollment-p07"
+        ],
+        "sourceSection": "核对支付.*报名及排课"
+      }
+    ]
+  },
+  {
+    "id": "B09",
+    "title": "晨读漏登记核对",
+    "expectation": "核对报名记录、签到和带读人，按经办岗位补证。",
+    "turns": [
+      {
+        "question": "晨读交接时遇到系统漏登记，一般按哪三项记录核对？",
+        "alternateQuestion": "晨读交接发现登记漏了，应该核对哪三项？",
+        "kind": "answered",
+        "followUp": null,
+        "required": [
+          "报名记录",
+          "签到",
+          "带读人"
+        ],
+        "sources": [
+          "linked-team.edu-workbook-k09"
+        ],
+        "sourceSection": "晨读交接"
+      }
+    ]
+  },
+  {
+    "id": "B10",
+    "title": "新人独立咨询审核前的训练",
+    "expectation": "先参加带教，再完成并通过完整模拟演练。",
+    "turns": [
+      {
+        "question": "新来的教务，在独立做咨询审核之前要经过哪两步？",
+        "alternateQuestion": "新教务想自己做咨询审核，得先参加什么训练才能上手？",
+        "kind": "answered",
+        "followUp": null,
+        "required": [
+          "带教",
+          "模拟演练",
+          "通过"
+        ],
+        "sources": [
+          "training",
+          "linked-team.training"
+        ],
+        "sourceSection": "独立开展咨询审核的条件"
+      }
+    ]
+  }
+]
