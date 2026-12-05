@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { AgentAdapter } from '../contracts.js'
+import { isLinkedKnowledgeId } from '../team-knowledge.js'
 import { generateAnswer, verificationAnswer } from './answer.js'
 import { activeAttachment, attachmentAnswer, readAttachment, readsAttachmentDirectly } from './attachment-reader.js'
 import { isConditionReply, prepareContext } from './context.js'
@@ -7,9 +8,11 @@ import { answerConversation, businessDraft, isDraftRequest, previousTaskTurn, ro
 import type { ModelClient } from './model-client.js'
 import { applyPersonalMemory } from './personal-memory.js'
 import { retrieveEvidence } from './retrieval.js'
-import type { Search, SearchMatch } from './retrieval.js'
+import type { EvidenceRanker, Search, SearchMatch } from './retrieval.js'
 
-export function createAcademicAgent(options: { search: Search; model?: ModelClient; chunkDelay?: number }): AgentAdapter {
+export function createAcademicAgent(options: {
+  search: Search; model?: ModelClient; chunkDelay?: number; rankEvidence?: EvidenceRanker
+}): AgentAdapter {
   return {
     async generate(input, onDelta, signal, onPhase) {
       signal.throwIfAborted()
@@ -22,18 +25,19 @@ export function createAcademicAgent(options: { search: Search; model?: ModelClie
       const previous = input.attachment ? undefined : previousTaskTurn(input.history)?.answer?.attachmentEvidence
       const observed = attachment ? await readAttachment(attachment, input.question, options.model, signal, previous) : undefined
       const context = prepareContext(input, observed)
-      const route = routeConversation(context, Boolean(observed))
+      const route = routeConversation(context, Boolean(observed), Boolean(options.rankEvidence))
       const direct = observed && context.intent !== 'actual_record' && (readsAttachmentDirectly(input.question, context.intent)
         || (context.intent === 'method' && isConditionReply(input.question)))
       let passages: SearchMatch[] = []
       if (route === 'business' && context.intent !== 'actual_record' && !direct) {
         onPhase?.('retrieving')
-        passages = await retrieveEvidence(context, options.search, input.runId, signal, () => onPhase?.('checking_scope'))
+        passages = await retrieveEvidence(context, options.search, input.runId, signal, () => onPhase?.('checking_scope'), options.rankEvidence)
       }
+      const answerModel = passages.some(({ documentId }) => isLinkedKnowledgeId(documentId)) ? undefined : options.model
       onPhase?.('composing')
       const answer = route !== 'business' ? await answerConversation(route, context, input, options.model, signal)
         : context.intent === 'actual_record' ? verificationAnswer(context.topicQuestion)
-        : observed && direct ? attachmentAnswer(observed) : await generateAnswer(context, passages, options.model, signal)
+        : observed && direct ? attachmentAnswer(observed) : await generateAnswer(context, passages, answerModel, signal)
       if (route === 'business' && answer.kind !== 'attachment_read' && isDraftRequest(context.question)) {
         const draft = businessDraft(context)
         if (draft) answer.steps.unshift(`给家长的回复草稿：${draft}`)

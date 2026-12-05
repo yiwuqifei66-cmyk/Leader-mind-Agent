@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createAcademicAgent } from './agent/index.js'
-import type { SearchMatch } from './agent/retrieval.js'
+import type { EvidenceRanker, SearchMatch } from './agent/retrieval.js'
 import { RequestError } from './contracts.js'
 import type { AgentAdapter, AgentResult, Answer, Citation, Run, RunTraceStep, SearchConditions, TracePhase } from './contracts.js'
 import type { KnowledgeStore } from './knowledge.js'
@@ -41,13 +41,17 @@ export class RunService {
 
   constructor(
     private readonly store: WorkbenchStore,
-    private readonly knowledge: KnowledgeStore,
+    private readonly knowledge: Pick<KnowledgeStore, 'search' | 'preview'>,
     private readonly memory: PersonalMemory,
-    options: { agent?: AgentAdapter; models: ModelCatalog; chunkDelay?: number; onError: (error: unknown, runId: string) => void },
+    options: {
+      agent?: AgentAdapter; models: ModelCatalog; chunkDelay?: number; rankEvidence?: EvidenceRanker
+      onError: (error: unknown, runId: string) => void
+    },
   ) {
     this.models = options.models
     this.agents = new Map(this.models.choices.map(({ id, client }) => [id, options.agent ?? createAcademicAgent({
-      search: (runId, query, _signal, conditions) => this.search(runId, query, conditions), model: client, chunkDelay: options.chunkDelay,
+      search: (runId, query, _signal, conditions) => this.search(runId, query, conditions),
+      model: client, chunkDelay: options.chunkDelay, rankEvidence: options.rankEvidence,
     })]))
     this.onError = options.onError
   }

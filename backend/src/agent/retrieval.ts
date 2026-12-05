@@ -6,6 +6,7 @@ import { approvalSteps, fitsKnownScope, potentialApprovalScenarios, preparationS
 
 export type SearchMatch = KnowledgePassage & { referenceId: string }
 export type Search = (runId: string, query: string, signal: AbortSignal, conditions?: SearchConditions) => SearchMatch[] | Promise<SearchMatch[]>
+export type EvidenceRanker = (matches: readonly SearchMatch[], query: string) => SearchMatch[]
 
 const sceneEvidence = {
   trial: /(?:预约|安排|线上|线下)试听|试听(?:预约|前|条件|名额|核对|审批)|咨询审核/,
@@ -42,7 +43,7 @@ function matchScore(context: AgentContext, hit: SearchMatch): number {
 }
 
 export async function retrieveEvidence(context: AgentContext, search: Search, runId: string, signal: AbortSignal,
-  onScopeCheck?: () => void) {
+  onScopeCheck?: () => void, rankEvidence?: EvidenceRanker) {
   const hits = new Map<string, { hit: SearchMatch; score: number }>()
   const conditions = { ...(context.campus ? { campus: context.campus } : {}), ...(context.format ? { format: context.format } : {}) }
 
@@ -76,6 +77,7 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
     || (context.scene !== 'general' && !firstHits.some(({ score }) => score >= 3))
   if (shouldRephrase && context.fallbackQuery !== context.primaryQuery) await collect(context.fallbackQuery)
 
-  return [...hits.values()].sort((left, right) => right.score - left.score
+  const matches = [...hits.values()].sort((left, right) => right.score - left.score
     || Number(right.hit.status === 'reviewed') - Number(left.hit.status === 'reviewed')).map(({ hit }) => hit)
+  return rankEvidence ? rankEvidence(matches, context.topicQuestion) : matches
 }

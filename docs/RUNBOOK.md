@@ -12,6 +12,19 @@ npm run dev
 
 浏览器打开 `http://127.0.0.1:5173/`，后端默认在 `http://127.0.0.1:3001/` 提供 API。开发时由前端代理 API 请求。在启动进程的 PowerShell 窗口按 `Ctrl+C` 停止。
 
+### 接入本地团队知识库
+
+在原项目根目录设置两个团队知识库路径。若团队模块尚未构建，在团队仓库执行 `npm run build -w @leader/knowledge`。
+
+```powershell
+$env:WORKBENCH_PORT = '3101'
+$env:WORKBENCH_TEAM_KNOWLEDGE_MODULE = (Resolve-Path '../Leaderagent-frontend-pr/packages/knowledge/dist/index.js').Path
+$env:WORKBENCH_TEAM_KNOWLEDGE_DB_PATH = (Resolve-Path '../Leaderagent-frontend-pr/.data/academic-unified/preview.sqlite').Path
+npm run dev
+```
+
+访问 `http://127.0.0.1:5173/`，在知识库中查找团队资料。前端默认端口可用 `WORKBENCH_UI_PORT` 调整。后端启动时读取团队库的 SQLite 快照，源数据库保持只读。更换资料库或同步源库的更新后需要重启原版后端。供本地匿名工作台接入的资料应已经整理为可共享的版本，业务原件及员工会话库单独保管。待核资料可浏览和作参考，正式办理由适用的已审核资料支持。
+
 ## 本地配置
 
 | 环境变量 | 用途 |

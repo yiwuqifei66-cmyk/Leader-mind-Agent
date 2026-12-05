@@ -14,6 +14,7 @@ import { ModelCatalog } from './model-catalog.js'
 import { documentLimit, PersonalKnowledge } from './personal-knowledge.js'
 import { PersonalMemory, type MemoryExtractor } from './personal-memory.js'
 import { RunService } from './run-service.js'
+import { isLinkedKnowledgeId, type TeamKnowledge } from './team-knowledge.js'
 import { notFound, WorkbenchStore } from './workbench-store.js'
 
 const sessionCookie = 'leader_session'
@@ -105,6 +106,7 @@ export interface AppOptions {
   chunkDelay?: number
   logger?: boolean
   memoryExtractor?: MemoryExtractor
+  teamKnowledge?: TeamKnowledge
 }
 
 export function createApp(options: AppOptions = {}) {
@@ -114,9 +116,25 @@ export function createApp(options: AppOptions = {}) {
     bodyLimit: 64 * 1024,
   })
   const db = options.db ?? openDatabase()
-  const knowledge = new KnowledgeStore(db)
+  const localKnowledge = new KnowledgeStore(db)
+  const team = options.teamKnowledge
+  const knowledge: Pick<KnowledgeStore, 'search' | 'preview' | 'isCurrent'> = {
+    search(query, conditions, owner) {
+      const local = localKnowledge.search(query, conditions, owner)
+      if (!team) return local
+      return team.rank([...team.search(query, conditions), ...local], query)
+    },
+    preview(documentId, version, passageId, owner) {
+      return isLinkedKnowledgeId(documentId) ? team?.preview(documentId, version, passageId) ?? null
+        : localKnowledge.preview(documentId, version, passageId, owner)
+    },
+    isCurrent(documentId, version) {
+      return isLinkedKnowledgeId(documentId) ? team?.isCurrent(documentId, version) ?? false
+        : localKnowledge.isCurrent(documentId, version)
+    },
+  }
   const store = new WorkbenchStore(db)
-  const personalKnowledge = new PersonalKnowledge(db, knowledge)
+  const personalKnowledge = new PersonalKnowledge(db, localKnowledge)
   const models = options.models ?? new ModelCatalog(options.model
     ? [{ id: 'configured', label: '已配置模型', client: options.model }]
     : [])
@@ -126,6 +144,7 @@ export function createApp(options: AppOptions = {}) {
     agent: options.agent,
     models,
     chunkDelay: options.chunkDelay,
+    rankEvidence: team ? (passages, query) => team.rank(passages, query) : undefined,
     onError(error, runId) {
       app.log.warn({ runId, code: error instanceof RequestError ? error.code : 'AGENT_FAILED' }, 'Run ended early')
     },
@@ -151,6 +170,7 @@ export function createApp(options: AppOptions = {}) {
     await Promise.all([runs.stop(), memory.stop()])
   })
   if (!options.db) app.addHook('onClose', async () => db.close())
+  if (team) app.addHook('onClose', async () => team.close())
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof RequestError) {
@@ -307,13 +327,23 @@ export function createApp(options: AppOptions = {}) {
       scope: preview.scope ?? { campus: { kind: 'unknown' }, format: 'unknown' } }
   })
 
-  app.get('/api/knowledge/documents', (request) => ({ documents: personalKnowledge.list(requireSession(request, store)) }))
+  app.get('/api/knowledge/documents', (request) => ({
+    documents: [...personalKnowledge.list(requireSession(request, store)), ...(team?.list() ?? [])],
+  }))
   app.post('/api/knowledge/documents', { bodyLimit: documentLimit }, (request, reply) => {
     const owner = requireSession(request, store)
     return reply.code(201).send(personalKnowledge.upload(owner, objectField(request.query, 'fileName'), request.body))
   })
-  app.get('/api/knowledge/documents/:id', (request) => personalKnowledge.detail(requireSession(request, store),
-    identifier(objectField(request.params, 'id'), '文档编号')))
+  app.get('/api/knowledge/documents/:id', (request) => {
+    const owner = requireSession(request, store)
+    const id = identifier(objectField(request.params, 'id'), '文档编号')
+    if (!isLinkedKnowledgeId(id)) return personalKnowledge.detail(owner, id)
+    const requested = objectField(request.query, 'version')
+    const version = requested === undefined ? undefined : identifier(requested, '文档版本')
+    const document = team?.detail(id, version)
+    if (!document) throw notFound()
+    return document
+  })
   app.post('/api/knowledge/documents/:id/retry', (request) => personalKnowledge.retry(requireSession(request, store),
     identifier(objectField(request.params, 'id'), '文档编号')))
   app.delete('/api/knowledge/documents/:id', (request) => personalKnowledge.remove(requireSession(request, store),

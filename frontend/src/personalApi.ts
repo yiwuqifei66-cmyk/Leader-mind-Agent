@@ -7,6 +7,7 @@ export interface KnowledgeDocument {
   name: string
   visibility: 'personal' | 'team'
   status: 'processing' | 'ready' | 'failed'
+  reviewStatus?: 'sample' | 'reviewed'
   version: string | number
   passageCount: number
   updatedAt: string
@@ -17,6 +18,7 @@ export type KnowledgePassage = Pick<CitationPreview, 'passageId' | 'section' | '
 export type KnowledgeDetail = KnowledgeDocument & { passages: KnowledgePassage[] }
 export type KnowledgeMatch = KnowledgePassage & Pick<CitationPreview, 'documentId' | 'version' | 'title'> & {
   visibility?: KnowledgeDocument['visibility']
+  status?: KnowledgeDocument['reviewStatus']
 }
 
 export interface MemorySettings {
@@ -68,7 +70,9 @@ export const knowledgeApi = {
   upload: (file: File) => request<KnowledgeDocument>(`${knowledge}?${new URLSearchParams({ fileName: file.name })}`, {
     method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
   }),
-  detail: (id: string, signal?: AbortSignal) => request<KnowledgeDetail>(`${knowledge}/${segment(id)}`, { signal }),
+  detail: (id: string, signal?: AbortSignal, version?: string | number) => request<KnowledgeDetail>(
+    `${knowledge}/${segment(id)}${version === undefined ? '' : `?${new URLSearchParams({ version: String(version) })}`}`, { signal },
+  ),
   search: (query: string, signal?: AbortSignal) => request<{ matches: KnowledgeMatch[] }>(
     `/api/knowledge/search?${new URLSearchParams({ q: query })}`, { signal },
   ),

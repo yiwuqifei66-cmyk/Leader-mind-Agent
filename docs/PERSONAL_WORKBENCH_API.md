@@ -6,7 +6,7 @@
 | --- | --- |
 | GET /api/knowledge/documents | 返回 `{documents}`，含本人上传和可见团队资料。 |
 | POST /api/knowledge/documents?fileName=… | 使用 `application/octet-stream` 发送 UTF-8 Markdown 或 TXT。返回资料记录。 |
-| GET /api/knowledge/documents/:id | 返回资料及 `passages`。 |
+| GET /api/knowledge/documents/:id | 返回资料及 `passages`。团队快照资料可带 `version` 定位搜索结果版本。 |
 | POST /api/knowledge/documents/:id/retry | 重试本人导入失败的记录。 |
 | DELETE /api/knowledge/documents/:id | 移除本人的资料，并使引用失效。 |
 | GET /api/knowledge/search?q=… | 返回 `{matches}`。 |
@@ -17,6 +17,8 @@
 | POST /api/memory/jobs/:id/retry | 重试本人的失败任务。 |
 
 资料记录含 `id,title,name,visibility,status,version,passageCount,updatedAt`，失败时含 `error`。可见性为 `personal` 或 `team`，状态为 `processing`、`ready` 或 `failed`。导入上限 256 KiB。同一会话上传同名同内容文件复用原记录。导入失败可重试原件，编码或正文有问题时需修正文件重新上传。个人上传只能作为个人参考，不能建立已审核的业务规则。原有引用预览路径保持不变；资料详情可直接预览可见资料。
+
+团队资料记录可带 `reviewStatus`，取值为 `sample` 或 `reviewed`。搜索命中沿用片段的 `status` 字段。引用继续使用同一组文档编号、版本和片段编号。
 
 记忆记录含 `id,text,kind,scope,status,version,updatedAt,sources`，人工确认后附 `confirmedAt`。类型为 `preference` 或 `fact`，状态为 `active`、`pending` 或 `suspended`。来源含 `kind,quote`，站内消息还返回 `conversationId,messageId`，粘贴还返回 `jobId,sourceId`。链接的消息来源全部失效时暂停使用，用户独立填写的记忆可继续使用。任务含 `id,status,createdAt`，站内来源附 `conversationId`，完成后可附 `summary`，失败时附 `error`。
 

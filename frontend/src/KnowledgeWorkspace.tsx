@@ -11,13 +11,20 @@ import { errorMessage } from './workbenchApi'
 type KnowledgeLocation = { id: string; passageId?: string; version?: string | number }
 
 const documentState = { processing: '处理中', ready: '可用', failed: '导入失败' }
+const reviewState = { sample: '待核样例', reviewed: '已审核' }
 const hasImportInProgress = ({ documents }: { documents: KnowledgeDocument[] }) =>
   documents.some((document) => document.status === 'processing')
 
 type Upload = { id: string; file: File; state: 'uploading' | 'failed'; error?: string }
 
+function knowledgeOrigin(visibility: KnowledgeDocument['visibility'], reviewStatus?: KnowledgeDocument['reviewStatus']) {
+  if (visibility === 'personal') return '个人资料'
+  return reviewStatus ? `团队资料 · ${reviewState[reviewStatus]}` : '团队资料'
+}
+
 function KnowledgePreview({ location, onClose }: { location: KnowledgeLocation; onClose: () => void }) {
-  const load = useCallback((signal: AbortSignal) => knowledgeApi.detail(location.id, signal), [location.id])
+  const load = useCallback((signal: AbortSignal) => knowledgeApi.detail(location.id, signal, location.version),
+    [location.id, location.version])
   const { data, error, loading, reload } = usePersonalResource(load)
   const selectedPassage = useRef<HTMLElement>(null)
 
@@ -31,7 +38,7 @@ function KnowledgePreview({ location, onClose }: { location: KnowledgeLocation; 
       <WorkspaceStatus error={error} onRetry={reload} />
       {data && (
         <div className="grid gap-3 pt-2 text-sm [overflow-wrap:anywhere]">
-          <p className="m-0 text-[var(--subtle)]">{data.name} · 版本 {data.version} · {data.visibility === 'personal' ? '个人资料' : '团队资料'}</p>
+          <p className="m-0 text-[var(--subtle)]">{data.name} · 版本 {data.version} · {knowledgeOrigin(data.visibility, data.reviewStatus)}</p>
           {location.version !== undefined && String(location.version) !== String(data.version) ? (
             <WorkspaceStatus error="搜索结果对应的版本已更新，请重新搜索后查看。" />
           ) : data.passages.length ? data.passages.map((passage) => {
@@ -63,7 +70,7 @@ function KnowledgeSearchResults({ query, onOpen }: { query: string; onOpen: (loc
             <button type="button" onClick={() => onOpen({ id: match.documentId, passageId: match.passageId, version: match.version })}
               className="grid w-full gap-1 rounded-lg border-0 bg-transparent px-2 py-2 text-left hover:bg-[var(--wash)] [overflow-wrap:anywhere]">
               <strong className="text-sm">{match.title} · {match.section}</strong>
-              {match.visibility && <span className="text-xs text-[var(--subtle)]">{match.visibility === 'personal' ? '个人资料' : '团队资料'}</span>}
+              {match.visibility && <span className="text-xs text-[var(--subtle)]">{knowledgeOrigin(match.visibility, match.status)}</span>}
               <span className="line-clamp-2 text-sm text-[var(--subtle)]">{match.text}</span>
             </button>
           </li>
@@ -134,7 +141,10 @@ export function KnowledgeWorkspace() {
                 <FileText className="mt-0.5 shrink-0 text-[var(--accent-strong)]" size={16} aria-hidden="true" />
                 <div>
                   <strong className="text-sm">{document.title}</strong>
-                  <p className="m-0 text-xs text-[var(--subtle)]">{documentState[document.status]} · 版本 {document.version} · {document.passageCount} 段</p>
+                  <p className="m-0 text-xs text-[var(--subtle)]">
+                    {visibility === 'team' && document.reviewStatus ? reviewState[document.reviewStatus] : documentState[document.status]}
+                    {' · 版本 '}{document.version} · {document.passageCount} 段
+                  </p>
                   {document.updatedAt && <p className="m-0 text-xs text-[var(--subtle)]">{displayPersonalDate(document.updatedAt)}</p>}
                   {document.error && <p className="m-0 text-xs text-[var(--warning)]">{document.error}</p>}
                 </div>

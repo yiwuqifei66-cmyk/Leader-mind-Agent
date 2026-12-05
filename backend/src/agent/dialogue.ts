@@ -11,6 +11,7 @@ const capabilities = /^(?:请问)?(?:你是谁|你会什么|你(?:都)?能做什
 const writing = /(?:我(?:该|应该|可以)?|要|帮我)?怎么(?:给[^，。！？]{1,12})?回(?:复)?|怎么(?:和|跟)家长说|(?:写|拟|起草|润色|改写|翻译|措辞).{0,20}(?:回复|文字|段话|消息|邮件|通知|文案|稿|说明|清单)|(?:写|拟|起草|润色|改写|翻译)(?:一|这|上|份|段|封|个)|(?:改得|写得)(?:更)?(?:短|简短|礼貌)|(?:改|缩)短一点|换(?:种|个)语气|写作/u
 const workspaceEvidence = /内部(?:流程|资料|制度)|现行(?:规定|流程|规则)|(?:团队|工作台|个人|我的)资料|(?:我的|我们|查询?|搜索|从|根据).{0,5}知识库|知识库[里中]|(?:上传|导入|保存)的|根据.{0,14}(?:资料|制度|原文)/u
 const grounded = /教务|学员|家长|校区|公司.{0,5}(?:制度|规定|政策|流程)|项目.{0,5}(?:开工|启动|交付)/u
+const linkedOperations = /班型|课时|转课|开票|发票|收款|支付凭证|教学督导|红黄线|转介绍|私域运营|教具抽查/u
 const procedureQuestion = /能否|能不能|行不行|可不可以|(?:是否|能|可以)直接|要不要|需要先|规定|政策|制度|审批|材料|核对什么|核对哪些|办理步骤|已经(?:约|排|退)|到账了吗|进度/u
 const scopeReply = /^(?:这(?:单|件事|个|个事|种情况)|那(?:单|个|件事)|上面(?:这个|那件事)?|刚才(?:这个|说的)?|之前(?:这个|那个)?)(?:呢|怎么办|怎么处理|该怎么办|怎么弄)?[。？！?!.]*$/u
 const vague = /^(?:(?:可以|麻烦|请|能不能)?(?:帮我|替我|给我)?(?:先|继续)?(?:处理|看看|弄|办|做)(?:一?下|下|一下吧|了)?(?:这个|这事|这件事|一下)?|(?:这个|这件事|这单|那这单|那个|这该|下一步|然后)?(?:该)?(?:怎么(?:办|处理|弄|做)|怎么办|怎么办好)|继续|怎么回复?)[吧呀啊\s。！？?!.]*$/u
@@ -24,21 +25,23 @@ export function previousTaskTurn(history: AgentInput['history']) {
   return history.findLast((turn) => !isSocialAnswer(turn.answer))
 }
 
-export function routeConversation(context: AgentContext, hasAttachment: boolean): Route {
+export function routeConversation(context: AgentContext, hasAttachment: boolean, hasTeamKnowledge = false): Route {
   const { question, topicQuestion, intent, scene } = context
   if (!hasAttachment && (greeting.test(question) || thanks.test(question) || capabilities.test(question))) return 'social'
   if (hasAttachment) return 'business'
   if (context.hasOrphanedConditions || isVagueRequest(topicQuestion) || isUnknownReply(topicQuestion)) return 'clarify'
   if (workspaceEvidence.test(topicQuestion)) return 'business'
+  const linkedTopic = hasTeamKnowledge && linkedOperations.test(topicQuestion)
   if (isDraftRequest(question)) {
     const asksForBusinessDecision = question === topicQuestion && (intent === 'actual_record' || intent === 'trial_rule' || intent === 'refund_case')
     const editsSuppliedText = /(?:润色|改写|翻译|缩短)(?:这|上|以下|下|一段|一下)|把.{0,18}(?:改短|改写|翻译)/u.test(question)
-    return asksForBusinessDecision || (!editsSuppliedText && procedureQuestion.test(question) && (scene !== 'general' || grounded.test(question)))
+    return asksForBusinessDecision || (!editsSuppliedText && procedureQuestion.test(question)
+      && (scene !== 'general' || grounded.test(question) || linkedTopic))
       ? 'business' : 'draft'
   }
   if (intent !== 'method') return 'business'
   if (/^(?:咨询|试听|预约试听|这单试听|退费|退款)(?:呢|怎么办|怎么处理|怎么弄)?[。！!?？]*$/u.test(topicQuestion)) return 'clarify'
-  return scene !== 'general' || grounded.test(topicQuestion) ? 'business' : 'general'
+  return scene !== 'general' || grounded.test(topicQuestion) || linkedTopic ? 'business' : 'general'
 }
 
 export function businessDraft(context: AgentContext): string | undefined {

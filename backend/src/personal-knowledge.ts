@@ -7,7 +7,8 @@ import { notFound } from './workbench-store.js'
 export const documentLimit = 256 * 1024
 type Upload = { id: string; owner: string; name: string; bytes: Uint8Array; status: 'processing' | 'ready' | 'failed';
   updatedAt: string; error: string | null; passageCount: number }
-type TeamDocument = { id: string; title: string; name: string; version: string; source: string; passageCount: number }
+type TeamDocument = { id: string; title: string; name: string; version: string; source: string; passageCount: number;
+  reviewStatus: 'sample' | 'reviewed' }
 const uploadFields = 'id, owner, name, bytes, status, updated_at AS updatedAt, error, passage_count AS passageCount'
 
 function describe(upload: Omit<Upload, 'bytes' | 'owner'>) {
@@ -33,7 +34,7 @@ export class PersonalKnowledge {
       FROM personal_knowledge_uploads WHERE owner = ? ORDER BY updated_at DESC, id
     `).all(owner) as Omit<Upload, 'owner' | 'bytes'>[]
     const team = (this.db.prepare(`
-      SELECT d.document_id AS id, d.title, d.title AS name, d.version, d.source,
+      SELECT d.document_id AS id, d.title, d.title AS name, d.version, d.source, d.status AS reviewStatus,
         COUNT(p.row_id) AS passageCount
       FROM knowledge_documents d LEFT JOIN knowledge_passages p ON p.document_id = d.document_id AND p.version = d.version
       WHERE d.owner_session IS NULL AND d.active = 1 AND d.withdrawn = 0
