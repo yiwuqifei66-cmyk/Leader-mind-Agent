@@ -22,6 +22,7 @@ import {
 import { requestsPractice } from './demo'
 import { experienceCandidateEvent } from './actionDraft'
 import type { ExperienceCandidate } from './actionDraft'
+import { BrandMark } from './BrandMark'
 import { ConversationHistory } from './ConversationHistory'
 import { formatReplyForCopy, pendingClarification } from './dialoguePresentation'
 import { ExchangeView } from './ExchangeView'
@@ -79,16 +80,6 @@ function revealSideColumn(viewport: HTMLDivElement | null, column: HTMLElement |
   } else {
     viewport.scrollLeft += Math.max(0, (panel.left + visibleWidth) - frame.right)
   }
-}
-
-function BrandMark() {
-  return (
-    <svg className="brand-mark" aria-hidden="true" viewBox="0 0 42 42">
-      <path fill="var(--accent-strong)" d="m5.2 23.2 3.9-2.6 11.2 7a1.3 1.3 0 0 0 1.4 0l11.2-7 3.9 2.6c2.3 1.5 2.3 3.7 0 5.2L23 37a3.8 3.8 0 0 1-4 0L5.2 28.4c-2.3-1.5-2.3-3.7 0-5.2Z" />
-      <path fill="var(--accent)" d="M18.8 3.1a4.1 4.1 0 0 1 4.4 0l13.6 8.7c2.4 1.5 2.4 4 0 5.5L23.2 26a4.1 4.1 0 0 1-4.4 0L5.2 17.3c-2.4-1.5-2.4-4 0-5.5Z" />
-      <path fill="#818cf8" d="M18.8 3.1a4.1 4.1 0 0 1 4.4 0l13.6 8.7c1.1.7 1.7 1.6 1.8 2.4H3.4c.1-.8.7-1.7 1.8-2.4Z" />
-    </svg>
-  )
 }
 
 export function App({ initialPreferences }: { initialPreferences: WorkbenchPreferences }) {
@@ -538,12 +529,6 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                     <button type="button" className="button-secondary" onClick={workbench.reloadDetail}>重新加载</button>
                   </div>
                 )}
-                {workbench.streamInterrupted && (
-                  <div className="workbench-notice" role="status">
-                    <p>回答连接已中断。重新连接会恢复已有回答。</p>
-                    <button type="button" className="button-secondary" onClick={workbench.resumeStream}>重新连接回答</button>
-                  </div>
-                )}
                 {workbench.view === 'practice' && <p className="view-label">本页练习 · 刷新后清除</p>}
                 {exchanges.length ? exchanges.map((exchange) => {
                   const draftKey = JSON.stringify([workbench.activeId, exchange.answer?.id ?? exchange.id])
@@ -554,6 +539,7 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
                       conversationId={workbench.activeId}
                       referencePanelId={referencePanelId}
                       streamingText={exchange === streaming ? streamingText : ''}
+                      onResumeStream={exchange === streaming && workbench.streamInterrupted ? workbench.resumeStream : undefined}
                       copied={toast?.copiedId === exchange.id}
                       actionDraft={actionDrafts[draftKey]}
                       onDraftChange={(value) => setActionDrafts((current) => ({ ...current, [draftKey]: value }))}

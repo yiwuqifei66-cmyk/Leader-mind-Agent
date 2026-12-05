@@ -1,11 +1,12 @@
-import { BookmarkPlus, ChevronRight, FileText } from 'lucide-react'
+import { BookmarkPlus, ChevronRight, CircleAlert, FileText } from 'lucide-react'
 import { ActionDraftBar } from './ActionDraftBar'
+import { BrandMark } from './BrandMark'
 import { MissingInfoCard } from './MissingInfoCard'
 import { RunTracePanel } from './RunTracePanel'
 import { createActionDraft, createExperienceCandidate } from './actionDraft'
 import type { ExperienceCandidate } from './actionDraft'
 import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
-import { attachmentUrl, citationKey } from './workbenchApi'
+import { attachmentUrl, citationKey, traceLabels } from './workbenchApi'
 import type { CitationReference } from './workbenchApi'
 
 interface ExchangeViewProps {
@@ -13,6 +14,7 @@ interface ExchangeViewProps {
   conversationId: string
   referencePanelId: string
   streamingText: string
+  onResumeStream?: () => void
   copied: boolean
   actionDraft?: string
   onDraftChange: (value: string) => void
@@ -31,7 +33,7 @@ interface ExchangeViewProps {
 }
 
 const followUpHeadings = {
-  answered: '还需确认',
+  answered: '待确认',
   attachment_read: '还需确认',
   conversation: '还需确认',
   insufficient: '证据缺口与核实方向',
@@ -45,12 +47,20 @@ const unresolvedStatuses = {
 } as const
 
 export function ExchangeView({
-  exchange, conversationId, referencePanelId, streamingText, copied, actionDraft, onDraftChange, onCopyDraft,
+  exchange, conversationId, referencePanelId, streamingText, onResumeStream, copied, actionDraft, onDraftChange, onCopyDraft,
   onCandidate, onFill, onCopy, onOpenCitation, onFeedback, onRetry, onResend, onDiscard, onRemember, onOpenMemory, retryDisabled,
 }: ExchangeViewProps) {
   const { answer, question, status, text, error, retryable, retrying, trace, runId, attachment, uploadingFile } = exchange
-  const assistantMessageId = answer?.id
   const running = status === 'running'
+  const failed = status === 'failed'
+  const interrupted = Boolean(onResumeStream)
+  const active = running && !interrupted
+  const structuredAnswer = answer?.kind === 'conversation' ? undefined : answer
+  const card = running || failed || Boolean(structuredAnswer)
+  const completedAnswer = status === 'completed' ? answer : undefined
+  const visibleText = interrupted ? text || streamingText : streamingText
+  const latestPhase = trace?.at(-1)?.phase
+  const assistantMessageId = answer?.id
   const candidate = answer && createExperienceCandidate(answer, question, conversationId, runId)
   const kind = answer?.kind
   const unresolved = kind === 'needs_more_info' || kind === 'insufficient' || kind === 'needs_verification'
@@ -64,6 +74,12 @@ export function ExchangeView({
   const corrections = [effective?.campus && effective.campus !== fields?.campus && `校区：${effective.campus}`,
     effective?.format && effective.format !== fields?.format && `形式：${effective.format === 'online' ? '线上' : '线下'}`].filter(Boolean)
 
+  let progress = '正在准备回答'
+  if (latestPhase === 'verifying_citations') progress = `正在${traceLabels[latestPhase]}`
+  else if (visibleText) progress = '正在生成回答'
+  else if (latestPhase) progress = `正在${traceLabels[latestPhase]}`
+  else if (!runId) progress = uploadingFile && !attachment ? '正在上传附件' : '正在发送问题'
+
   return (
     <article className="exchange" aria-label="一轮问答">
       <div className="grid min-w-0 justify-items-end gap-1">
@@ -71,16 +87,38 @@ export function ExchangeView({
           {question && <div>{question}</div>}
           {attachment && <a className="underline underline-offset-4" href={attachmentUrl(conversationId, attachment.attachmentId)}
             target="_blank" rel="noreferrer">{attachment.name}</a>}
-          {!attachment && uploadingFile && <div role="status">{status === 'running' ? '正在上传 · ' : ''}{uploadingFile}</div>}
+          {!attachment && uploadingFile && <div>{uploadingFile}</div>}
         </div>
         {onRemember && <button type="button" className="inline-flex min-h-8 items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-xs text-[var(--subtle)] hover:bg-[var(--wash)]"
           aria-haspopup="dialog" onClick={onRemember}><BookmarkPlus size={14} aria-hidden="true" />记住这点</button>}
       </div>
       <div className="answer-stack">
-        <div>
-          <RunTracePanel key={runId ?? exchange.id} steps={trace} running={running} showFallback={Boolean(streamingText)} />
-          <section className="answer-content" aria-busy={running}>
-            {status === 'failed' ? (
+        <div className={card ? 'answer-shell answer-card' : 'answer-shell'}>
+          {card && (
+            <header className="answer-card-header">
+              <div className="answer-identity"><BrandMark /><span>Leader Agent</span></div>
+              {active && (
+                <p className="answer-progress" role="status">
+                  <span className="answer-progress-dots" aria-hidden="true"><span /><span /><span /></span>
+                  {progress}
+                </p>
+              )}
+              {structuredAnswer && !failed && (
+                <>
+                  {unresolved && <span className="answer-card-status">{unresolved}</span>}
+                  <h2>{structuredAnswer.title}</h2>
+                </>
+              )}
+            </header>
+          )}
+          {interrupted && (
+            <div className="answer-interruption">
+              <p role="status">回答连接已中断。</p>
+              <button type="button" className="button-secondary" onClick={onResumeStream}>重新连接回答</button>
+            </div>
+          )}
+          <section className="answer-content" aria-busy={active}>
+            {failed ? (
               <div className="answer-error" role="status">
                 <p>{error ?? '回答生成失败，请重试。'}</p>
                 {retryable && (
@@ -103,12 +141,15 @@ export function ExchangeView({
                   {answer.steps.map((paragraph, index) => <p key={index} className="streaming-answer">{paragraph}</p>)}
                 </div>
               ) : <>
-                {unresolved && <span className="mb-1.5 inline-block rounded bg-[var(--wash)] px-1.5 py-0.5 text-xs font-semibold text-[var(--subtle)]">{unresolved}</span>}
-                <h2>{answer.title}</h2>
                 {answer.steps.length > 0 && (
-                  <ol className="answer-steps">
-                    {answer.steps.map((step, index) => <li key={index}>{step}</li>)}
-                  </ol>
+                  <div className="answer-procedure">
+                    <h3>{kind === 'answered' || !kind ? '办理步骤' : '答复要点'}</h3>
+                    <ol className="answer-steps" role="list">
+                      {answer.steps.map((step, index) => (
+                        <li key={index}><span className="answer-step-number" aria-hidden="true">{index + 1}</span><span>{step}</span></li>
+                      ))}
+                    </ol>
+                  </div>
                 )}
                 {evidence && (
                   <details className="mt-3 rounded-lg bg-[var(--wash)] p-2.5 text-sm">
@@ -123,63 +164,67 @@ export function ExchangeView({
                   <MissingInfoCard followUp={answer.followUp} clarifications={answer.clarifications} onFill={onFill} />
                 ) : answer.followUp && (
                   <div className="answer-followup">
-                    <h3>{followUpHeadings[answer.kind ?? 'answered']}</h3>
-                    <p>{answer.followUp}</p>
+                    <CircleAlert size={17} aria-hidden="true" />
+                    <div>
+                      <h3>{followUpHeadings[answer.kind ?? 'answered']}</h3>
+                      <p>{answer.followUp}</p>
+                    </div>
                   </div>
                 )}
               </>
             ) : running ? (
-              streamingText ? <p className="streaming-answer">{streamingText}</p>
-                : !trace?.length && <p className="generating"><span className="generating-dot" aria-hidden="true" /> 正在整理回答…</p>
+              visibleText ? <p className="streaming-answer">{visibleText}</p>
+                : active && <div className="answer-placeholder" aria-hidden="true"><span /><span /></div>
             ) : text ? <p className="streaming-answer">{text}</p> : <p>回答暂不可用。</p>}
           </section>
-        </div>
-        {status === 'completed' && answer && (
-          <>
-            {answer.citations.length > 0 && (
-              <div className="answer-sources">
-                {answer.citations.map((citation) => (
-                  <button key={citationKey(citation)} className="citation-row" type="button" aria-controls={referencePanelId}
-                    onClick={(event) => onOpenCitation(citation, event.currentTarget)}>
-                    <span className="citation-icon"><FileText size={14} aria-hidden="true" /></span>
-                    <span className="citation-text">
-                      <strong>{citation.title}</strong><span>{citation.section}</span>
-                      {'visibility' in citation && citation.visibility && <span>{citation.visibility === 'personal' ? '个人资料' : '团队资料'}</span>}
-                    </span>
-                    <span className="citation-action">
-                      <span className="citation-link-label">查看原文</span><ChevronRight size={17} aria-hidden="true" />
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-            {answer.usedMemories && answer.usedMemories.length > 0 && (
-              <details className="rounded-lg border border-solid border-[var(--line)] bg-[var(--wash)] px-2.5 py-1.5 text-xs">
-                <summary className="cursor-pointer">使用了我的记忆（{answer.usedMemories.length}）</summary>
-                <ul className="my-1 grid list-none gap-1 p-0">
-                  {answer.usedMemories.map((memory) => (
-                    <li key={memory.id} className="flex flex-wrap items-baseline gap-2">
-                      <button type="button" className="min-h-8 rounded-md border-0 bg-transparent px-1 text-left text-[var(--accent-strong)] underline [overflow-wrap:anywhere]"
-                        onClick={() => onOpenMemory(memory.id)}>{memory.text}</button>
-                      <span className="text-[var(--subtle)]">{memory.scope}</span>
-                    </li>
+          {(Boolean(trace?.length) || completedAnswer) && (
+            <footer className="answer-footer">
+              {completedAnswer && completedAnswer.citations.length > 0 && (
+                <div className="answer-sources">
+                  {completedAnswer.citations.map((citation) => (
+                    <button key={citationKey(citation)} className="citation-row" type="button" aria-controls={referencePanelId}
+                      onClick={(event) => onOpenCitation(citation, event.currentTarget)}>
+                      <span className="citation-icon"><FileText size={14} aria-hidden="true" /></span>
+                      <span className="citation-text">
+                        <strong>{citation.title}</strong><span>{citation.section}</span>
+                        {'visibility' in citation && citation.visibility && <span>{citation.visibility === 'personal' ? '个人资料' : '团队资料'}</span>}
+                      </span>
+                      <span className="citation-action">
+                        <span className="citation-link-label">查看原文</span><ChevronRight size={17} aria-hidden="true" />
+                      </span>
+                    </button>
                   ))}
-                </ul>
-              </details>
-            )}
-            <ActionDraftBar
-              key={assistantMessageId ?? exchange.id}
-              copied={copied}
-              onCopy={() => onCopy(answer)}
-              copyLabel={answer.kind === 'conversation' ? '复制回答' : undefined}
-              onFeedback={assistantMessageId ? () => onFeedback(assistantMessageId) : undefined}
-              draft={answer.kind === 'answered' ? actionDraft ?? createActionDraft(answer) : undefined}
-              onDraftChange={onDraftChange}
-              onCopyDraft={onCopyDraft}
-              onCandidate={candidate ? () => onCandidate(candidate) : undefined}
-            />
-          </>
-        )}
+                </div>
+              )}
+              {trace && trace.length > 0 && <RunTracePanel key={runId ?? exchange.id} steps={trace} />}
+              {completedAnswer?.usedMemories && completedAnswer.usedMemories.length > 0 && (
+                <details className="rounded-lg border border-solid border-[var(--line)] bg-[var(--wash)] px-2.5 py-1.5 text-xs">
+                  <summary className="cursor-pointer">使用了我的记忆（{completedAnswer.usedMemories.length}）</summary>
+                  <ul className="my-1 grid list-none gap-1 p-0">
+                    {completedAnswer.usedMemories.map((memory) => (
+                      <li key={memory.id} className="flex flex-wrap items-baseline gap-2">
+                        <button type="button" className="min-h-8 rounded-md border-0 bg-transparent px-1 text-left text-[var(--accent-strong)] underline [overflow-wrap:anywhere]"
+                          onClick={() => onOpenMemory(memory.id)}>{memory.text}</button>
+                        <span className="text-[var(--subtle)]">{memory.scope}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {completedAnswer && <ActionDraftBar
+                key={assistantMessageId ?? exchange.id}
+                copied={copied}
+                onCopy={() => onCopy(completedAnswer)}
+                copyLabel={completedAnswer.kind === 'conversation' ? '复制回答' : undefined}
+                onFeedback={assistantMessageId ? () => onFeedback(assistantMessageId) : undefined}
+                draft={completedAnswer.kind === 'answered' ? actionDraft ?? createActionDraft(completedAnswer) : undefined}
+                onDraftChange={onDraftChange}
+                onCopyDraft={onCopyDraft}
+                onCandidate={candidate ? () => onCandidate(candidate) : undefined}
+              />}
+            </footer>
+          )}
+        </div>
       </div>
     </article>
   )

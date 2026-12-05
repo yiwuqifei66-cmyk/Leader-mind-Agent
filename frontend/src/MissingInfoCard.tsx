@@ -1,3 +1,4 @@
+import { CircleAlert } from 'lucide-react'
 import type { Clarification } from './workbenchApi'
 
 const campus = { id: 'campus', label: '填写校区', fill: '校区：' }
@@ -20,18 +21,21 @@ export function MissingInfoCard({ followUp, clarifications, onFill }: {
   if (!followUp && (!onFill || suggestions.length === 0)) return null
 
   return (
-    <div className="mt-3 rounded-lg border border-solid border-[var(--line)] bg-[var(--wash)] px-3 py-2.5">
-      {followUp && <p className="m-0 text-sm text-[var(--ink)]">{followUp}</p>}
-      {onFill && suggestions.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="补问快捷项">
-          {suggestions.map(({ id, label, fill }) => (
-            <button key={id} type="button" onClick={() => onFill(fill)}
-              className="min-h-10 max-w-full rounded-lg border border-solid border-[var(--accent-outline)] bg-[var(--accent-wash)] px-2.5 py-1 text-left text-sm font-semibold text-[var(--accent-strong)] enabled:hover:border-[var(--accent-border)]">
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
+    <div className="answer-followup">
+      <CircleAlert size={17} aria-hidden="true" />
+      <div>
+        {followUp && <p>{followUp}</p>}
+        {onFill && suggestions.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="补问快捷项">
+            {suggestions.map(({ id, label, fill }) => (
+              <button key={id} type="button" onClick={() => onFill(fill)}
+                className="min-h-10 max-w-full rounded-lg border border-solid border-[var(--accent-outline)] bg-[var(--paper)] px-2.5 py-1 text-left text-sm font-semibold text-[var(--accent-strong)] enabled:hover:bg-[var(--accent-wash)]">
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   )
 }
