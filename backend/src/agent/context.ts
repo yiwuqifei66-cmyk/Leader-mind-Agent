@@ -1,5 +1,6 @@
 import { isSocialAnswer } from '../contracts.js'
 import type { AgentInput, AttachmentEvidence } from '../contracts.js'
+import { asksAppointmentChangeStatus, pendingAppointmentChange, readAppointmentChange, type AppointmentChange } from './appointment-change.js'
 import { isUnknownReply, isVagueRequest, previousTaskTurn } from './dialogue.js'
 
 type Intent = 'method' | 'trial_rule' | 'trial_checklist' | 'refund_case' | 'actual_record'
@@ -14,6 +15,7 @@ export interface AgentContext extends Conditions {
   question: string
   topicQuestion: string
   asksWhetherCanBook: boolean
+  appointmentChange?: AppointmentChange
   refundStage?: RefundStage
   cannotSupplyDetails?: boolean
   hasOrphanedConditions?: boolean
@@ -41,7 +43,7 @@ const fallbackTerms: Record<Scene, string> = {
 }
 
 function getScene(question: string): Scene {
-  if (review.test(question) && /两(?:道|次|项)|区别|关系|先后|衔接|一样|相同|一回事|重复|各查|分别|谁确认|先做/.test(question)) {
+  if (review.test(question) && /两(?:道|次|项)|区别|关系|先后|衔接|一样|相同|一回事|重复|各(?:查|自|管|负责)|分别|谁确认|先做/.test(question)) {
     return 'review_relation'
   }
   if (/退款|退费/.test(question)) return 'refund'
@@ -194,9 +196,19 @@ export function formatLabel(format?: Format): string {
 
 export function prepareContext(input: AgentInput, attachment?: AttachmentEvidence): AgentContext {
   const question = input.question.trim()
-  const trail = topicTrail(input, question)
-  const topicQuestion = trail[0] ?? question
-  const previous = previousTaskTurn(input.history)?.answer?.attachmentEvidence
+  const previousTurn = previousTaskTurn(input.history)
+  const pendingChange = !input.attachment && previousTurn?.answer?.kind === 'needs_more_info'
+    && pendingAppointmentChange(previousTurn.answer.clarifications)
+  const appointmentRecord = asksAppointmentChangeStatus(question, pendingChange)
+  const appointmentChange = appointmentRecord ? undefined : readAppointmentChange(question, pendingChange)
+  const appointmentContinuation = pendingChange && appointmentChange && appointmentChange.action !== 'clarify'
+  const trail = appointmentContinuation ? [previousTurn.question.trim(), question] : topicTrail(input, question)
+  const initialQuestion = trail[0] ?? question
+  const appointmentTerms = appointmentChange?.action === 'reschedule' ? '试听改约 试听时间冲突 核实备选场次'
+    : appointmentChange?.action === 'cancel' ? '取消试听 试听改期或取消 预约记录' : undefined
+  const topicQuestion = appointmentRecord ? `${question} 试听预约记录`
+    : appointmentContinuation && appointmentTerms ? `${initialQuestion} ${appointmentTerms}` : initialQuestion
+  const previous = previousTurn?.answer?.attachmentEvidence
   const inherited = !input.attachment && attachment && previous?.attachmentId === attachment.attachmentId
     ? previous.effectiveConditions : undefined
   const earlierConditions: Conditions = { campus: inherited?.campus ?? attachment?.fields?.campus,
@@ -215,11 +227,12 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
   const correctedCampus = correcting && conditions.campus !== earlierConditions.campus ? earlierConditions.campus : undefined
   const correctedFormat = correcting && conditions.format !== earlierConditions.format ? earlierConditions.format : undefined
 
-  const detected = getScene(topicQuestion)
+  const detected = appointmentChange ? 'trial' : getScene(topicQuestion)
   const scene = detected === 'general' && hasTrialClues(attachment) && bookingQuestion.test(topicQuestion) ? 'trial' : detected
   const original = getConditions(topicQuestion)
-  const intent = isActualRecord(question) || isActualRecord(topicQuestion) ? 'actual_record'
-    : scene === 'trial' && asksTrialRule(topicQuestion, original.campus) ? 'trial_rule'
+  const intent = appointmentRecord || isActualRecord(question) || isActualRecord(topicQuestion) ? 'actual_record'
+    : appointmentChange ? 'method'
+      : scene === 'trial' && asksTrialRule(topicQuestion, original.campus) ? 'trial_rule'
       : scene === 'trial' && asksTrialChecklist(topicQuestion) ? 'trial_checklist'
         : scene === 'refund' && asksRefundCase(topicQuestion) ? 'refund_case' : 'method'
   const refundStage = intent === 'refund_case' ? trail.map(readRefundStage).findLast(Boolean) : undefined
@@ -233,7 +246,7 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
   }
   const details = [conditions.campus, format].filter((value): value is string => Boolean(value))
   const trialAliases = scene === 'trial' && !/试听|咨询审核|公开课/.test(topicQuestion) ? '预约试听 咨询审核' : ''
-  const fallback = (intent === 'trial_rule' ? '预约试听 安排试听 审批 公开课审核' : fallbackTerms[scene])
+  const fallback = (intent === 'trial_rule' ? '预约试听 安排试听 审批 公开课审核' : appointmentTerms ?? fallbackTerms[scene])
     || searchQuestion.replace(/帮我|请问|麻烦|一下|怎么|如何|什么|哪些|应该|可以/g, ' ').replace(/\s+/g, ' ').trim()
   return {
     intent,
@@ -241,13 +254,16 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
     question,
     topicQuestion,
     asksWhetherCanBook: intent === 'trial_rule' && bookingQuestion.test(topicQuestion),
+    ...(appointmentChange ? { appointmentChange } : {}),
     ...(refundStage ? { refundStage } : {}),
     ...(trail.length > 1 && isUnknownReply(question) ? { cannotSupplyDetails: true } : {}),
     ...(trail.length === 1 && !input.attachment && (isConditionReply(question) || isRefundStageReply(question))
       ? { hasOrphanedConditions: true } : {}),
     ...conditions,
     ...(correctedCampus || correctedFormat ? { correctedFrom: { campus: correctedCampus, format: correctedFormat } } : {}),
-    primaryQuery: [searchQuestion, trialAliases, ...details.filter((value) => !searchQuestion.includes(value))].filter(Boolean).join(' '),
+    primaryQuery: [searchQuestion, trialAliases, appointmentTerms, ...details]
+      .filter((value): value is string => Boolean(value))
+      .filter((value, index) => index === 0 || !searchQuestion.includes(value)).join(' '),
     fallbackQuery: [fallback || searchQuestion, ...details.filter((value) => !fallback.includes(value))].join(' '),
   }
 }

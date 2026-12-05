@@ -1,5 +1,6 @@
 import type { KnowledgePassage } from '../knowledge.js'
 import type { SearchConditions } from '../contracts.js'
+import { matchesBusinessEvidence, type BusinessEvidenceGuide } from './business-evidence.js'
 import type { AgentContext } from './context.js'
 import { trialChecklistFields } from './checklist.js'
 import { approvalSteps, fitsKnownScope, potentialApprovalScenarios, preparationSteps } from './evidence.js'
@@ -43,7 +44,7 @@ function matchScore(context: AgentContext, hit: SearchMatch): number {
 }
 
 export async function retrieveEvidence(context: AgentContext, search: Search, runId: string, signal: AbortSignal,
-  onScopeCheck?: () => void, rankEvidence?: EvidenceRanker) {
+  onScopeCheck?: () => void, rankEvidence?: EvidenceRanker, guide?: BusinessEvidenceGuide) {
   const hits = new Map<string, { hit: SearchMatch; score: number }>()
   const conditions = { ...(context.campus ? { campus: context.campus } : {}), ...(context.format ? { format: context.format } : {}) }
 
@@ -57,10 +58,16 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
       if (!fitsKnownScope(context, hit)
         && (context.intent !== 'trial_rule' || !potentialApprovalScenarios(context, hit).length)) continue
       const key = JSON.stringify([hit.documentId, hit.version, hit.passageId])
-      const score = matchScore(context, hit)
+      const score = guide ? Number(matchesBusinessEvidence(guide, hit)) : matchScore(context, hit)
       if (score > 0 && !hits.has(key)) hits.set(key, { hit, score })
     }
     signal.throwIfAborted()
+  }
+
+  if (guide) {
+    await collect(guide.query)
+    if (!hits.size && context.primaryQuery !== guide.query) await collect(context.primaryQuery)
+    return [...hits.values()].map(({ hit }) => hit)
   }
 
   await collect(context.primaryQuery)

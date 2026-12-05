@@ -1,11 +1,14 @@
 import { RequestError } from '../contracts.js'
 import type { AgentResult } from '../contracts.js'
+import { isLinkedKnowledgeId } from '../team-knowledge.js'
+import { businessWorkflowEvidence, type BusinessEvidenceGuide } from './business-evidence.js'
 import { trialChecklistFields } from './checklist.js'
 import { formatLabel } from './context.js'
 import type { AgentContext } from './context.js'
 import { approvalSteps, potentialApprovalScenarios, preparationSteps } from './evidence.js'
-import type { EvidenceStep } from './evidence.js'
+import type { DisplayEvidence, EvidenceStep } from './evidence.js'
 import type { ModelClient } from './model-client.js'
+import { invoiceMaterialsEvidence, refundScreenshotEvidence } from './operations-evidence.js'
 import type { SearchMatch } from './retrieval.js'
 
 const instructions = `你是 Leader 智能体的教务资料选择模块。只选择能回答问题的候选原文。
@@ -32,6 +35,7 @@ const answerSchema = {
 const sampleNotice = '以上依据含脱敏演示资料，办理时以教务确认的现行口径为准。'
 const personalNotice = '以上含个人资料，仅供工作准备参考。'
 const noEvidenceStep = '现有资料无法确认这项教务处理办法。请补充相关场景，或向负责教务核实现行口径。'
+const sampleMetadata = /^(?:资料性质[：:]|关联痛点[：:]|典型提问[：:]|原始证据定位[：:]|线索[：:]|根据历史脱敏资料重写|使用话术前核对当前规则|这是从业务台账整理|[-*]\s*家长[：:]|[-*]\s*顾问示例[：:]\s*我收到了[。！]?$)/u
 
 function invalidResult(): RequestError {
   return new RequestError(502, 'INVALID_AGENT_RESULT', '回复格式暂时无法校验，请重试。')
@@ -71,7 +75,7 @@ export function verificationAnswer(question: string): AgentResult {
 }
 
 function makeAnswer(
-  kind: AgentResult['kind'], title: string, evidence: (EvidenceStep & { displayText?: string })[], passages: SearchMatch[], notes: string[] = [],
+  kind: AgentResult['kind'], title: string, evidence: DisplayEvidence[], passages: SearchMatch[], notes: string[] = [],
 ): AgentResult {
   const referenceIds = [...new Set(evidence.map((step) => step.referenceId))]
   const steps = [...new Set(evidence.map((step) => step.displayText ?? step.quote)), ...notes]
@@ -79,6 +83,15 @@ function makeAnswer(
   if (passages.some((hit) => hit.visibility === 'personal' && referenceIds.includes(hit.referenceId))) steps.push(personalNotice)
   const excerpts = evidence.map(({ referenceId, quote }) => ({ referenceId, quote }))
   return { kind, title, steps, referenceIds, ...(excerpts.length ? { excerpts } : {}) }
+}
+
+export function generateGuidedAnswer(context: AgentContext, guide: BusinessEvidenceGuide, passages: SearchMatch[]): AgentResult {
+  const evidence = guide.task === 'refundScreenshot' ? refundScreenshotEvidence(passages)
+    : guide.task === 'personalInvoice' || guide.task === 'companyInvoice'
+      ? invoiceMaterialsEvidence(passages, guide.task === 'personalInvoice' ? 'personal' : 'company')
+      : passages.map((passage) => businessWorkflowEvidence(context, guide, passage)).find((items) => items.length) ?? []
+  if (!evidence.length) return makeAnswer('insufficient', '现有资料不足', [], [], [noEvidenceStep])
+  return makeAnswer('answered', guide.title, evidence, passages)
 }
 
 function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], preparation: EvidenceStep[]): AgentResult {
@@ -166,7 +179,11 @@ export async function generateAnswer(
   context: AgentContext, passages: SearchMatch[], model: ModelClient | undefined, signal: AbortSignal,
 ): Promise<AgentResult> {
   signal.throwIfAborted()
-  const candidates = passages.slice(0, 5).flatMap((hit) => preparationSteps(context, hit).slice(0, 6))
+  const candidates = passages.slice(0, 5).flatMap((hit) => {
+    const steps = preparationSteps(context, hit)
+    const linkedSample = hit.status === 'sample' && isLinkedKnowledgeId(hit.documentId)
+    return (linkedSample ? steps.filter(({ quote }) => !sampleMetadata.test(quote)) : steps).slice(0, 6)
+  })
   if (context.intent === 'trial_rule') {
     const result = trialRuleAnswer(context, passages, candidates.slice(0, 6))
     const correction = describeCorrection(context)
@@ -214,5 +231,7 @@ export async function generateAnswer(
   }
   const source = passages.find((hit) => hit.referenceId === evidence[0]?.referenceId)
   const title = context.scene === 'trial' ? '预约试听前的核对清单' : source?.section.slice(0, 160) || '教务处理参考'
-  return makeAnswer('answered', title, evidence, passages)
+  return makeAnswer('answered', title, evidence.map((step) => ({
+    ...step, displayText: step.quote.replace(/^(?:建议答复[：:]|[-*]\s*顾问示例[：:])\s*/u, ''),
+  })), passages)
 }

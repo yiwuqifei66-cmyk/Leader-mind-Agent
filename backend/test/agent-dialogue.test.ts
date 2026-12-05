@@ -131,6 +131,19 @@ test('unknown trial details receive conditional evidence and can be supplied lat
   assert.equal(later.result.title, '试听安排前需要审批')
 })
 
+test('a booking status question can replace the pending cancellation or reschedule choice', async (t) => {
+  const { knowledge } = seed(t)
+  const { ask } = session(knowledge)
+  const pending = await ask('家长说之前订的试听赶不过来了，我应该怎么回？')
+  assert.equal(pending.result.kind, 'needs_more_info')
+  assert.deepEqual(pending.result.clarifications?.map(({ id }) => id), ['appointment-reschedule', 'appointment-cancel'])
+  const status = await ask('已经改约好了吗？')
+  assert.equal(status.result.kind, 'needs_verification')
+  assert.match(status.text, /试听预约记录/u)
+  assert.equal(status.queries, 0)
+  assert.deepEqual(status.result.referenceIds, [])
+})
+
 test('a broad trial rule does not hide a scoped clause that could change the decision', async (t) => {
   const { knowledge } = seed(t)
   knowledge.importMarkdown(fixture('general-trial', '试听审批', '可以直接安排试听。',

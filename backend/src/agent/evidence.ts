@@ -3,6 +3,7 @@ import type { AgentContext } from './context.js'
 import type { SearchMatch } from './retrieval.js'
 
 export type EvidenceStep = { referenceId: string; quote: string }
+export type DisplayEvidence = EvidenceStep & { displayText?: string }
 type Approval = 'required' | 'direct'
 export type ApprovalEvidence = EvidenceStep & { approval: Approval; allowsDirectBooking: boolean }
 
