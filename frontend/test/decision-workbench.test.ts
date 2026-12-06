@@ -1,10 +1,31 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { tsImport } from 'tsx/esm/api'
 import { createActionDraft, createExperienceCandidate } from '../src/actionDraft.ts'
 import { formatReplyForCopy, pendingClarification } from '../src/dialoguePresentation.ts'
+import { updateRun } from '../src/useWorkbench.ts'
 import type { DisplayAnswer, DisplayExchange } from '../src/useWorkbench.ts'
 import { mergeRunTrace, subscribeRun } from '../src/workbenchApi.ts'
-import type { RunTraceStep } from '../src/workbenchApi.ts'
+import type { Run, RunTraceStep } from '../src/workbenchApi.ts'
+
+const { ExchangeView } = await tsImport('../src/ExchangeView.tsx', {
+  parentURL: import.meta.url,
+  tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
+}) as typeof import('../src/ExchangeView.tsx')
+
+const sampleNotice = '以上依据含脱敏演示资料，办理时以教务确认的现行口径为准。'
+
+function renderExchange(exchange: DisplayExchange, streamingText = '') {
+  const noop = () => {}
+  return renderToStaticMarkup(createElement(ExchangeView, {
+    exchange, conversationId: 'conversation', referencePanelId: 'reference-drawer', streamingText, copied: false,
+    onDraftChange: noop, onCopyDraft: noop, onCandidate: noop, onCopy: noop, onOpenCitation: noop, onFeedback: noop,
+    onRetry: noop, onResend: noop, onDiscard: noop, onOpenMemory: noop, retryDisabled: false,
+  }))
+}
 
 const at = '2026-11-30T04:00:00Z'
 const retrieval: RunTraceStep = { stepIndex: 1, phase: 'retrieving', at }
@@ -84,4 +105,79 @@ test('conversation paragraphs copy cleanly and only small talk keeps the previou
   assert.equal(pendingClarification([pending, { ...social, status: 'running' }]), undefined)
   assert.equal(formatReplyForCopy(plain.answer!), '第一段。\n\n第二段。')
   assert.match(formatReplyForCopy(pending.answer!), /还需确认\n哪个校区/u)
+})
+
+test('structured replies display the exact deliverable and keep notices with sources', () => {
+  const base: DisplayAnswer = {
+    id: 'answer-id', kind: 'answered', title: '旧版标题', steps: ['兼容历史的步骤'],
+    notices: [sampleNotice],
+    citations: [{ documentId: 'sample', version: '2.1', passageId: 'p1', title: '样例', section: '核对', status: 'sample' }],
+  }
+  const checklist = ['校区：', '形式：线上 / 线下', '可用时段：', '场次：未确认，先不要约', '已约名额：以预约记录为准'].join('\n')
+  const parentMessage = '您最希望先看到什么变化？如果您愿意，我先看试听时间，结束后把孩子的表现反馈给您。'
+  const steps = '先核对校区，再确认时段。'
+  const answers: [DisplayAnswer, string, string][] = [
+    [{ ...base, conclusion: '预约前先核对拟约信息', deliverable: { kind: 'checklist', text: checklist } }, checklist, '复制清单'],
+    [{ ...base, conclusion: '先了解家长想看到的变化', deliverable: { kind: 'parent_message', text: parentMessage } }, parentMessage, '复制给家长'],
+    [{ ...base, conclusion: '先核对预约条件', deliverable: { kind: 'steps', text: steps } }, steps, '复制清单'],
+  ]
+
+  for (const [answer, body, copyLabel] of answers) {
+    assert.equal(formatReplyForCopy(answer), body)
+    assert.equal(createActionDraft(answer).includes(sampleNotice), false)
+    const markup = renderExchange({ id: 'exchange', question: '请给我正文', status: 'completed', answer })
+    assert.match(markup, new RegExp(`<h2>${answer.conclusion}</h2>`))
+    assert.ok(markup.includes(body))
+    assert.ok(markup.includes(copyLabel))
+    assert.ok(markup.indexOf(body) < markup.indexOf('<footer'))
+    assert.match(markup.slice(markup.indexOf('<footer')), /资料说明.*脱敏演示资料.*查看原文/su)
+    assert.doesNotMatch(markup, /answer-step-number|兼容历史的步骤|旧版标题/u)
+  }
+})
+
+test('legacy copies retain their format while action drafts omit stored source notices', () => {
+  const personalNotice = '以上含个人资料，仅供工作准备参考。'
+  const answer: DisplayAnswer = {
+    kind: 'answered', title: '历史核对事项', steps: ['核对事项', sampleNotice, personalNotice], citations: [],
+  }
+  assert.equal(formatReplyForCopy(answer), [answer.title, '1. 核对事项', `2. ${sampleNotice}`, `3. ${personalNotice}`].join('\n'))
+  assert.doesNotMatch(createActionDraft(answer), /脱敏演示资料|个人资料/u)
+  const markup = renderExchange({ id: 'legacy', question: '旧问题', status: 'completed', answer })
+  assert.ok(markup.indexOf('核对事项</span>') < markup.indexOf('<footer'))
+  assert.match(markup.slice(markup.indexOf('<footer')), /脱敏演示资料.*个人资料/su)
+})
+
+test('retry replaces the earlier run and streams in its original exchange', () => {
+  const conversationId = 'conversation'
+  const failed: Run = {
+    id: 'first-run', conversationId, messageId: 'first', status: 'failed', sequence: 1, text: '',
+    error: { code: 'INVALID_AGENT_RESULT', message: '这次没能改成你要的格式。' },
+  }
+  const later: Run = {
+    id: 'later-run', conversationId, messageId: 'later', status: 'completed', sequence: 2, text: '新话题已有答复。',
+  }
+  const detail = { id: conversationId, title: '对话', updatedAt: at, exchanges: [
+    { id: 'first', question: '先前问题', run: failed },
+    { id: 'later', question: '后续话题', run: later },
+  ] }
+  const starting = updateRun({ [conversationId]: detail }, conversationId, failed.id, (run) => ({
+    ...run, id: 'retry-run', status: 'running', sequence: 0, error: undefined,
+  }))
+  const streaming = updateRun(starting, conversationId, 'retry-run', (run) => ({
+    ...run, sequence: 1, text: '正在生成原卡片正文',
+  }))
+  const completed = updateRun(streaming, conversationId, 'retry-run', (run) => ({
+    ...run, sequence: 2, status: 'completed', text: '先前问题重新答复。',
+  }))
+
+  assert.match(renderExchange({ id: 'first', question: '先前问题', status: 'failed', retryable: true }), />重试<\/button>/u)
+  for (const [state, reply] of [[streaming, '正在生成原卡片正文'], [completed, '先前问题重新答复。']] as const) {
+    const exchanges = state[conversationId]!.exchanges
+    assert.deepEqual(exchanges.map(({ id, run }) => [id, run.id]), [['first', 'retry-run'], ['later', 'later-run']])
+    assert.equal(exchanges[1], detail.exchanges[1])
+    const transcript = exchanges.map(({ id, question, run }) => renderExchange(
+      { id, question, status: run.status, text: run.text, runId: run.id }, run.text,
+    )).join('')
+    assert.match(transcript, new RegExp(`先前问题.*${reply}.*后续话题.*新话题已有答复。`, 'su'))
+  }
 })

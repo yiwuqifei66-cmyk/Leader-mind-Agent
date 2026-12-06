@@ -1,3 +1,4 @@
+import { isTrialPreparationRequest } from './checklist.js'
 import type { AgentContext } from './context.js'
 import type { DisplayEvidence } from './evidence.js'
 import type { SearchMatch } from './retrieval.js'
@@ -79,9 +80,9 @@ export function businessEvidenceGuide(context: AgentContext): BusinessEvidenceGu
     task = 'classOutcome'
   } else if (/报名方式|报名链接/u.test(question) && /核对|确认|先对/u.test(question)) {
     task = 'enrollmentCheck'
-  } else if (intent === 'method' && scene === 'trial'
-    && /(?:试听|试课)(?:预约)?(?:之?前)|(?:预约|安排).{0,12}(?:试听|试课)|(?:预约|安排).{0,5}之前/u.test(question)
-    && /核对|准备|确认|清单|核对表/u.test(question)) {
+  } else if ((intent === 'method' || intent === 'trial_checklist') && scene === 'trial'
+    && (isTrialPreparationRequest(question) || (/(?:试听|试课)(?:预约)?(?:之?前)|(?:预约|安排).{0,12}(?:试听|试课)/u.test(question)
+      && /核对|准备|确认|清单|核对表/u.test(question)))) {
     task = 'trialPreparation'
   } else if (/退费|退款/u.test(question) && /截图|凭证/u.test(question) && /预检|看不清|漏|怎么补|截图要求/u.test(question)) {
     task = 'refundScreenshot'
@@ -110,10 +111,6 @@ function lineEvidence(passage: SearchMatch, pattern: RegExp): DisplayEvidence | 
 export function businessWorkflowEvidence(
   context: AgentContext, guide: BusinessEvidenceGuide, passage: SearchMatch,
 ): DisplayEvidence[] {
-  if (guide.task === 'trialPreparation') {
-    const item = lineEvidence(passage, /校区.*(?:时段|场次)/u)
-    return item ? [item] : []
-  }
   if (guide.task === 'enrollmentCheck') {
     const item = lineEvidence(passage, /课程.*课时.*上课时间.*费用/u)
     return item ? [{ ...item, displayText: item.quote.replace(/^[-*]\s*顾问示例[：:]\s*(?:好的。)?/u, '') }] : []
@@ -123,8 +120,8 @@ export function businessWorkflowEvidence(
     const observation = lineEvidence(passage, /顾问示例[：:].*(?:试听后|重点观察)/u)
     if (!question || !observation) return []
     return [
-      { ...question, displayText: question.quote.replace(/^[-*]\s*顾问示例[：:]\s*/u, '') },
-      { ...observation, displayText: '如果您愿意，我先核实试听安排，请老师在试听时重点观察，结束后再和您反馈孩子的表现。' },
+      { ...question, displayText: '您最希望先看到什么变化？是更愿意开口，还是能把一段内容说完整？' },
+      { ...observation, displayText: '如果您愿意，我先看试听时间，请老师试听时重点看这一点，结束后把孩子的表现反馈给您。' },
     ]
   }
   if (guide.task === 'reschedule') {

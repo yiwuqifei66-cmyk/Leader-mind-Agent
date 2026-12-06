@@ -32,6 +32,9 @@ export type DisplayAnswer = {
   conversationMode?: RunAnswer["conversationMode"];
   title: string;
   steps: string[];
+  conclusion?: RunAnswer["conclusion"];
+  deliverable?: RunAnswer["deliverable"];
+  notices?: RunAnswer["notices"];
   followUp?: string;
   clarifications?: RunAnswer["clarifications"];
   attachmentEvidence?: RunAnswer["attachmentEvidence"];
@@ -100,7 +103,7 @@ function localDisplay({ id, question, answer }: Exchange): DisplayExchange {
   };
 }
 
-function updateRun(
+export function updateRun(
   details: Details,
   conversationId: string,
   runId: string,
@@ -414,8 +417,8 @@ export function useWorkbench() {
       return;
     }
 
-    const exchange = currentDetail?.exchanges.at(-1);
-    if (exchange?.id !== id || exchange.run.status !== "failed" || runningRunId || currentSend) return;
+    const exchange = currentDetail?.exchanges.find((item) => item.id === id);
+    if (!exchange || exchange.run.status !== "failed" || runningRunId || currentSend) return;
     if ((currentRetry?.messageId === id && currentRetry.modelUnavailable)
       || exchange.run.error?.code === "MODEL_UNAVAILABLE") return;
 
@@ -452,7 +455,7 @@ export function useWorkbench() {
     const retry = currentRetry?.messageId === id ? currentRetry : undefined;
     const modelUnavailable = Boolean(retry?.modelUnavailable || run.error?.code === "MODEL_UNAVAILABLE"
       || (run.modelId && modelCatalog && !modelCatalog.models.some((model) => model.id === run.modelId)));
-    const canRecover = run.status === "failed" && id === latestMessageId && !currentSend;
+    const canRecover = run.status === "failed" && !currentSend;
     return {
       id,
       question,
@@ -466,7 +469,7 @@ export function useWorkbench() {
       error: run.status === "failed" && modelUnavailable ? removedModelMessage : retry?.error ?? run.error?.message,
       retryable: canRecover && !modelUnavailable,
       retrying: Boolean(retry && !retry.error),
-      needsAnotherModel: canRecover && modelUnavailable,
+      needsAnotherModel: canRecover && id === latestMessageId && modelUnavailable,
       canResend: Boolean(selectedModel && selectedModel.id !== run.modelId
         && (!attachment?.mediaType.startsWith("image/") || selectedModel.supportsImage)),
     };

@@ -62,6 +62,9 @@ export type RunAnswer = {
   conversationMode?: "social" | "general" | "draft";
   title: string;
   steps: string[];
+  conclusion?: string;
+  deliverable?: { kind: "checklist" | "parent_message" | "steps"; text: string };
+  notices?: string[];
   followUp?: string;
   clarifications?: Clarification[];
   citations: ServerCitation[];

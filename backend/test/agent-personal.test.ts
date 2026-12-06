@@ -30,8 +30,8 @@ test('private knowledge can support preparation, even though it cannot approve a
   assert.equal(preparation.kind, 'answered')
   assert.deepEqual(preparation.referenceIds, [personal.referenceId])
   assert.deepEqual(preparation.excerpts, [{ referenceId: personal.referenceId, quote: personal.text }])
-  assert.match(preparation.streamed, /个人资料/u)
-  assert.doesNotMatch(preparation.streamed, /脱敏演示资料/u)
+  assert.deepEqual(preparation.notices, ['以上含个人资料，仅供工作准备参考。'])
+  assert.doesNotMatch(preparation.streamed, /个人资料|脱敏演示资料/u)
 
   const untrustedRule = { ...team, ...personal, status: 'reviewed' as const,
     scope: team.scope, title: '我的试听审批', text: '可以直接安排试听。' }
@@ -70,6 +70,10 @@ test('published preferences change presentation only for a relevant task and yie
   const afterEdit = await ask(question, [team], edited)
   assert.equal(afterEdit.title, '背景与要点')
   assert.deepEqual(afterEdit.usedMemoryIds, ['report-style'])
+  const missingWithBackgroundPreference = await ask(question, [], edited)
+  assert.equal(missingWithBackgroundPreference.kind, 'insufficient')
+  assert.match(missingWithBackgroundPreference.streamed, /^目前无法确认武汉校区线上试听能否直接安排/u)
+  assert.equal(missingWithBackgroundPreference.usedMemoryIds, undefined)
   const conflict = { version: 2, items: [memory.items[0]!, { ...edited.items[0]!, id: 'different-style' }] }
   const unresolved = await ask(question, [team], conflict)
   assert.equal(unresolved.title, plain.title)

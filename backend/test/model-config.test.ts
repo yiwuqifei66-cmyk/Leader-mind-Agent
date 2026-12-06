@@ -59,7 +59,7 @@ async function askWorkbench(model: ModelClient | undefined) {
     await app.inject({ method: 'POST', url: '/api/conversations', headers, payload: { id } })
     const sent = await app.inject({
       method: 'POST', url: `/api/conversations/${id}/messages`, headers,
-      payload: { requestId: randomUUID(), question: '预约试听前要核对什么？' },
+      payload: { requestId: randomUUID(), question: '试听交接时要记录什么？' },
     })
     assert.equal(sent.statusCode, 202)
     const { runId } = sent.json<Submission>()
@@ -72,7 +72,7 @@ async function askWorkbench(model: ModelClient | undefined) {
     const citation = run.answer?.citations[0]
     assert.equal(citation?.documentId, 'consultation-review')
     assert.equal(citation?.version, '1')
-    assert.equal(citation?.passageId, 'p1')
+    assert.equal(citation?.passageId, 'p2')
     return events.body
   } finally {
     await app.close()

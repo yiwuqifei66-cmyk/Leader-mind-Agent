@@ -1,7 +1,8 @@
 import { isSocialAnswer } from '../contracts.js'
 import type { AgentInput, AttachmentEvidence } from '../contracts.js'
 import { asksAppointmentChangeStatus, pendingAppointmentChange, readAppointmentChange, type AppointmentChange } from './appointment-change.js'
-import { isUnknownReply, isVagueRequest, previousTaskTurn } from './dialogue.js'
+import { isTrialPreparationRequest } from './checklist.js'
+import { checklistTopic, isUnknownReply, isVagueRequest, previousTaskTurn } from './dialogue.js'
 
 type Intent = 'method' | 'trial_rule' | 'trial_checklist' | 'refund_case' | 'actual_record'
 type Scene = 'trial' | 'review_relation' | 'handover' | 'morning_reading' | 'training' | 'refund' | 'schedule' | 'profile' | 'general'
@@ -57,21 +58,39 @@ function getScene(question: string): Scene {
 }
 
 function isActualRecord(question: string): boolean {
-  const entity = /学员|学生|订单|退款|退费|报名|报了|到课|试听|试课|预约|档案|课程|签到|出勤|班级|工作号|微信|考核/
-  const lookup = /(?:帮我|给我|替我)(?:查|找|看看)|查一下|查查|查出|查找|导出|列出|现在到哪|到哪(?:一|个)?步|到哪了|现在.*(?:状态|进度|阶段)|到账了吗|是否到账|报了(?:什么|哪)|什么时候到账|(?:谁|哪些|哪几位).*(?:报名了|试听了|没来|未到课|缺课|没有报名|(?:先|最先|优先)联系|已退款)|(?:今天|昨天|本周|上周).{0,12}(?:有多少|成功了几|还剩)/
-  const person = /(?:某|这|那)(?:位|个|名)?(?:学员|学生)|[\p{Script=Han}]{1,3}(?:同学|老师)|张三|李四|王五|小明|小红|(?:这|那|某)(?:一)?(?:笔|单)(?:退款|退费|订单)/u
-  const status = /进度|状态|报了|退了|退到|到账|到课|还剩|处理完|档案|记录|(?:试听|预约).*(?:几点|哪天|什么时候|哪个校区|成功|结果)|约上|约好|排在哪个班|已经确认/
-  if (/(?<!\d)1[3-9]\d{9}(?!\d)|(?:学员|订单|退款|报名|工单)(?:号|编号|单号)\s*[:：]?\s*[\da-z-]{3,}/i.test(question)) {
-    return true
-  }
-  if (/(?:怎么|如何|怎样)(?:去|先|核实)?(?:查|查阅|查询|查看|核对|确认|处理|办理|判断)|去哪(?:儿|里)?(?:查|核对|核实)|查询方法|核对(?:流程|什么|哪些)|(?:什么|哪些)(?:资料|材料)|查看流程/.test(question)) {
-    return false
-  }
-  if (!entity.test(question)) return false
-  if (person.test(question) && status.test(question)) return true
-  if (/(?:哪些|哪几|多少)(?:笔|件|个)?(?:退款|退费)(?:单|申请|记录)?(?:已经|目前|还)?(?:超时|逾期|未处理|没处理)/u.test(question)) return true
-  return !/流程|制度|政策|规定|办法|规则|审核标准|判断标准|处理步骤|材料清单|表单模板/.test(question)
-    && lookup.test(question)
+  const entity = /学员|学生|孩子|小朋友|订单|退款|退费|报名|报了|到课|试听|试课|预约|档案|学籍|课程|签到|出勤|班级|排班|排课|工作号|微信|考核/u
+  const identified = /(?<!\d)1[3-9]\d{9}(?!\d)|(?:学员|订单|退款|报名|工单)(?:号|编号|单号)\s*[:：]?\s*[\da-z-]{3,}/iu
+  const person = /(?:某|这|那)(?:位|个|名)?(?:学员|学生|孩子|小朋友)|[\p{Script=Han}]{1,3}(?:同学|老师|小朋友)|张三|李四|王五|小明|小红/u
+  const caseRecord = /(?:这|那|某)(?:一)?(?:笔|单)|(?:已|已经)(?:提交|申请|受理)/u
+  const method = /(?:怎么|如何|怎样)(?:去|先|核实)?(?:查|查阅|查询|查看|核对|确认|处理|办理|判断)|去哪(?:儿|里)?(?:查|核对|核实)|查询方法|核对(?:流程|什么|哪些|项|的?字段)|(?:什么|哪些)(?:资料|材料)|查看流程/u
+  if (method.test(question)) return false
+
+  const bookingOutcome = /(?:约上|约好|约到|预约成功)(?:试听|试课|公开课|名额|场次)?(?:了?(?:吗|没有|没)|了?[？?])|(?:有没有|是否|是不是|已经|已)\s*(?:已经|已)?(?:约上|约好|约到|预约成功)(?:了?[呢吗？?]|了?$)/u
+  const scheduledOutcome = /(?:试听|试课|公开课|预约|排班|排课).{0,8}(?:安排好|排好)(?:了吗|了?没(?:有)?)|(?:试听|试课|公开课|预约|排班|排课).{0,8}(?:是否|是不是|有没有)\s*(?:已经|已)?(?:安排好?|排好)(?:[了呢吗？?]|$)/u
+  const paymentOutcome = /到[账帐](?:了吗|了?没(?:有)?|没有)|(?:是否|有没有|已经)到[账帐](?:[了呢吗？?]|$)/u
+  const progress = /到哪(?:一|个)?步|到哪了|现在到哪|退到哪|现在.{0,12}(?:状态|进度|阶段)/u
+  const hasEntity = entity.test(question)
+  const hasCase = caseRecord.test(question)
+  const hasRecordTarget = person.test(question) || hasCase || identified.test(question)
+  if (bookingOutcome.test(question) || scheduledOutcome.test(question) || paymentOutcome.test(question)) return true
+  if (progress.test(question) && (hasEntity || hasCase)) return true
+
+  // A request to look up booking requirements or list missing details is still a rule question.
+  if (bookingQuestion.test(question) || !hasEntity) return false
+  if (/流程|制度|政策|规定|办法|规则|审核标准|判断标准|处理步骤|材料清单|表单模板/u.test(question)) return false
+
+  const refundStatus = /退款|退费/u.test(question) && (
+    (hasRecordTarget && /到[账帐]|超时|逾期|未处理|没处理|进度|状态/u.test(question))
+    || /(?:哪些|哪几|多少)(?:笔|件|个)?(?:退款|退费)(?:单|申请|记录)?(?:已经|目前|还)?(?:超时|逾期|未处理|没处理)/u.test(question)
+    || /今天.{0,12}(?:能否|能不能|会不会|能|会)到[账帐]/u.test(question)
+  )
+  const status = /进度|状态|报了|退了|退到|到[账帐]|到课|还剩|处理完|档案|学籍|记录|(?:试听|预约).*(?:几点|哪天|什么时候|哪个校区|结果)|排在哪个班|已经确认/u
+  const directLookup = /(?:帮我|给我|替我)(?:查|找|看看)|查一下|查查|查出|查找|导出|列出/u
+  const recordObject = /记录|名单|名册|档案|学籍|订单|预约单|退款单|工单|状态|进度/u
+  return refundStatus
+    || (hasRecordTarget && (status.test(question) || directLookup.test(question)))
+    || (directLookup.test(question) && recordObject.test(question))
+    || /(?:报了(?:什么|哪)|(?:报名|排班|签到|到课)(?:成功了?吗|了?(?:没有|了吗|没))|(?:谁|哪些|哪几位).*(?:报名了|试听了|没来|未到课|缺课|没有报名|(?:先|最先|优先)联系|已退款)|(?:今天|昨天|本周|上周).{0,12}(?:有多少|成功了几|还剩))/u.test(question)
 }
 
 export function getCampus(question: string): string | undefined {
@@ -202,7 +221,9 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
   const appointmentRecord = asksAppointmentChangeStatus(question, pendingChange)
   const appointmentChange = appointmentRecord ? undefined : readAppointmentChange(question, pendingChange)
   const appointmentContinuation = pendingChange && appointmentChange && appointmentChange.action !== 'clarify'
-  const trail = appointmentContinuation ? [previousTurn.question.trim(), question] : topicTrail(input, question)
+  const checklistSource = !input.attachment ? checklistTopic(question, input.history) : undefined
+  const trail = appointmentContinuation ? [previousTurn.question.trim(), question]
+    : checklistSource ? [checklistSource, question] : topicTrail(input, question)
   const initialQuestion = trail[0] ?? question
   const appointmentTerms = appointmentChange?.action === 'reschedule' ? '试听改约 试听时间冲突 核实备选场次'
     : appointmentChange?.action === 'cancel' ? '取消试听 试听改期或取消 预约记录' : undefined
@@ -233,7 +254,7 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
   const intent = appointmentRecord || isActualRecord(question) || isActualRecord(topicQuestion) ? 'actual_record'
     : appointmentChange ? 'method'
       : scene === 'trial' && asksTrialRule(topicQuestion, original.campus) ? 'trial_rule'
-      : scene === 'trial' && asksTrialChecklist(topicQuestion) ? 'trial_checklist'
+      : scene === 'trial' && (asksTrialChecklist(topicQuestion) || isTrialPreparationRequest(topicQuestion)) ? 'trial_checklist'
         : scene === 'refund' && asksRefundCase(topicQuestion) ? 'refund_case' : 'method'
   const refundStage = intent === 'refund_case' ? trail.map(readRefundStage).findLast(Boolean) : undefined
   const format = formatLabel(conditions.format)

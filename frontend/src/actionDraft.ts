@@ -1,3 +1,4 @@
+import { replySections } from './dialoguePresentation'
 import type { DisplayAnswer } from './useWorkbench'
 
 export const experienceCandidateEvent = 'leader:experience-candidate'
@@ -12,7 +13,8 @@ export interface ExperienceCandidate {
 }
 
 export function createActionDraft(answer: DisplayAnswer) {
-  const tasks = answer.steps.map((step) => `- [ ] ${step.trim().replace(/\r?\n/g, '\n  ')}`)
+  const { steps } = replySections(answer)
+  const tasks = steps.map((step) => `- [ ] ${step.trim().replace(/\r?\n/g, '\n  ')}`)
   return [
     `# ${answer.title}`, '', ...tasks, '', '## 汇报', '',
     '已核对：___', '待确认：___', '跟进人：___', '计划完成时间：___',

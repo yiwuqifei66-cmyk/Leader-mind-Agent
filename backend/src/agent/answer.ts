@@ -1,6 +1,7 @@
 import { RequestError } from '../contracts.js'
 import type { AgentResult } from '../contracts.js'
 import { isLinkedKnowledgeId } from '../team-knowledge.js'
+import { mentionedTrialTime } from './appointment-change.js'
 import { businessWorkflowEvidence, type BusinessEvidenceGuide } from './business-evidence.js'
 import { trialChecklistFields } from './checklist.js'
 import { formatLabel } from './context.js'
@@ -63,15 +64,36 @@ function verifySelection(value: unknown, candidates: EvidenceStep[]): EvidenceSt
 }
 
 export function verificationAnswer(question: string): AgentResult {
-  const records = /退款|退费|到账/.test(question) ? '退款申请及审批记录'
-    : /试听|预约|约上|约好/.test(question) ? '试听预约记录'
-      : /档案|学籍/.test(question) ? '有权限查看的学员档案'
-        : '对应的报名、排班或到课记录'
-  return {
-    kind: 'needs_verification', title: '实际记录需要核实', referenceIds: [],
-    steps: [`请由负责该业务的教务人员查看${records}。`, '先确认校区、负责岗位和对应业务节点，再核对记录的更新时间。'],
-    followUp: '你可以只描述业务场景，我可以提供对应的核实步骤。',
+  const today = /今天.{0,12}到[账帐]/u.test(question)
+  let title: string
+  let step: string
+  if (/退款|退费/u.test(question)) {
+    title = today ? '目前无法确认这笔退款的进度，也看不到今天能否到账' : '目前无法确认退款的实际进展'
+    const target = /哪些|哪几笔|多少/u.test(question) ? '符合查询条件的每笔申请' : '该学员这一笔'
+    step = `请负责教务查看退款申请及审批记录，核对${target}的当前节点和更新时间。`
+  } else if (/档案|学籍|(?:报了|在学)(?:什么|哪)/u.test(question)) {
+    title = '目前看不到该学员的档案信息'
+    step = '请有权限的教务人员查看该学员档案，核对当前课程、在读阶段和更新时间。'
+  } else if (/到[账帐]|缴费|付款|支付/u.test(question)) {
+    title = today ? '目前看不到这笔款项今天是否到账' : '目前无法确认这笔款项的支付状态'
+    step = '请负责教务查看这笔业务的支付及到账记录，核对当前支付状态和更新时间。'
+  } else if (/签到|到课|出勤|缺席|缺课|没来/u.test(question)) {
+    title = '目前无法确认实际到课情况'
+    step = '请负责教务查看对应学员和场次的到课记录，核对签到结果、签到时间和更新时间。'
+  } else if (/排班|排课|分班|编班|调班|入班|哪个班|班级/u.test(question)) {
+    title = '目前无法确认实际排班情况'
+    step = '请负责教务查看对应学员的排班记录，核对班次、上课时间和更新时间。'
+  } else if (/报名/u.test(question)) {
+    title = '目前无法确认实际报名状态'
+    step = '请负责教务查看对应学员和课程的报名记录，核对报名状态、确认时间和更新时间。'
+  } else if (/试听|预约|约上|约好|约到/u.test(question)) {
+    title = '目前无法确认实际预约状态'
+    step = '请负责教务查看试听预约记录，核对对应学员和场次的预约结果及更新时间。'
+  } else {
+    title = '目前无法确认这项业务的实际状态'
+    step = '请负责教务查看对应业务的办理记录，核对当前节点和更新时间。'
   }
+  return { kind: 'needs_verification', title, steps: [step], referenceIds: [] }
 }
 
 function makeAnswer(
@@ -79,10 +101,11 @@ function makeAnswer(
 ): AgentResult {
   const referenceIds = [...new Set(evidence.map((step) => step.referenceId))]
   const steps = [...new Set(evidence.map((step) => step.displayText ?? step.quote)), ...notes]
-  if (passages.some((hit) => hit.status === 'sample' && hit.visibility !== 'personal' && referenceIds.includes(hit.referenceId))) steps.push(sampleNotice)
-  if (passages.some((hit) => hit.visibility === 'personal' && referenceIds.includes(hit.referenceId))) steps.push(personalNotice)
+  const notices: string[] = []
+  if (passages.some((hit) => hit.status === 'sample' && hit.visibility !== 'personal' && referenceIds.includes(hit.referenceId))) notices.push(sampleNotice)
+  if (passages.some((hit) => hit.visibility === 'personal' && referenceIds.includes(hit.referenceId))) notices.push(personalNotice)
   const excerpts = evidence.map(({ referenceId, quote }) => ({ referenceId, quote }))
-  return { kind, title, steps, referenceIds, ...(excerpts.length ? { excerpts } : {}) }
+  return { kind, title, steps, referenceIds, ...(excerpts.length ? { excerpts } : {}), ...(notices.length ? { notices } : {}) }
 }
 
 export function generateGuidedAnswer(context: AgentContext, guide: BusinessEvidenceGuide, passages: SearchMatch[]): AgentResult {
@@ -91,17 +114,27 @@ export function generateGuidedAnswer(context: AgentContext, guide: BusinessEvide
       ? invoiceMaterialsEvidence(passages, guide.task === 'personalInvoice' ? 'personal' : 'company')
       : passages.map((passage) => businessWorkflowEvidence(context, guide, passage)).find((items) => items.length) ?? []
   if (!evidence.length) return makeAnswer('insufficient', '现有资料不足', [], [], [noEvidenceStep])
-  return makeAnswer('answered', guide.title, evidence, passages)
+  const answer = makeAnswer('answered', guide.title, evidence, passages)
+  if (guide.task === 'classOutcome') {
+    const singleParagraph = /一句|一段|直接发.{0,6}微信|发到微信/u.test(context.question)
+    const text = answer.steps.join(singleParagraph ? '' : '\n')
+    if (singleParagraph) answer.steps = [text]
+    answer.deliverable = { kind: 'parent_message', text }
+  }
+  return answer
 }
 
 function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], preparation: EvidenceStep[]): AgentResult {
+  const time = mentionedTrialTime(context.topicQuestion)
+  const campusOffice = context.campus ? `${context.campus.replace(/校区$/u, '')}校区教务` : '对应校区教务'
+  const scheduleCheck = time ? [`${time}是否有场次，这里看不到，请${campusOffice}查档期。`] : []
   const approvals = passages.flatMap((hit) => approvalSteps(context, hit))
   const required = approvals.find((step) => step.approval === 'required')
   const allowsDirectBooking = approvals.find((step) => step.allowsDirectBooking)
   const direct = allowsDirectBooking ?? approvals.find((step) => step.approval === 'direct')
   if (required && direct) {
     return makeAnswer('insufficient', '现行试听审批依据有冲突', [required, direct, ...preparation], passages,
-      ['两条适用规则对是否需要先审批的要求不同。请负责教务核实当前生效口径，再决定能否直接安排。'])
+      ['两条适用规则对是否需要先审批的要求不同。请负责教务核实当前生效口径，再决定能否直接安排。', ...scheduleCheck])
   }
 
   const applicable = required ?? (context.asksWhetherCanBook ? allowsDirectBooking : direct)
@@ -110,7 +143,7 @@ function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], prepara
     || (context.asksWhetherCanBook && step.allowsDirectBooking !== applicable.allowsDirectBooking)) : potential
   if (applicable && !possibleDifferences.length) {
     const title = required ? '试听安排前需要审批' : applicable.allowsDirectBooking ? '试听可直接安排' : '试听安排前无需审批'
-    return makeAnswer('answered', title, [applicable, ...preparation], passages)
+    return makeAnswer('answered', title, [applicable, ...preparation], passages, scheduleCheck)
   }
 
   if (!context.campus || !context.format) {
@@ -129,16 +162,18 @@ function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], prepara
     const clarifications = askForFormat ? [
       { id: 'online', label: '线上试听', fill: '线上试听' }, { id: 'offline', label: '线下试听', fill: '线下试听' },
     ] : [{ id: 'campus', label: '填写校区', fill: '校区：' }]
-    return { ...makeAnswer('needs_more_info', '确认试听适用条件', preparation, passages, [reason]), followUp, clarifications }
+    const relevantSteps = context.format ? preparation.filter(({ quote }) => !/线上还是线下|线下还是线上/u.test(quote)) : preparation
+    return { ...makeAnswer('needs_more_info', '确认试听适用条件', relevantSteps, passages, [reason]), followUp, clarifications }
   }
 
   const scenario = `${context.campus}${formatLabel(context.format)}试听`
-  if (direct) {
-    return makeAnswer('insufficient', '试听办理条件仍需核实', [direct, ...preparation], passages,
-      [`资料说明无需先审批，但未确认${scenario}是否满足直接安排的其他条件。请向该校区负责教务核实现行办理要求。`])
-  }
-  return makeAnswer('insufficient', '缺少适用的试听审批依据', preparation, passages,
-    [`现有资料未确认${scenario}的具体规则，无法判断能否直接安排。请向该校区负责教务核实现行审批口径。`])
+  const title = `目前无法确认${scenario}能否直接安排`
+  const answer = makeAnswer('insufficient', title, direct ? [direct, ...preparation] : preparation, passages)
+  const gap = direct
+    ? `资料说明无需先审批，请${campusOffice}核实直接安排的其他条件。`
+    : `现有资料缺少${scenario}的现行审批口径，请${campusOffice}核实。`
+  answer.steps.unshift(gap, ...scheduleCheck)
+  return answer
 }
 
 function refundCaseAnswer(context: AgentContext, passages: SearchMatch[], candidates: EvidenceStep[]): AgentResult {
@@ -193,10 +228,15 @@ export async function generateAnswer(
   if (context.intent === 'refund_case') return refundCaseAnswer(context, passages, candidates)
   if (context.intent === 'trial_checklist') {
     const fields = trialChecklistFields(candidates)
-    if (fields.length) return makeAnswer('answered', '预约前核对表（空白）', fields, passages)
-    return {
-      kind: 'insufficient', title: '缺少预约前核对表依据', referenceIds: [],
-      steps: ['现有资料没有可用于预约前核对表的项目。请补充现行试听准备流程，或向负责教务核实应核对的项目。'],
+    if (fields.length) {
+      const form = makeAnswer('answered', '预约前核对表（空白）', fields, passages)
+      return { ...form, deliverable: { kind: 'checklist', text: form.steps.join('\n') } }
+    }
+    if (context.question !== context.topicQuestion || /空白|核对表|检查表|模板/u.test(context.question) || !candidates.length) {
+      return {
+        kind: 'insufficient', title: '缺少预约前核对表依据', referenceIds: [],
+        steps: ['现有资料没有可用于预约前核对表的项目。请补充现行试听准备流程，或向负责教务核实应核对的项目。'],
+      }
     }
   }
 

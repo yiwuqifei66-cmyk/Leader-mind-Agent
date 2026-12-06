@@ -71,6 +71,7 @@ function previewPath({ documentId, version, passageId }: Citation): string {
 test('routes DeepSeek per message, keeps the selected model on retries, and never falls back on model failure', async () => {
   const db = openDatabase(':memory:')
   const key = 'synthetic-deepseek-key'
+  const modelQuestion = '试听交接时要记录什么？'
   const calls: string[] = []
   let failPro = false
   const models = new ModelCatalog(deepSeekModelIds.map((id) => ({
@@ -116,22 +117,22 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     })
 
     const id = await newConversation(app, cookie)
-    const flash = (await submit(app, cookie, id)).json<Submission>()
+    const flash = (await submit(app, cookie, id, randomUUID(), modelQuestion)).json<Submission>()
     const flashRun = await untilFinished(app, cookie, flash.runId)
     assert.equal(flashRun.modelId, 'deepseek-flash')
     assert.ok(flashRun.answer?.citations[0])
 
     const requestId = randomUUID()
     failPro = true
-    const pro = (await submit(app, cookie, id, requestId, question, 'deepseek-v4-pro')).json<Submission>()
+    const pro = (await submit(app, cookie, id, requestId, modelQuestion, 'deepseek-v4-pro')).json<Submission>()
     const failure = await untilFinished(app, cookie, pro.runId)
     assert.equal(failure.status, 'failed')
     assert.equal(failure.modelId, 'deepseek-v4-pro')
     assert.ok(!JSON.stringify(failure).includes(key))
 
-    const duplicate = await submit(app, cookie, id, requestId, question, 'deepseek-v4-pro')
+    const duplicate = await submit(app, cookie, id, requestId, modelQuestion, 'deepseek-v4-pro')
     assert.deepEqual(duplicate.json(), pro)
-    const conflict = await submit(app, cookie, id, requestId, question, 'deepseek-flash')
+    const conflict = await submit(app, cookie, id, requestId, modelQuestion, 'deepseek-flash')
     assert.equal(conflict.statusCode, 409)
     assert.equal(conflict.json().error.code, 'REQUEST_CONFLICT')
     assert.deepEqual(calls, ['deepseek-flash', 'deepseek-v4-pro'])
@@ -149,7 +150,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
 
     failPro = true
     const secondId = randomUUID()
-    const oldPro = (await submit(app, cookie, id, secondId, question, 'deepseek-v4-pro')).json<Submission>()
+    const oldPro = (await submit(app, cookie, id, secondId, modelQuestion, 'deepseek-v4-pro')).json<Submission>()
     assert.equal((await untilFinished(app, cookie, oldPro.runId)).status, 'failed')
     await app.close()
     app = createApp({ db, chunkDelay: 0 })
@@ -158,7 +159,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     const unavailableRetry = await app.inject({ url: `/api/runs/${oldPro.runId}/retry`, method: 'POST', headers: { cookie } })
     assert.equal(unavailableRetry.statusCode, 409)
     assert.equal(unavailableRetry.json().error.code, 'MODEL_UNAVAILABLE')
-    assert.deepEqual((await submit(app, cookie, id, secondId, question, 'deepseek-v4-pro')).json(), oldPro)
+    assert.deepEqual((await submit(app, cookie, id, secondId, modelQuestion, 'deepseek-v4-pro')).json(), oldPro)
     assert.deepEqual(calls, ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-pro', 'deepseek-v4-pro'])
   } finally {
     await app.close()
@@ -270,7 +271,9 @@ test('uses the newly imported version for new answers and keeps the old preview 
     const secondCitation = revised.answer?.citations[0]
     assert.ok(secondCitation)
     assert.equal(secondCitation.version, '2')
-    assert.match(revised.answer?.steps.join('\n') ?? '', /试听待核实清单/)
+    assert.deepEqual(revised.answer?.deliverable, {
+      kind: 'checklist', text: '校区：\n形式：线上 / 线下\n场次：未确认，先不要约',
+    })
 
     const history = await app.inject({ url: `/api/conversations/${conversationId}`, headers: { cookie } })
     assert.equal(history.statusCode, 200)
@@ -422,6 +425,133 @@ test('a reopened database preserves history and an interrupted run can be retrie
     const exchanges = history.json<Conversation>().exchanges
     assert.deepEqual(exchanges.map(({ id, run }) => [id, run.id]), [[previous.messageId, previous.runId], [next.messageId, next.runId]])
   } finally {
+    await app.close()
+    db.close()
+  }
+})
+
+test('retries a historical failed reply in place with earlier context and freshly verified citations', { timeout: 8_000 }, async () => {
+  const earlierQuestion = '先记下这次咨询的背景。'
+  const newTopic = '另一个话题：我要了解晨读。'
+  const newTopicFinish = Promise.withResolvers<void>()
+  const originalReference = Promise.withResolvers<string>()
+  const retryReference = Promise.withResolvers<string>()
+  const streamOpened = Promise.withResolvers<ServerResponse>()
+  const agentToken = 'test-only-historical-retry-token'
+  const conclusion = '先核对校区和试听形式'
+  const deliverable = { kind: 'checklist' as const, text: '校区：\n形式：线上 / 线下' }
+  const notices = ['以上依据含脱敏演示资料，办理时以教务确认的现行口径为准。']
+  let appointmentAttempts = 0
+  const db = openDatabase(':memory:')
+  const app = createApp({
+    db,
+    agentToken,
+    agent: {
+      async generate(input, onDelta) {
+        if (input.question === question) {
+          appointmentAttempts += 1
+          assert.deepEqual(input.history.map(({ question }) => question), [earlierQuestion])
+          assert.equal(input.history[0]?.answer?.title, '背景已记录')
+          onDelta(appointmentAttempts === 1 ? '先前草稿' : '重新核对预约资料')
+          const referenceId = await (appointmentAttempts === 1 ? originalReference : retryReference).promise
+          return {
+            kind: 'answered', title: '预约准备', steps: ['校区：', '形式：线上 / 线下'],
+            conclusion, deliverable, notices, referenceIds: [referenceId],
+          }
+        }
+        if (input.question === newTopic) await newTopicFinish.promise
+        return { kind: 'insufficient', title: input.question === newTopic ? '晨读资料待补' : '背景已记录', steps: [], referenceIds: [] }
+      },
+    },
+  })
+  try {
+    app.addHook('onRequest', (request, reply, done) => {
+      if (request.url.endsWith('/events')) streamOpened.resolve(reply.raw)
+      done()
+    })
+    const knowledge = new KnowledgeStore(db)
+    knowledge.importMarkdown(sample(1))
+    const cookie = await newSession(app)
+    const visitor = await newSession(app)
+    const conversationId = await newConversation(app, cookie)
+    const earlier = (await submit(app, cookie, conversationId, randomUUID(), earlierQuestion)).json<Submission>()
+    assert.equal((await untilFinished(app, cookie, earlier.runId)).status, 'completed')
+    const original = (await submit(app, cookie, conversationId, randomUUID(), question, 'local-rules')).json<Submission>()
+    const search = async (runId: string) => {
+      const response = await app.inject({
+        method: 'POST', url: '/internal/knowledge/search', headers: { authorization: `Bearer ${agentToken}` },
+        payload: { runId, query: question },
+      })
+      assert.equal(response.statusCode, 200)
+      const match = response.json<{ matches: (Citation & { referenceId: string })[] }>().matches[0]
+      assert.ok(match)
+      return match
+    }
+    const stale = await search(original.runId)
+    assert.equal(stale.version, '1')
+    assert.equal(knowledge.withdraw(stale.documentId, stale.version), true)
+    originalReference.resolve(stale.referenceId)
+    assert.equal((await untilFinished(app, cookie, original.runId)).error?.code, 'UNVERIFIED_ANSWER')
+
+    const later = (await submit(app, cookie, conversationId, randomUUID(), newTopic)).json<Submission>()
+    const retry = (runId = original.runId, owner = cookie) => app.inject({
+      method: 'POST', url: `/api/runs/${runId}/retry`, headers: { cookie: owner },
+    })
+    assert.equal((await retry(original.runId, visitor)).statusCode, 404)
+    const busy = await retry()
+    assert.equal(busy.statusCode, 409)
+    assert.equal(busy.json().error.code, 'RUN_ACTIVE')
+    newTopicFinish.resolve()
+    const laterRun = await untilFinished(app, cookie, later.runId)
+    assert.equal(laterRun.status, 'completed')
+
+    knowledge.importMarkdown(sample(2))
+    const response = await retry()
+    assert.equal(response.statusCode, 202)
+    const retried = response.json<Submission>()
+    assert.equal(retried.messageId, original.messageId)
+    assert.notEqual(retried.runId, original.runId)
+    assert.deepEqual((await retry()).json(), retried)
+    const history = async () => (await app.inject({
+      url: `/api/conversations/${conversationId}`, headers: { cookie },
+    })).json<Conversation>().exchanges
+    const originalOrder = [earlier.messageId, original.messageId, later.messageId]
+    const running = await history()
+    assert.deepEqual(running.map(({ id }) => id), originalOrder)
+    assert.equal(running[1]?.run.id, retried.runId)
+    assert.equal(running[1]?.run.status, 'running')
+    assert.equal(running[1]?.run.text, '重新核对预约资料')
+    assert.deepEqual(running[2]?.run, laterRun)
+
+    const fresh = await search(retried.runId)
+    assert.equal(fresh.version, '2')
+    assert.notEqual(fresh.referenceId, stale.referenceId)
+    const stream = app.inject({ url: `/api/runs/${retried.runId}/events`, headers: { cookie } })
+    await waitForHeaders(await streamOpened.promise)
+    retryReference.resolve(fresh.referenceId)
+    const terminal = readEvents((await stream).body).find(({ event }) => event === 'final')
+    const completed = await untilFinished(app, cookie, retried.runId)
+    assert.equal(completed.status, 'completed')
+    assert.equal(completed.modelId, 'local-rules')
+    assert.equal(completed.answer?.conclusion, conclusion)
+    assert.deepEqual(completed.answer?.deliverable, deliverable)
+    assert.deepEqual(completed.answer?.notices, notices)
+    assert.deepEqual(terminal?.data, completed)
+    assert.deepEqual(completed.answer?.citations.map(({ version }) => version), ['2'])
+    assert.equal((await app.inject({ url: previewPath(fresh), headers: { cookie } })).statusCode, 200)
+    const final = await history()
+    assert.deepEqual(final.map(({ id }) => id), originalOrder)
+    assert.equal(final[1]?.question, question)
+    assert.deepEqual(final[1]?.run, completed)
+    assert.deepEqual(final[2]?.run, laterRun)
+    assert.equal(appointmentAttempts, 2)
+    const completedRetry = await retry(retried.runId)
+    assert.equal(completedRetry.statusCode, 409)
+    assert.equal(completedRetry.json().error.code, 'NOT_RETRYABLE')
+  } finally {
+    newTopicFinish.resolve()
+    originalReference.resolve('')
+    retryReference.resolve('')
     await app.close()
     db.close()
   }

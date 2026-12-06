@@ -24,6 +24,15 @@ const slot = `(?:${day}(?:${dayPart})?(?:${clockTime})?|${dayPart}(?:${clockTime
 const changeToSlot = new RegExp(`(?:改约|改期|改|换)(?:成|到|为|在)?\\s*(${slot})`, 'u')
 const bareSlot = new RegExp(`^(?:想|要|就|选)?\\s*(${slot})[。！!？?]?$`, 'u')
 
+const mentionedSlot = new RegExp(slot, 'gu')
+
+export function mentionedTrialTime(question: string): string | undefined {
+  const times = Array.from(question.matchAll(mentionedSlot))
+  const available = times.findLast(({ 0: time, index }) =>
+    /^\s*(?:才|比较)?(?:有空|方便|能参加|能来|可以)/u.test(question.slice(index + time.length)))
+  return (available ?? times.at(-1))?.[0]
+}
+
 export function pendingAppointmentChange(clarifications: Clarification[] | undefined): boolean {
   return appointmentChangeClarifications.every(({ id }) => clarifications?.some((option) => option.id === id))
 }

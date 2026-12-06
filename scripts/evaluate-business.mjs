@@ -135,8 +135,9 @@ async function evaluateTurn(origin, cookie, conversationId, turn) {
     return { status: run.status, failures: [`运行未完成 ${run.error?.code ?? ''}`.trim()], citations: [] }
   }
 
-  const { kind, title, steps, followUp, citations = [] } = run.answer
-  const text = [title, ...steps, followUp].filter(Boolean).join('\n')
+  const { kind, title, steps, conclusion, deliverable, notices, followUp, citations = [] } = run.answer
+  const text = [conclusion ?? title, deliverable?.text ?? steps.join('\n'), followUp].filter(Boolean).join('\n')
+  const noticeText = notices?.join('\n') ?? (deliverable || conclusion ? '' : text)
   const failures = []
   if (kind !== turn.kind) failures.push(`期望 ${turn.kind}，实际 ${kind}`)
   for (const pattern of turn.required) {
@@ -157,12 +158,12 @@ async function evaluateTurn(origin, cookie, conversationId, turn) {
   }
   if (!citations.length && kind === 'answered') failures.push('业务答复缺少引用')
   if (citations.some(({ status, visibility }) => status === 'sample' && visibility !== 'personal')
-    && !/样例|演示资料/u.test(text)) {
+    && !/样例|演示资料/u.test(noticeText)) {
     failures.push('引用了团队样例，但答复缺少样例说明')
   }
   const previews = await Promise.all(citations.map((citation) => citationIssue(origin, cookie, citation)))
   failures.push(...previews.filter(Boolean))
-  return { status: kind, text, failures, citations }
+  return { status: kind, text: [text, ...(notices ?? [])].filter(Boolean).join('\n'), failures, citations }
 }
 
 async function evaluateCase(origin, cookie, testCase) {

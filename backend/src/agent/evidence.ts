@@ -33,7 +33,10 @@ const sentences = (text: string) => Array.from(sentenceSegmenter.segment(text), 
 // clause with unknown scope still cannot be used, even when it names this campus.
 function hasUnscopedQualifier(context: AgentContext, hit: SearchMatch, quote: string): boolean {
   const text = [hit.title, hit.section, quote].join('\n')
-  const namedCampus = text.split('\n').map(getCampus).find(Boolean)
+  const campusText = context.intent === 'trial_checklist'
+    ? text.replace(/(?:核实|核对|确认|记录|查看|填写)(?:所在|适用|对应|拟预约)?校区/gu, '')
+    : text
+  const namedCampus = campusText.split('\n').map(getCampus).find(Boolean)
   const hasCampusScope = hit.scope?.campus?.kind === 'specific' || hit.scope?.campus?.kind === 'all'
   if (namedCampus && (!hasCampusScope || namedCampus !== context.campus)) return true
   const hasOnline = /线上/.test(text)
@@ -44,15 +47,22 @@ function hasUnscopedQualifier(context: AgentContext, hit: SearchMatch, quote: st
 }
 
 const preparation = /核对|核实|确认|记录|了解|收集|准备|登记|填写|说明|交接|回复|保存|检查|询问|沟通|待确认/u
+const appointmentChangeMaterial = /改约|改期|换(?:时间|时段|场次)|取消(?:试听|预约)|沟通话术|顾问示例/u
+const bookingRecordCheck = /(?:场次|已(?:经)?(?:预约|约|占)(?:的)?(?:名额|人数)).{0,16}(?:预约记录|登记记录).{0,6}(?:为准|核实|核对)/u
 const decision = /审批|批准|免审|无需审核|(?:直接|先)?(?:安排|预约|排课)前?不需要审核|直接(?:排|安排|预约)|(?:才能|方可|不得|不可|不能|必须|无需|需要|须|先)(?:先)?(?:排|安排|预约|审核)|审核(?:通过|后|完成)|提前\s*[\d一二三四五六七八九十两]+\s*(?:小时|天|分钟)/u
 const exception = /仅限|只限|前提|除非|除外|例外|特殊|特批|但[是须需]|如果|如遇|否则|下列|以下情形|视情况|另有规定|不适用/u
 
 export function preparationSteps(context: AgentContext, hit: SearchMatch): EvidenceStep[] {
   if (!fitsKnownScope(context, hit) || (hit.status !== 'reviewed' && hit.status !== 'sample')) return []
+  const forApproval = context.intent === 'trial_rule'
+  if (forApproval && appointmentChangeMaterial.test(`${hit.title} ${hit.section}`)) return []
   return paragraphs(hit.text).flatMap((paragraph) => {
     if (context.scene !== 'trial') return sentences(paragraph)
+    if (forApproval && appointmentChangeMaterial.test(paragraph)) return []
     if (hasUnscopedQualifier(context, hit, paragraph) || (decision.test(paragraph) && exception.test(paragraph))) return []
-    return sentences(paragraph).filter((quote) => preparation.test(quote) && !decision.test(quote))
+    const isChecklist = context.intent === 'trial_checklist'
+    return sentences(paragraph).filter((quote) => !decision.test(quote)
+      && (preparation.test(quote) || (isChecklist && bookingRecordCheck.test(quote))))
   })
     .filter((quote) => quote.length <= 1_000)
     .map((quote) => ({ referenceId: hit.referenceId, quote }))

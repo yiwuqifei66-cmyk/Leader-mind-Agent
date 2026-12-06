@@ -5,6 +5,7 @@ import { MissingInfoCard } from './MissingInfoCard'
 import { RunTracePanel } from './RunTracePanel'
 import { createActionDraft, createExperienceCandidate } from './actionDraft'
 import type { ExperienceCandidate } from './actionDraft'
+import { replySections } from './dialoguePresentation'
 import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
 import { attachmentUrl, citationKey, traceLabels } from './workbenchApi'
 import type { CitationReference } from './workbenchApi'
@@ -56,6 +57,12 @@ export function ExchangeView({
   const interrupted = Boolean(onResumeStream)
   const active = running && !interrupted
   const structuredAnswer = answer?.kind === 'conversation' ? undefined : answer
+  const sections = structuredAnswer ? replySections(structuredAnswer) : undefined
+  const deliverable = structuredAnswer?.deliverable
+  const steps = sections?.steps ?? []
+  const useNumberedSteps = !deliverable || (deliverable.kind === 'steps' && steps.join('\n') === deliverable.text)
+  const copyLabel = deliverable?.kind === 'parent_message' ? '复制给家长'
+    : answer?.kind === 'conversation' ? '复制回答' : undefined
   const card = running || failed || Boolean(structuredAnswer)
   const completedAnswer = status === 'completed' ? answer : undefined
   const visibleText = interrupted ? text || streamingText : streamingText
@@ -106,7 +113,7 @@ export function ExchangeView({
               {structuredAnswer && !failed && (
                 <>
                   {unresolved && <span className="answer-card-status">{unresolved}</span>}
-                  <h2>{structuredAnswer.title}</h2>
+                  <h2>{structuredAnswer.conclusion ?? structuredAnswer.title}</h2>
                 </>
               )}
             </header>
@@ -141,12 +148,14 @@ export function ExchangeView({
                   {answer.steps.map((paragraph, index) => <p key={index} className="streaming-answer">{paragraph}</p>)}
                 </div>
               ) : <>
-                {answer.steps.length > 0 && (
+                {deliverable && !useNumberedSteps ? (
+                  <p className="whitespace-pre-wrap">{deliverable.text}</p>
+                ) : steps.length > 0 && (
                   <div className="answer-procedure">
                     <h3>{kind === 'answered' || !kind ? '办理步骤' : '答复要点'}</h3>
                     <ol className="answer-steps" role="list">
-                      {answer.steps.map((step, index) => (
-                        <li key={index}><span className="answer-step-number" aria-hidden="true">{index + 1}</span><span>{step}</span></li>
+                      {steps.map((step, index) => (
+                        <li key={index}><span className="answer-step-number" aria-hidden="true">{index + 1}</span><span className="whitespace-pre-wrap">{step}</span></li>
                       ))}
                     </ol>
                   </div>
@@ -179,6 +188,11 @@ export function ExchangeView({
           </section>
           {(Boolean(trace?.length) || completedAnswer) && (
             <footer className="answer-footer">
+              {completedAnswer && sections && sections.notices.length > 0 && (
+                <section aria-label="资料说明" className="space-y-1 break-words text-xs text-[var(--subtle)]">
+                  {sections.notices.map((notice) => <p key={notice} className="m-0">{notice}</p>)}
+                </section>
+              )}
               {completedAnswer && completedAnswer.citations.length > 0 && (
                 <div className="answer-sources">
                   {completedAnswer.citations.map((citation) => (
@@ -215,7 +229,7 @@ export function ExchangeView({
                 key={assistantMessageId ?? exchange.id}
                 copied={copied}
                 onCopy={() => onCopy(completedAnswer)}
-                copyLabel={completedAnswer.kind === 'conversation' ? '复制回答' : undefined}
+                copyLabel={copyLabel}
                 onFeedback={assistantMessageId ? () => onFeedback(assistantMessageId) : undefined}
                 draft={completedAnswer.kind === 'answered' ? actionDraft ?? createActionDraft(completedAnswer) : undefined}
                 onDraftChange={onDraftChange}

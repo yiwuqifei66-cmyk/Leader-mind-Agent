@@ -74,7 +74,8 @@ test('uses a second targeted search if the first hit is irrelevant, and sends ve
   assert.deepEqual(result.referenceIds, [consultation.referenceId])
   assert.equal(result.kind, 'answered')
   assert.match(deltas.join(''), /核对学员的学习目标/)
-  assert.match(deltas.join(''), /脱敏演示资料/)
+  assert.match(result.notices?.[0] ?? '', /脱敏演示资料/u)
+  assert.doesNotMatch(deltas.join(''), /脱敏演示资料/u)
 })
 
 test('reproduces both handoff questions with only the same general checklist', async () => {
@@ -82,15 +83,16 @@ test('reproduces both handoff questions with only the same general checklist', a
   assert.equal(general.kind, 'answered')
   assert.equal(general.followUp, undefined)
   assert.deepEqual(general.referenceIds, [consultation.referenceId])
-  assert.ok(general.steps.includes(checklistQuote))
+  assert.deepEqual(general.deliverable, { kind: 'checklist', text: '可用时段：' })
+  assert.deepEqual(general.excerpts, [{ referenceId: consultation.referenceId, quote: checklistQuote }])
 
   const specific = await ask('武汉校区线上试听能直接排吗？', () => [consultation])
   assert.equal(specific.kind, 'insufficient')
   assert.equal(specific.followUp, undefined)
   assert.deepEqual(specific.referenceIds, [consultation.referenceId])
   assert.ok(specific.steps.includes(checklistQuote))
-  assert.match(specific.streamed, /武汉校区线上试听.*无法判断能否直接安排/)
-  assert.match(specific.streamed, /负责教务核实现行审批口径/)
+  assert.match(specific.streamed, /^目前无法确认武汉校区线上试听能否直接安排/u)
+  assert.match(specific.steps[0] ?? '', /现行审批口径.*武汉校区教务核实/u)
 })
 
 test('asks only for campus, retains both conditions, accepts a correction after insufficient, and resets on a new topic', async () => {
@@ -138,7 +140,7 @@ test('distinguishes no material, missing campus-specific evidence, and an actual
   )
   const campus = await ask('帮我查一下东区校区的线上试听规定。')
   assert.equal(campus.kind, 'insufficient')
-  assert.match(campus.steps.join('\n'), /未确认东区校区线上试听的具体规则/)
+  assert.match(campus.steps[0] ?? '', /现有资料缺少东区校区线上试听的现行审批口径/u)
   assert.deepEqual(campus.referenceIds, [consultation.referenceId])
   assert.equal(calls.length, 2)
 
@@ -198,12 +200,12 @@ test('an approval exemption answers an approval question but cannot establish di
 
   const booking = await ask('武汉校区线上试听能直接排吗？', () => [exemption, consultation])
   assert.equal(booking.kind, 'insufficient')
-  assert.match(booking.streamed, /是否满足直接安排的其他条件/)
+  assert.match(booking.streamed, /核实直接安排的其他条件/)
   assert.deepEqual(booking.referenceIds, [exemption.referenceId, consultation.referenceId])
 })
 
 test('rejects fabricated references and malformed model results before any SSE delta', async () => {
-  const input = { runId: randomUUID(), question: firstQuestion, history: [] }
+  const input = { runId: randomUUID(), question: '试课前要准备什么？', history: [] }
   for (const [raw, code] of [
     [{ steps: [{ quote: checklistQuote, referenceId: 'other-run-ref' }] }, 'UNVERIFIED_ANSWER'],
     [{ steps: [{ quote: checklistQuote }] }, 'INVALID_AGENT_RESULT'],
@@ -223,7 +225,7 @@ test('rejects an unsupported 24-hour rule even when the model also supplies the 
     { steps: [supported, { ...supported, quote: invented }] },
   ]) {
     const agent = createAcademicAgent({ search: () => [consultation], model: { async generate() { return raw } } })
-    await assert.rejects(agent.generate({ runId: randomUUID(), question: firstQuestion, history: [] },
+    await assert.rejects(agent.generate({ runId: randomUUID(), question: '试课前要准备什么？', history: [] },
       () => assert.fail('Unsupported rule must not stream'), new AbortController().signal), {
       code: raw.steps.length === 1 ? 'INVALID_AGENT_RESULT' : 'UNVERIFIED_ANSWER',
     })
@@ -243,7 +245,7 @@ test('passes cancellation through to the model without sending a partial result'
       },
     },
   })
-  const result = agent.generate({ runId: randomUUID(), question: firstQuestion, history: [] },
+  const result = agent.generate({ runId: randomUUID(), question: '试课前要准备什么？', history: [] },
     () => assert.fail('Cancelled result must not stream'), controller.signal)
   const rejection = assert.rejects(result, { name: 'AbortError' })
   await running.promise
@@ -258,7 +260,7 @@ test('uses the local insufficient message if the model cannot select a supported
   })
   const deltas: string[] = []
   const result = await agent.generate(
-    { runId: randomUUID(), question: '东区校区，线上，预约试听前要核对什么？', history: [] },
+    { runId: randomUUID(), question: '东区校区，线上，试课前要准备什么？', history: [] },
     (text) => deltas.push(text), new AbortController().signal,
   )
   assert.equal(result.kind, 'insufficient')
@@ -306,7 +308,7 @@ test('new Agent runs in the existing API and cites the original imported passage
     assert.match(specificEvents.body, /event: final/)
     const specificRun = (await app.inject({ url: `/api/runs/${specificRunId}`, headers: { cookie } })).json<Run>()
     assert.equal(specificRun.answer?.kind, 'insufficient')
-    assert.match(specificRun.text, /武汉校区线上试听.*无法判断能否直接安排/)
+    assert.match(specificRun.text, /^目前无法确认武汉校区线上试听能否直接安排/u)
     assert.ok(specificRun.answer?.citations.some(({ documentId, version, passageId }) =>
       documentId === 'consultation-review' && version === '1' && passageId === 'p1'))
   } finally {

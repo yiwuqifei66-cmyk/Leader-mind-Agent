@@ -42,13 +42,15 @@ export function applyPersonalMemory(result: AgentResult, context: AgentContext, 
   const notes: string[] = []
   const usedMemoryIds: string[] = []
 
-  if (explicit === 'conclusion-first' || explicit === 'context-first') {
+  const supportsContextFirst = context.intent !== 'trial_rule' || result.kind !== 'insufficient'
+  if (explicit === 'conclusion-first' || (supportsContextFirst && explicit === 'context-first')) {
     result = formatAnswer(result, explicit, context)
   } else if (useMemory && !hasFormatOverride) {
     const formatting = related.flatMap(({ item, score }) => {
       if (item.kind !== 'preference') return []
       const preference = classifyPreference(item.text)
-      return preference === 'conclusion-first' || preference === 'context-first' ? [{ item, score, preference }] : []
+      return preference === 'conclusion-first' || (supportsContextFirst && preference === 'context-first')
+        ? [{ item, score, preference }] : []
     })
     const best = formatting[0]
     if (best && !formatting.some(({ score, preference }) => score === best.score && preference !== best.preference)) {

@@ -48,7 +48,7 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
   const hits = new Map<string, { hit: SearchMatch; score: number }>()
   const conditions = { ...(context.campus ? { campus: context.campus } : {}), ...(context.format ? { format: context.format } : {}) }
 
-  async function collect(query: string) {
+  async function collect(query: string, guide?: BusinessEvidenceGuide) {
     if (!query) return
     signal.throwIfAborted()
     const matches = await search(runId, query, signal, Object.keys(conditions).length ? conditions : undefined)
@@ -65,8 +65,10 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
   }
 
   if (guide) {
-    await collect(guide.query)
-    if (!hits.size && context.primaryQuery !== guide.query) await collect(context.primaryQuery)
+    await collect(guide.query, guide)
+    if (!hits.size && context.primaryQuery !== guide.query) {
+      await collect(context.primaryQuery, guide.task === 'trialPreparation' ? undefined : guide)
+    }
     return [...hits.values()].map(({ hit }) => hit)
   }
 

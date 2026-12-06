@@ -1,5 +1,6 @@
 export type AnswerKind = 'answered' | 'needs_more_info' | 'insufficient' | 'needs_verification' | 'attachment_read' | 'conversation'
 export type ConversationMode = 'social' | 'general' | 'draft'
+export type AnswerDeliverable = { kind: 'checklist' | 'parent_message' | 'steps'; text: string }
 
 export type SearchConditions = { campus?: string; format?: 'online' | 'offline' }
 export type KnowledgeScope = {
@@ -54,6 +55,9 @@ export interface AgentResult {
   conversationMode?: ConversationMode
   title: string
   steps: string[]
+  conclusion?: string
+  deliverable?: AnswerDeliverable
+  notices?: string[]
   followUp?: string
   referenceIds: string[]
   clarifications?: Clarification[]

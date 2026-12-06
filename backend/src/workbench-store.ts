@@ -230,10 +230,8 @@ export class WorkbenchStore {
       const run = this.ownedRun(sessionId, id)
       const existing = this.db.prepare('SELECT id FROM runs WHERE retry_of = ?').get(id) as { id: string } | undefined
       if (existing) return { submission: { messageId: run.messageId, runId: existing.id }, start: false }
-      const current = this.db.prepare('SELECT id FROM messages WHERE conversation_id = ? ORDER BY rowid DESC LIMIT 1')
-        .get(run.conversationId) as { id: string }
-      if (run.status !== 'failed' || current.id !== run.messageId) {
-        throw new RequestError(409, 'NOT_RETRYABLE', '只能重试当前对话中最近一条中断的提问。')
+      if (run.status !== 'failed' || this.latestRun(run.messageId).id !== id) {
+        throw new RequestError(409, 'NOT_RETRYABLE', '只有回复失败的提问可以重试。')
       }
       this.ensureIdle(run.conversationId)
       ensureModel?.(run.modelId)

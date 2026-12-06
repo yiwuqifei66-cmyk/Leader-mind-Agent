@@ -193,7 +193,7 @@ test('image recognition preserves visible evidence, asks only for missing campus
   assert.equal(unrelated.run.answer?.attachmentEvidence, undefined)
 })
 
-test('an unreadable image can be retried using the same attachment and model', async (t) => {
+test('an unreadable historical image can be retried using the same attachment and model', async (t) => {
   let count = 0
   const s = await setup(t, { supportsImage: true, async generate() {
     count += 1
@@ -203,12 +203,19 @@ test('an unreadable image can be retried using the same attachment and model', a
   const { attachmentId } = upload.json<AttachmentInfo>()
   const failed = await s.ask(undefined, attachmentId)
   assert.equal(failed.run.error?.code, 'ATTACHMENT_UNREADABLE')
+  const newer = await s.ask('这笔退款现在到账了吗？')
+  assert.equal(newer.run.answer?.kind, 'needs_verification')
   const retry = await s.app.inject({ method: 'POST', url: `/api/runs/${failed.run.id}/retry`, headers: s.headers })
   assert.equal(retry.statusCode, 202)
   const completed = await s.read(retry.json<Submission>().runId)
   assert.equal(completed.run.answer?.kind, 'attachment_read')
   assert.equal(completed.run.answer?.attachmentEvidence?.attachmentId, attachmentId)
   assert.equal(completed.run.modelId, failed.run.modelId)
+  const history = (await s.app.inject({ url: s.conversation, headers: s.headers })).json<Conversation>()
+  assert.deepEqual(history.exchanges.map(({ id, run }) => [id, run.id]), [
+    [failed.run.messageId, completed.run.id], [newer.run.messageId, newer.run.id],
+  ])
+  assert.equal(history.exchanges[0]?.attachment?.attachmentId, attachmentId)
 })
 
 test('the image adapter uses Flash structured image input', async () => {
@@ -236,8 +243,8 @@ test('different answers keep different verified excerpts from the same passage',
     second = true
     return { steps: [{ referenceId, quote }] }
   } })
-  const a = (await s.ask('预约试听前要核对什么？')).run.answer?.citations[0]
-  const b = (await s.ask('预约试听前要核对什么？')).run.answer?.citations[0]
+  const a = (await s.ask('试听交接时要记录什么？')).run.answer?.citations[0]
+  const b = (await s.ask('试听交接时要记录什么？')).run.answer?.citations[0]
   assert.equal(a?.passageId, b?.passageId)
   assert.ok(a?.highlights?.[0])
   assert.ok(b?.highlights?.[0])

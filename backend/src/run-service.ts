@@ -17,6 +17,7 @@ type Listener = (event: RunEvent) => void
 
 const answerKinds = new Set(['answered', 'needs_more_info', 'insufficient', 'needs_verification', 'attachment_read', 'conversation'])
 const conversationModes = new Set(['social', 'general', 'draft'])
+const deliverableKinds = new Set(['checklist', 'parent_message', 'steps'])
 
 function validateResult(result: AgentResult): void {
   if (!result || !answerKinds.has(result.kind) || typeof result.title !== 'string' || !result.title.trim()
@@ -25,7 +26,15 @@ function validateResult(result: AgentResult): void {
     || !Array.isArray(result.referenceIds) || !result.referenceIds.every((id) => typeof id === 'string')) {
     throw new Error('Invalid agent result')
   }
-  const { kind, conversationMode, steps, referenceIds, attachmentEvidence, usedMemoryIds, followUp, clarifications, excerpts } = result
+  const { kind, conversationMode, steps, conclusion, deliverable, notices, referenceIds,
+    attachmentEvidence, usedMemoryIds, followUp, clarifications, excerpts } = result
+  if ((conclusion !== undefined && (typeof conclusion !== 'string' || !conclusion.trim()))
+    || (deliverable !== undefined && (!deliverable || !deliverableKinds.has(deliverable.kind)
+      || typeof deliverable.text !== 'string' || !deliverable.text.trim()))
+    || (notices !== undefined && (!Array.isArray(notices)
+      || !notices.every((notice) => typeof notice === 'string' && notice.trim())))) {
+    throw new Error('Invalid structured answer')
+  }
   if ((conversationMode !== undefined && (kind !== 'conversation' || !conversationModes.has(conversationMode)))
     || (kind === 'conversation' && (!(steps.length && steps.every((step) => step.trim()))
       || referenceIds.length || attachmentEvidence || usedMemoryIds?.length || followUp || clarifications?.length || excerpts?.length))) {
@@ -136,7 +145,8 @@ export class RunService {
       }, signal, onPhase)])
       validateResult(result)
 
-      const { kind, title, steps, followUp, referenceIds, clarifications, excerpts, attachmentEvidence, usedMemoryIds, conversationMode } = result
+      const { kind, title, steps, conclusion, deliverable, notices, followUp, referenceIds,
+        clarifications, excerpts, attachmentEvidence, usedMemoryIds, conversationMode } = result
       const used = new Set(Array.isArray(usedMemoryIds) ? usedMemoryIds.slice(0, 5) : [])
       const usedMemories = personalMemory?.items.filter((item) => used.has(item.id) && this.memory.stillCurrent(owner, item))
       const attachedId = (input.attachment ?? input.previousAttachment)?.attachmentId
@@ -163,7 +173,8 @@ export class RunService {
         throw new RequestError(502, 'UNVERIFIED_ANSWER', '答复的资料依据暂时无法核实，请重试。')
       }
       const answer: Answer = { id: randomUUID(), kind, title, steps, ...(followUp ? { followUp } : {}),
-        ...(conversationMode ? { conversationMode } : {}),
+        ...(conclusion ? { conclusion } : {}), ...(deliverable ? { deliverable } : {}),
+        ...(notices ? { notices } : {}), ...(conversationMode ? { conversationMode } : {}),
         ...(kind === 'needs_more_info' && clarifications?.length ? { clarifications } : {}),
         ...(attachmentEvidence ? { attachmentEvidence } : {}), ...(usedMemories?.length ? { usedMemories } : {}), citations }
       this.emit(id, { type: 'final', payload: this.store.complete(id, answer, verified) })

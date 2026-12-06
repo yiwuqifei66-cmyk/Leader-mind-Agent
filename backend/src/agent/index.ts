@@ -27,9 +27,11 @@ export function createAcademicAgent(options: {
       const previous = input.attachment ? undefined : previousTaskTurn(input.history)?.answer?.attachmentEvidence
       const observed = attachment ? await readAttachment(attachment, input.question, options.model, signal, previous) : undefined
       const context = prepareContext(input, observed)
-      const guide = options.rankEvidence ? businessEvidenceGuide(context) : undefined
+      const candidateGuide = businessEvidenceGuide(context)
+      const guide = options.rankEvidence || candidateGuide?.task === 'classOutcome' ? candidateGuide : undefined
       const askAppointmentChange = context.intent !== 'actual_record' && context.appointmentChange?.action === 'clarify'
-      const route = guide || askAppointmentChange ? 'business' : routeConversation(context, Boolean(observed), Boolean(options.rankEvidence))
+      const route = context.intent === 'actual_record' || guide || askAppointmentChange
+        ? 'business' : routeConversation(context, Boolean(observed), Boolean(options.rankEvidence))
       const direct = observed && context.intent !== 'actual_record' && (readsAttachmentDirectly(input.question, context.intent)
         || (context.intent === 'method' && isConditionReply(input.question)))
       let passages: SearchMatch[] = []
@@ -53,12 +55,15 @@ export function createAcademicAgent(options: {
           followUp: '家长是想取消这次试听，还是想改期？',
           clarifications: appointmentChangeClarifications, referenceIds: [],
         }
+      } else if (guide?.task === 'trialPreparation') {
+        answer = await generateAnswer({ ...context, intent: 'trial_checklist' }, passages, undefined, signal)
       } else if (guide) {
         answer = generateGuidedAnswer(context, guide, passages)
       } else {
         answer = await generateAnswer(context, passages, answerModel, signal)
       }
-      if (route === 'business' && !guide && !askAppointmentChange && answer.kind !== 'attachment_read' && isDraftRequest(context.question)) {
+      if (route === 'business' && !guide && !askAppointmentChange && !answer.deliverable
+        && answer.kind !== 'attachment_read' && answer.kind !== 'needs_verification' && isDraftRequest(context.question)) {
         const draft = businessDraft(context)
         if (draft) answer.steps.unshift(`给家长的回复草稿：${draft}`)
       }
@@ -70,7 +75,14 @@ export function createAcademicAgent(options: {
           ...(observed.mediaType.startsWith('image/') && sourceText ? { sourceText } : {}) }
       }
 
-      const visibleText = (result.kind === 'conversation' ? result.steps : [result.title, ...result.steps, result.followUp])
+      if (result.kind !== 'conversation' && result.kind !== 'attachment_read') {
+        result.conclusion = result.title
+        if (!result.deliverable && result.steps.length) {
+          result.deliverable = { kind: 'steps', text: result.steps.join('\n') }
+        }
+      }
+      const body = result.deliverable && result.deliverable.kind !== 'steps' ? [result.deliverable.text] : result.steps
+      const visibleText = (result.kind === 'conversation' ? body : [result.conclusion ?? result.title, ...body, result.followUp])
         .filter(Boolean).join('\n\n')
       const characters = Array.from(visibleText)
       const chunkSize = Math.max(8, Math.ceil(characters.length / 100))

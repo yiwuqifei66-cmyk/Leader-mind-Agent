@@ -115,6 +115,32 @@ test('trial answers give a safe draft and cited preparation before the next cond
   assert.deepEqual(newTopic.result.referenceIds, ['refund-materials/1/p1'])
 })
 
+test('a checklist format follow-up stays local and rechecks the active source', async (t) => {
+  const { knowledge } = seed(t)
+  let modelCalls = 0
+  const { ask } = session(knowledge, { async generate() {
+    modelCalls += 1
+    return { paragraphs: ['普通回复。'] }
+  } })
+  const original = await ask('预约试听前要核对什么？')
+  assert.deepEqual(original.result.referenceIds, ['consultation-review/1/p1'])
+  assert.equal(original.result.deliverable?.kind, 'checklist')
+  knowledge.importMarkdown(readFileSync(new URL('../fixtures/knowledge/consultation-review.v2.md', import.meta.url), 'utf8'))
+  const followed = await ask('这份不能直接发给顾问。请给我一份空白核对表，每项单独一行，留出填写空位。不要把免责声明写成步骤。')
+  assert.deepEqual(followed.result.deliverable, original.result.deliverable)
+  assert.deepEqual(followed.result.referenceIds, ['consultation-review/2/p1'])
+  assert.ok(followed.queries > 0)
+  assert.match(followed.result.notices?.[0] ?? '', /脱敏演示资料/u)
+  assert.doesNotMatch(followed.text, /脱敏演示资料/u)
+  assert.deepEqual((await ask('把刚才的预约前核对表每项改成单独一行')).result.referenceIds, ['consultation-review/2/p1'])
+  assert.deepEqual((await ask('给我一张表')).result.referenceIds, ['consultation-review/2/p1'])
+  assert.equal(modelCalls, 0)
+
+  assert.equal((await ask('这笔退费到账了吗？')).result.kind, 'needs_verification')
+  assert.equal((await ask('给我一张表')).result.kind, 'conversation')
+  assert.equal(modelCalls, 1)
+})
+
 test('unknown trial details receive conditional evidence and can be supplied later', async (t) => {
   const { knowledge } = seed(t)
   knowledge.importMarkdown(fixture('trial-offline', '预约试听审批', '审批通过后方可安排试听。',
@@ -211,4 +237,12 @@ test('new conversation answers survive real SSE and history, and malformed model
   assert.equal(failed.run.status, 'failed')
   assert.equal(failed.run.error?.code, 'INVALID_AGENT_RESULT')
   assert.doesNotMatch(failed.stream.body, /event: delta/u)
+
+  const revision = await ask('把上一版改短一点，这次无效输出')
+  assert.equal(revision.run.status, 'failed')
+  assert.equal(revision.run.error?.code, 'INVALID_AGENT_RESULT')
+  assert.match(revision.run.error?.message ?? '', /这次没能改成你要的格式/u)
+  assert.doesNotMatch(revision.stream.body, /event: delta/u)
+  const afterFailure = await app.inject({ url: conversation, headers })
+  assert.deepEqual(afterFailure.json().exchanges[0].run.answer, ok.run.answer)
 })
