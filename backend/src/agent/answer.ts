@@ -33,8 +33,8 @@ const answerSchema = {
   required: ['steps'],
 }
 
-const sampleNotice = '以上依据含脱敏演示资料，办理时以教务确认的现行口径为准。'
-const personalNotice = '以上含个人资料，仅供工作准备参考。'
+export const sampleNotice = '以上依据含脱敏演示资料，办理时以教务确认的现行口径为准。'
+export const personalNotice = '以上含个人资料，仅供工作准备参考。'
 const noEvidenceStep = '现有资料无法确认这项教务处理办法。请补充相关场景，或向负责教务核实现行口径。'
 const sampleMetadata = /^(?:资料性质[：:]|关联痛点[：:]|典型提问[：:]|原始证据定位[：:]|线索[：:]|根据历史脱敏资料重写|使用话术前核对当前规则|这是从业务台账整理|[-*]\s*家长[：:]|[-*]\s*顾问示例[：:]\s*我收到了[。！]?$)/u
 
@@ -96,14 +96,20 @@ export function verificationAnswer(question: string): AgentResult {
   return { kind: 'needs_verification', title, steps: [step], referenceIds: [] }
 }
 
+export function noticesForReferences(passages: readonly SearchMatch[], referenceIds: readonly string[]): string[] {
+  const notices: string[] = []
+  const cited = passages.filter(({ referenceId }) => referenceIds.includes(referenceId))
+  if (cited.some((hit) => hit.status === 'sample' && hit.visibility !== 'personal')) notices.push(sampleNotice)
+  if (cited.some((hit) => hit.visibility === 'personal')) notices.push(personalNotice)
+  return notices
+}
+
 function makeAnswer(
   kind: AgentResult['kind'], title: string, evidence: DisplayEvidence[], passages: SearchMatch[], notes: string[] = [],
 ): AgentResult {
   const referenceIds = [...new Set(evidence.map((step) => step.referenceId))]
   const steps = [...new Set(evidence.map((step) => step.displayText ?? step.quote)), ...notes]
-  const notices: string[] = []
-  if (passages.some((hit) => hit.status === 'sample' && hit.visibility !== 'personal' && referenceIds.includes(hit.referenceId))) notices.push(sampleNotice)
-  if (passages.some((hit) => hit.visibility === 'personal' && referenceIds.includes(hit.referenceId))) notices.push(personalNotice)
+  const notices = noticesForReferences(passages, referenceIds)
   const excerpts = evidence.map(({ referenceId, quote }) => ({ referenceId, quote }))
   return { kind, title, steps, referenceIds, ...(excerpts.length ? { excerpts } : {}), ...(notices.length ? { notices } : {}) }
 }

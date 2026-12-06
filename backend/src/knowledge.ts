@@ -14,8 +14,47 @@ export type KnowledgePassage = {
   visibility?: 'personal' | 'team';
 };
 
+export type KnowledgeCatalogEntry = Pick<KnowledgePassage, 'documentId' | 'version' | 'title' | 'status' | 'scope'> & {
+  sections: string[];
+  visibility: NonNullable<KnowledgePassage['visibility']>;
+};
+
 type DocumentMetadata = Pick<KnowledgePassage, "documentId" | "version" | "title" | "source" | "status" | "scope">;
 type Passage = Pick<KnowledgePassage, "passageId" | "section" | "text">;
+
+const catalogEntryLimit = 64;
+const catalogTextLimit = 24_000;
+const catalogSectionsLimit = 8;
+const catalogLabelLimit = 100;
+export const documentPassageLimit = 6;
+
+export function capKnowledgeCatalog(entries: readonly KnowledgeCatalogEntry[]): KnowledgeCatalogEntry[] {
+  const catalog: KnowledgeCatalogEntry[] = [];
+  let length = 2;
+  for (const entry of entries) {
+    const compact = {
+      ...entry,
+      title: entry.title.slice(0, catalogLabelLimit),
+      sections: [...new Set(entry.sections.map((section) => section.slice(0, catalogLabelLimit)))].slice(0, catalogSectionsLimit),
+    };
+    const size = JSON.stringify(compact).length + Number(catalog.length > 0);
+    if (length + size > catalogTextLimit) continue;
+    catalog.push(compact);
+    length += size;
+    if (catalog.length === catalogEntryLimit) break;
+  }
+  return catalog;
+}
+
+export function isUsableKnowledgePassage(text: string): boolean {
+  const boilerplate = /^(?:(?:内容|详情|具体内容)?(?:详?见|参见)(?:如下|下文|下节|下表|下一节|附件|原文)|如下(?:所示)?|待(?:补充|完善|填写))$/u;
+  const content = text.replace(/<!--[\s\S]*?-->/gu, '').split('\n')
+    .filter((line) => !/^\s{0,3}(?:#{1,6}[ \t]|(?:`{3,}|~{3,}))/u.test(line))
+    .map((line) => line.replace(/[^\p{L}\p{N}]/gu, ''))
+    .filter((line) => !boilerplate.test(line))
+    .join('');
+  return content.length >= 5;
+}
 
 const selectedPassage = `
   d.document_id AS documentId,
@@ -314,6 +353,53 @@ export class KnowledgeStore {
       ORDER BY bm25(knowledge_search, 3.0, 2.0, 1.0), p.row_id
       LIMIT 6
     `).all(match, owner ?? null, conditions.campus ?? null, conditions.campus ?? null, conditions.format ?? null, conditions.format ?? null).map(toPassage);
+  }
+
+  catalog(owner?: string): KnowledgeCatalogEntry[] {
+    const rows = this.db.prepare(`
+      SELECT d.document_id AS documentId, d.version, d.title, d.status,
+        d.scope_json AS scopeJson, d.owner_session AS ownerSession,
+        (SELECT json_group_array(section) FROM (
+          SELECT substr(p.section, 1, ?) AS section
+          FROM knowledge_passages p
+          WHERE p.document_id = d.document_id AND p.version = d.version
+          GROUP BY substr(p.section, 1, ?) ORDER BY min(p.row_id)
+          LIMIT ?
+        )) AS sectionsJson
+      FROM knowledge_documents d
+      WHERE d.active = 1 AND d.withdrawn = 0 AND (d.owner_session IS NULL OR d.owner_session = ?)
+      ORDER BY d.owner_session IS NULL, d.title, d.document_id
+      LIMIT ?
+    `).all(catalogLabelLimit, catalogLabelLimit, catalogSectionsLimit, owner ?? null, catalogEntryLimit);
+    return capKnowledgeCatalog(rows.map((row) => ({
+      documentId: row.documentId as string,
+      version: row.version as string,
+      title: row.title as string,
+      sections: JSON.parse(row.sectionsJson as string) as string[],
+      status: row.status as KnowledgePassage['status'],
+      visibility: row.ownerSession === null ? 'team' : 'personal',
+      ...(typeof row.scopeJson === 'string' ? { scope: decodeScope(row.scopeJson) } : {}),
+    })));
+  }
+
+  readDocument(documentId: string, sectionQuery?: string, owner?: string): KnowledgePassage[] {
+    const section = sectionQuery?.trim() ?? '';
+    const rows = this.db.prepare(`
+      SELECT ${selectedPassage}, d.scope_json AS scopeJson, d.owner_session AS ownerSession
+      FROM knowledge_passages p
+      JOIN knowledge_documents d ON d.document_id = p.document_id AND d.version = p.version
+      WHERE d.document_id = ? AND d.active = 1 AND d.withdrawn = 0
+        AND (d.owner_session IS NULL OR d.owner_session = ?)
+        AND instr(lower(p.section), lower(?)) > 0
+      ORDER BY p.row_id
+    `).iterate(documentId, owner ?? null, section);
+    const passages: KnowledgePassage[] = [];
+    for (const row of rows) {
+      if (!isUsableKnowledgePassage(row.text as string)) continue;
+      passages.push(toPassage(row));
+      if (passages.length === documentPassageLimit) break;
+    }
+    return passages;
   }
 
   preview(documentId: string, version: string, passageId: string, owner?: string): KnowledgePassage | null {

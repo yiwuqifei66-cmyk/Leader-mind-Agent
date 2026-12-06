@@ -9,7 +9,7 @@ import { imageLimit, validateAttachment } from './attachment.js'
 import type { AgentAdapter, MemoryKind, Run, SearchConditions } from './contracts.js'
 import { RequestError } from './contracts.js'
 import { openDatabase } from './database.js'
-import { KnowledgeStore } from './knowledge.js'
+import { capKnowledgeCatalog, KnowledgeStore } from './knowledge.js'
 import { ModelCatalog } from './model-catalog.js'
 import { documentLimit, PersonalKnowledge } from './personal-knowledge.js'
 import { PersonalMemory, type MemoryExtractor } from './personal-memory.js'
@@ -118,11 +118,21 @@ export function createApp(options: AppOptions = {}) {
   const db = options.db ?? openDatabase()
   const localKnowledge = new KnowledgeStore(db)
   const team = options.teamKnowledge
-  const knowledge: Pick<KnowledgeStore, 'search' | 'preview' | 'isCurrent'> = {
+  const knowledge: Pick<KnowledgeStore, 'search' | 'catalog' | 'readDocument' | 'preview' | 'isCurrent'> & {
+    isCurrentPassage(documentId: string, version: string, passageId: string): boolean
+  } = {
     search(query, conditions, owner) {
       const local = localKnowledge.search(query, conditions, owner)
       if (!team) return local
       return team.rank([...team.search(query, conditions), ...local], query)
+    },
+    catalog(owner) {
+      const local = localKnowledge.catalog(owner)
+      return team ? capKnowledgeCatalog([...local, ...team.catalog()]) : local
+    },
+    readDocument(documentId, sectionQuery, owner) {
+      return isLinkedKnowledgeId(documentId) ? team?.readDocument(documentId, sectionQuery) ?? []
+        : localKnowledge.readDocument(documentId, sectionQuery, owner)
     },
     preview(documentId, version, passageId, owner) {
       return isLinkedKnowledgeId(documentId) ? team?.preview(documentId, version, passageId) ?? null
@@ -130,6 +140,10 @@ export function createApp(options: AppOptions = {}) {
     },
     isCurrent(documentId, version) {
       return isLinkedKnowledgeId(documentId) ? team?.isCurrent(documentId, version) ?? false
+        : localKnowledge.isCurrent(documentId, version)
+    },
+    isCurrentPassage(documentId, version, passageId) {
+      return isLinkedKnowledgeId(documentId) ? team?.isCurrentPassage(documentId, version, passageId) ?? false
         : localKnowledge.isCurrent(documentId, version)
     },
   }

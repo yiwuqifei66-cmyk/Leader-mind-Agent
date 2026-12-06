@@ -25,10 +25,13 @@ const academicTopic = /教务|家长|学员|学生|校区|课程|试听|试课|�
 const businessHandling = /这(?:单|笔)|经办|受理|审批|审核|预约|排期|办(?:理|结)|对接|工单|补件|开票|发票|收款|支付凭证/u
 const unclearBusiness = /怎么(?:办|处理|跟进|沟通|推进|安排|做|弄|对接|收尾|说|跟.{0,6}说|和.{0,6}说)|如何(?:处理|跟进|沟通|推进|应对)|没动静|迟迟|卡住|有点(?:情况|状况|麻烦)|还没(?:回复|确定)|不太(?:顺|确定)|拿不准|这(?:单|件事|种情况)/u
 
+export function hasFixedBusinessPath(context: AgentContext, paths: Pick<FastPaths, 'hasGuide' | 'hasChecklistTopic'>): boolean {
+  return context.intent !== 'method' || Boolean(context.appointmentChange) || paths.hasGuide || paths.hasChecklistTopic
+}
+
 function needsClassification(context: AgentContext, route: Route, fastPaths: FastPaths): boolean {
   const { question, topicQuestion } = context
-  if (route === 'social' || fastPaths.hasAttachment || fastPaths.hasGuide || fastPaths.hasChecklistTopic
-    || context.intent !== 'method' || context.hasOrphanedConditions || context.appointmentChange
+  if (route === 'social' || fastPaths.hasAttachment || hasFixedBusinessPath(context, fastPaths) || context.hasOrphanedConditions
     || (route === 'business' && isBusinessProcedureRequest(topicQuestion))
     || (route === 'draft' && fixedConversationDraft(context))
     || isConditionReply(question) || isRefundStageReply(question) || isVagueRequest(question) || isVagueRequest(topicQuestion)

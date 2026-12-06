@@ -164,7 +164,15 @@ test('image recognition preserves visible evidence, asks only for missing campus
   const textModelRequests: string[] = []
   const vision: ModelClient = { supportsImage: true, async generate(request) {
     if (!request.image) {
-      textModelRequests.push(JSON.parse(request.input).question)
+      const payload = JSON.parse(request.input)
+      textModelRequests.push(payload.question)
+      if (payload.question === '退费要核对哪些材料？') {
+        return {
+          action: 'answer', query: null, campus: null, format: null, documentId: null, section: null,
+          kind: 'insufficient', title: '现有资料不足', paragraphs: ['现有资料未包含退费材料要求。'],
+          deliverableKind: 'steps', referenceIds: [], followUp: null, clarifications: null, conversationMode: null,
+        }
+      }
       assert.fail('Trial decisions and record verification must not call the text model')
     }
     assert.equal(request.image.mediaType, 'image/png')
@@ -196,7 +204,7 @@ test('image recognition preserves visible evidence, asks only for missing campus
   assert.equal(reads, 1)
   const unrelated = await s.ask('退费要核对哪些材料？')
   assert.equal(unrelated.run.answer?.attachmentEvidence, undefined)
-  assert.deepEqual(textModelRequests, [])
+  assert.deepEqual(textModelRequests, ['退费要核对哪些材料？'])
 })
 
 test('an unreadable historical image can be retried using the same attachment and model', async (t) => {
@@ -246,6 +254,25 @@ test('different answers keep different verified excerpts from the same passage',
   const s = await setup(t, { async generate(request) {
     const fields = request.schema.required as string[]
     const input = JSON.parse(request.input)
+    if (fields.includes('action')) {
+      if (!input.observations?.length) {
+        return {
+          action: 'search_knowledge', query: input.question, campus: null, format: null, documentId: null, section: null,
+          kind: null, title: null, paragraphs: null, deliverableKind: null, referenceIds: null,
+          followUp: null, clarifications: null, conversationMode: null,
+        }
+      }
+      const hit = input.observations[0]
+      const sentences = String(hit.excerpt).split(/(?<=[。！？])/u).map((part: string) => part.trim()).filter(Boolean)
+      const quote = sentences[selections] ?? hit.excerpt
+      selections += 1
+      composedQuotes.push([quote])
+      return {
+        action: 'answer', query: null, campus: null, format: null, documentId: null, section: null,
+        kind: 'answered', title: hit.section, paragraphs: [quote], deliverableKind: 'steps',
+        referenceIds: [hit.referenceId], followUp: null, clarifications: null, conversationMode: null,
+      }
+    }
     if (fields.includes('paragraphs')) {
       assert.deepEqual(fields, ['title', 'paragraphs'])
       const { draftTitle, quotes } = input

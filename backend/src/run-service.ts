@@ -3,7 +3,7 @@ import { createAcademicAgent } from './agent/index.js'
 import type { EvidenceRanker, SearchMatch } from './agent/retrieval.js'
 import { RequestError } from './contracts.js'
 import type { AgentAdapter, AgentResult, Answer, Citation, Run, RunTraceStep, SearchConditions, TracePhase } from './contracts.js'
-import type { KnowledgeStore } from './knowledge.js'
+import type { KnowledgePassage, KnowledgeStore } from './knowledge.js'
 import type { ModelCatalog } from './model-catalog.js'
 import type { PersonalMemory } from './personal-memory.js'
 import type { WorkbenchStore } from './workbench-store.js'
@@ -50,7 +50,9 @@ export class RunService {
 
   constructor(
     private readonly store: WorkbenchStore,
-    private readonly knowledge: Pick<KnowledgeStore, 'search' | 'preview'>,
+    private readonly knowledge: Pick<KnowledgeStore, 'search' | 'catalog' | 'readDocument' | 'preview'> & {
+      isCurrentPassage(documentId: string, version: string, passageId: string): boolean
+    },
     private readonly memory: PersonalMemory,
     options: {
       agent?: AgentAdapter; models: ModelCatalog; chunkDelay?: number; rankEvidence?: EvidenceRanker
@@ -59,7 +61,23 @@ export class RunService {
   ) {
     this.models = options.models
     this.agents = new Map(this.models.choices.map(({ id, client }) => [id, options.agent ?? createAcademicAgent({
-      search: (runId, query, _signal, conditions) => this.search(runId, query, conditions),
+      search: (runId, query, signal, conditions) => {
+        signal.throwIfAborted()
+        return this.search(runId, query, conditions)
+      },
+      catalog: (runId, signal) => {
+        signal.throwIfAborted()
+        return this.knowledge.catalog(this.store.runOwner(runId, true).owner)
+      },
+      readDocument: (runId, documentId, section, signal) => {
+        signal.throwIfAborted()
+        const { owner } = this.store.runOwner(runId, true)
+        return this.registerReferences(runId, this.knowledge.readDocument(documentId, section, owner))
+      },
+      verifyReferences: (runId, referenceIds, signal) => {
+        signal.throwIfAborted()
+        return this.verifyReferences(runId, referenceIds)
+      },
       model: client, chunkDelay: options.chunkDelay, rankEvidence: options.rankEvidence,
     })]))
     this.onError = options.onError
@@ -69,9 +87,24 @@ export class RunService {
 
   search(runId: string, query: string, conditions?: SearchConditions): SearchMatch[] {
     const { owner } = this.store.runOwner(runId, true)
-    return this.knowledge.search(query, conditions, owner).map((passage) => ({
+    return this.registerReferences(runId, this.knowledge.search(query, conditions, owner))
+  }
+
+  private registerReferences(runId: string, passages: KnowledgePassage[]): SearchMatch[] {
+    return passages.map((passage) => ({
       ...passage, referenceId: this.store.registerReference(runId, passage),
     }))
+  }
+
+  private verifyReferences(runId: string, referenceIds: readonly string[]): boolean {
+    const { owner } = this.store.runOwner(runId, true)
+    return referenceIds.every((referenceId) => {
+      const reference = this.store.reference(runId, referenceId)
+      if (!reference) return false
+      const { documentId, version, passageId } = reference
+      return this.knowledge.isCurrentPassage(documentId, version, passageId)
+        && Boolean(this.knowledge.preview(documentId, version, passageId, owner))
+    })
   }
 
   visibleRun(run: Run, owner: string): Run {

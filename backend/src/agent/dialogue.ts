@@ -84,6 +84,7 @@ export function checklistTopic(question: string, history: AgentInput['history'])
   return foundChecklist || short ? defaultChecklistTopic : undefined
 }
 
+// Social replies run locally. The other routes also serve as fallbacks for the knowledge loop.
 export function routeConversation(context: AgentContext, hasAttachment: boolean, hasTeamKnowledge = false): Route {
   const { question, topicQuestion, intent, scene } = context
   if (!hasAttachment && (greeting.test(question) || thanks.test(question) || capabilities.test(question))) return 'social'

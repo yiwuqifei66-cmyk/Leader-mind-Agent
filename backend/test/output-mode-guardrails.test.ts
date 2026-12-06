@@ -35,11 +35,21 @@ const handoff = sample('trial-handoff', '公开课与试听交接', '交接信�
 type ModelPayload = {
   question: string
   passages?: { referenceId: string; quotes: string[] }[]
+  observations?: { referenceId: string; excerpt: string }[]
   draftSteps?: string[]
   quotes?: string[]
   recentHistory?: { question: string; answer: string }[]
 }
 type ModelStage = 'classify' | 'select' | 'compose' | 'chat'
+
+function loopPayload(fields: Record<string, unknown>) {
+  return {
+    action: null, query: null, campus: null, format: null, documentId: null, section: null,
+    kind: null, title: null, paragraphs: null, deliverableKind: null, referenceIds: null,
+    followUp: null, clarifications: null, conversationMode: null,
+    ...fields,
+  }
+}
 
 function mockModel(
   compose: (input: ModelPayload) => unknown = () => ({
@@ -53,6 +63,22 @@ function mockModel(
       const input = JSON.parse(request.input) as ModelPayload
       const fields = request.schema.required
       assert.ok(Array.isArray(fields), 'model requests should declare their required output fields')
+      if (fields.includes('action')) {
+        if (!input.observations?.length) {
+          calls.push({ stage: 'select', input })
+          return loopPayload({ action: 'search_knowledge', query: input.question })
+        }
+        calls.push({ stage: 'compose', input })
+        const composed = compose({ ...input, quotes: input.observations.map(({ excerpt }) => excerpt) }) as { title?: string; paragraphs?: string[] }
+        return loopPayload({
+          action: 'answer',
+          kind: 'answered',
+          title: composed.title ?? '',
+          paragraphs: composed.paragraphs ?? [],
+          deliverableKind: 'steps',
+          referenceIds: [input.observations[0].referenceId],
+        })
+      }
       if (fields.includes('route')) {
         calls.push({ stage: 'classify', input })
         return { route: misroute, scene: 'general' }

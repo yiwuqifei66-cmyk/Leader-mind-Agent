@@ -4,7 +4,8 @@ import { dirname, join, resolve } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import type { SearchConditions } from './contracts.js'
-import type { KnowledgePassage } from './knowledge.js'
+import { capKnowledgeCatalog, documentPassageLimit, isUsableKnowledgePassage } from './knowledge.js'
+import type { KnowledgeCatalogEntry, KnowledgePassage } from './knowledge.js'
 
 const idPrefix = 'linked-team.'
 const employee = { userId: 'workbench-reader', role: 'employee' } as const
@@ -114,6 +115,13 @@ export class TeamKnowledge {
     return this.samples.isCurrent(documentId.slice(idPrefix.length), version)
   }
 
+  isCurrentPassage(documentId: string, version: string, passageId: string): boolean {
+    if (!isLinkedKnowledgeId(documentId)) return false
+    return Boolean(this.db.prepare(`${publicPassages}
+      AND d.document_id = ? AND d.version = ? AND p.passage_id = ?
+    `).get(documentId.slice(idPrefix.length), version, passageId))
+  }
+
   private document(passages: KnowledgePassage[]) {
     const first = passages[0]
     if (!first) return undefined
@@ -129,7 +137,7 @@ export class TeamKnowledge {
       .filter((passage) => passage !== null)
   }
 
-  list() {
+  private currentDocuments() {
     const rows = this.db.prepare(`${publicPassages} ORDER BY d.title, d.document_id, d.status = 'reviewed' DESC, p.row_id`)
       .all() as LinkedPassageRow[]
     const groups = new Map<string, KnowledgePassage[]>()
@@ -138,7 +146,31 @@ export class TeamKnowledge {
       if (!group) groups.set(passage.documentId, [passage])
       else if (group[0]?.version === passage.version) group.push(passage)
     }
-    return Array.from(groups.values(), (passages) => this.document(passages)).filter((document) => document !== undefined)
+    return groups.values()
+  }
+
+  list() {
+    return Array.from(this.currentDocuments(), (passages) => this.document(passages)).filter((document) => document !== undefined)
+  }
+
+  catalog(): KnowledgeCatalogEntry[] {
+    const entries: KnowledgeCatalogEntry[] = []
+    for (const passages of this.currentDocuments()) {
+      const first = passages[0]
+      if (!first) continue
+      const { documentId, version, title, status, scope } = first
+      entries.push({ documentId, version, title, status, visibility: 'team',
+        sections: passages.map(({ section }) => section), ...(scope ? { scope } : {}) })
+    }
+    return capKnowledgeCatalog(entries)
+  }
+
+  readDocument(documentId: string, sectionQuery?: string): KnowledgePassage[] {
+    if (!isLinkedKnowledgeId(documentId)) return []
+    const section = sectionQuery?.trim().toLowerCase() ?? ''
+    return (this.detail(documentId)?.passages ?? [])
+      .filter((passage) => passage.section.toLowerCase().includes(section) && isUsableKnowledgePassage(passage.text))
+      .slice(0, documentPassageLimit)
   }
 
   detail(documentId: string, version?: string) {

@@ -14,6 +14,7 @@
 
 | 切片 | 状态 | 允许路径（建议） | 验收 / 停手条件 |
 | --- | --- | --- | --- |
+| 教务 Agent 检索架构升级 | 开发完成 · 本地联调通过 · 业务验收待复测 | 后端知识查询、运行服务和 Agent、对应测试、共识与本机架构说明 | 复测会话隔离、生效版本、最多三次检索、朋友圈写作、引用与资料说明。无业务系统接入、资料状态修改或前端契约变更。四项项目检查与 115 项后端测试通过 |
 | 教务答复输出模式回归修复 | 开发完成 · 本地联调通过 · 团队题库待复测 | `backend/src/agent/` 的答复组织与分流，`backend/test/` 对应用例，`AGENTS.md`、共识、本进度与本机架构说明 | 四项项目检查通过。10 项护栏覆盖预约核对表、家长正文、试听判断、退款核实、路由、普通方法润色和历史原位重试 |
 | 教务 Agent 模型调用改造（阶段一与阶段二） | 开发完成 · 本地联调通过 · 业务验收待复测 | `backend/src/agent/`、模型响应解码、对应后端测试、`scripts/evaluate-business.mjs`、本进度与本机架构说明 | 工作区类型检查与 94 项后端测试通过。覆盖有据答复组织、规则快路径、历史摘要、SSE 格式失败和本地规则回归 |
 | 工作台 Onyx 极简黑白灰风格改版 | 开发完成 · 本地视觉验证通过 | `frontend/src/styles.css`、`frontend/src/BrandMark.tsx`、`frontend/index.html`、`frontend/src/workbenchPreferences.ts` 的浏览器主题色、本进度 | 深浅主题、办理卡片、引用及输入区通过核对。320px 窄栏、双侧栏调宽、键盘焦点、减少动态效果和四项项目检查通过 |
@@ -304,3 +305,9 @@
 - **开发完成。** 模型润色仅处理有引用的普通方法答复。预约核对表和格式追问、固定家长回复、试听审批判断、补问、证据不足和实际记录核实沿用规则路径。结论、可交付正文和资料说明分别返回，模型将已知资料说明写进标题或正文时在输出前校验失败。开发规则与共识已更新。 [开发规则](../AGENTS.md) · [共识](DECISIONS.md)
 - **本地联调通过。** `npm run check`、`npm run build`、`npm test`（104 项，含 10 项新护栏）和 `node --import tsx --test frontend/test/decision-workbench.test.ts`（6 项）均通过。使用模拟模型验证误分类、误润色和三段式交付，通过工作台接口验证历史失败答复重试沿用原消息前的上下文与原模型，并保留后续消息位置。 [输出模式护栏测试](../backend/test/output-mode-guardrails.test.ts)
 - **业务验收待复测。** 本次使用合成及脱敏测试资料。实际模型与团队题库留待业务联调，现行审批口径和正式记录由教务核实。 [业务验收题](BUSINESS_ACCEPTANCE.md)
+
+## 教务 Agent 检索架构升级
+
+- **开发完成。** 借鉴 Codex 的目录先行与工具循环模式，在 `knowledge.ts`、`team-knowledge.ts` 和 `run-service.ts` 提供带会话隔离和生效版本过滤的 `catalog`（轻量文档目录）与 `readDocument`（按文档/章节直读并登记引用）；新增 `backend/src/agent/loop.ts`，在启用模型且未命中强确定性快路径时运行最多 3 轮的 `search_knowledge` / `read_document` 自主检索循环，彻底解决「帮我写一条朋友圈文案」「给我一个发朋友圈的文案」等被前置写作正则跳过查库的问题。强确定性快路径与输出模式护栏继续优先锁定，工具循环首轮异常或超次时安全回退本地规则。 [共识](DECISIONS.md)
+- **本地联调通过。** `npm run check`、`npm run build`、`npm test`（**115 项**，含新增 [agent-loop.test.ts](../backend/test/agent-loop.test.ts) 与全部 10 项输出模式护栏）和 `node --import tsx --test frontend/test/decision-workbench.test.ts`（6 项）全部通过。覆盖朋友圈两类问法按目录直读并带引用、多轮换词/按文档补查、跨会话个人资料与撤回版本隔离、伪造引用与资料说明混入正文拦截，以及超次/异常安全回退。
+- **业务验收待复测。** 真实 DeepSeek 模型与团队知识快照下的十道业务题及朋友圈实际生成效果待挂载后复测。 [业务验收题](BUSINESS_ACCEPTANCE.md)

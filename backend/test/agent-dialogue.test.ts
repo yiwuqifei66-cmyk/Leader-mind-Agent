@@ -365,6 +365,14 @@ test('refund asks for the stage of a concrete case while actual status bypasses 
 test('new conversation answers survive real SSE and history, and malformed model output never streams', async (t) => {
   const db = openDatabase(':memory:')
   const app = createApp({ db, chunkDelay: 0, model: { async generate(request) {
+    const fields = Array.isArray(request.schema.required) ? request.schema.required : []
+    if (fields.includes('action')) {
+      return {
+        action: 'conversation', query: null, campus: null, format: null, documentId: null, section: null,
+        kind: null, title: null, paragraphs: request.input.includes('无效输出') ? [] : ['通用回答第一段。', '第二段。'],
+        deliverableKind: null, referenceIds: null, followUp: null, clarifications: null, conversationMode: 'general',
+      }
+    }
     return request.input.includes('无效输出') ? { paragraphs: [], extra: true } : { paragraphs: ['通用回答第一段。', '第二段。'] }
   } } })
   t.after(async () => { await app.close(); db.close() })

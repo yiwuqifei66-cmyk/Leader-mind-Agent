@@ -74,8 +74,18 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
   const modelQuestion = '试听交接时要记录什么？'
   const composedTitle = '试听交接的记录要点'
   const calls: { modelId: string; fields: string[] }[] = []
-  const selection = (modelId: string) => ({ modelId, fields: ['steps'] })
-  const composition = (modelId: string) => ({ modelId, fields: ['title', 'paragraphs'] })
+  const loopFields = [
+    'action', 'query', 'campus', 'format', 'documentId', 'section',
+    'kind', 'title', 'paragraphs', 'deliverableKind', 'referenceIds',
+    'followUp', 'clarifications', 'conversationMode',
+  ]
+  const loopCall = (modelId: string) => ({ modelId, fields: loopFields })
+  const loopPayload = (extra: Record<string, unknown>) => ({
+    action: null, query: null, campus: null, format: null, documentId: null, section: null,
+    kind: null, title: null, paragraphs: null, deliverableKind: null, referenceIds: null,
+    followUp: null, clarifications: null, conversationMode: null,
+    ...extra,
+  })
   let failPro = false
   const models = new ModelCatalog(deepSeekModelIds.map((id) => ({
     id,
@@ -98,7 +108,15 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
       }
       const input = JSON.parse(request.input)
       let output: unknown
-      if ('title' in schema.properties && 'paragraphs' in schema.properties) {
+      if ('action' in schema.properties) {
+        output = input.observations?.length
+          ? loopPayload({
+            action: 'answer', kind: 'answered', title: composedTitle,
+            paragraphs: [input.observations[0].excerpt], deliverableKind: 'steps',
+            referenceIds: [input.observations[0].referenceId],
+          })
+          : loopPayload({ action: 'search_knowledge', query: input.question })
+      } else if ('title' in schema.properties && 'paragraphs' in schema.properties) {
         output = { title: composedTitle, paragraphs: input.quotes }
       } else {
         assert.deepEqual(fields, ['steps'])
@@ -151,7 +169,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     const conflict = await submit(app, cookie, id, requestId, modelQuestion, 'deepseek-flash')
     assert.equal(conflict.statusCode, 409)
     assert.equal(conflict.json().error.code, 'REQUEST_CONFLICT')
-    const initialCalls = [selection('deepseek-flash'), composition('deepseek-flash'), selection('deepseek-v4-pro')]
+    const initialCalls = [loopCall('deepseek-flash'), loopCall('deepseek-flash'), loopCall('deepseek-v4-pro')]
     assert.deepEqual(calls, initialCalls)
 
     failPro = false
@@ -179,7 +197,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     assert.equal(unavailableRetry.json().error.code, 'MODEL_UNAVAILABLE')
     assert.deepEqual((await submit(app, cookie, id, secondId, modelQuestion, 'deepseek-v4-pro')).json(), oldPro)
     assert.deepEqual(calls, [
-      ...initialCalls, selection('deepseek-v4-pro'), composition('deepseek-v4-pro'), selection('deepseek-v4-pro'),
+      ...initialCalls, loopCall('deepseek-v4-pro'), loopCall('deepseek-v4-pro'), loopCall('deepseek-v4-pro'),
     ])
   } finally {
     await app.close()
