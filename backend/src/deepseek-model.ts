@@ -1,4 +1,4 @@
-import type { ModelClient } from './agent/model-client.js'
+import { ModelOutputError, type ModelClient } from './agent/model-client.js'
 
 export const deepSeekModelIds = ['deepseek-flash', 'deepseek-v4-pro'] as const
 type DeepSeekModelId = typeof deepSeekModelIds[number]
@@ -30,7 +30,7 @@ async function outputJson(response: Response, signal: AbortSignal): Promise<unkn
     return output
   } catch {
     signal.throwIfAborted()
-    throw new Error('DeepSeek 未返回完整有效的结构化内容。')
+    throw new ModelOutputError('DeepSeek 未返回完整有效的结构化内容。')
   }
 }
 

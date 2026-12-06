@@ -158,7 +158,7 @@ function readRefundStage(text: string): RefundStage | undefined {
   return undefined
 }
 
-function isRefundStageReply(text: string): boolean {
+export function isRefundStageReply(text: string): boolean {
   return Boolean(readRefundStage(text)) && text.length <= 32 && !/[?？]|怎么|如何|材料|步骤|流程/u.test(text)
 }
 
@@ -211,6 +211,12 @@ export function formatLabel(format?: Format): string {
   if (format === 'online') return '线上'
   if (format === 'offline') return '线下'
   return ''
+}
+
+export function withClassifiedScene(context: AgentContext, scene: Scene): AgentContext {
+  if (context.scene === scene) return context
+  const terms = fallbackTerms[scene]
+  return { ...context, scene, fallbackQuery: terms ? `${context.fallbackQuery} ${terms}`.trim() : context.fallbackQuery }
 }
 
 export function prepareContext(input: AgentInput, attachment?: AttachmentEvidence): AgentContext {

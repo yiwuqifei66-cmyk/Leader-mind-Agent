@@ -125,10 +125,10 @@ async function citationIssue(origin, cookie, citation) {
   return null
 }
 
-async function evaluateTurn(origin, cookie, conversationId, turn) {
+async function evaluateTurn(origin, cookie, conversationId, turn, modelId) {
   const { data: submission } = await request(origin, `/api/conversations/${conversationId}/messages`, {
     method: 'POST', cookie, status: 202,
-    body: { requestId: randomUUID(), question: turn.question, modelId: 'local-rules' },
+    body: { requestId: randomUUID(), question: turn.question, modelId },
   })
   const run = await completedRun(origin, cookie, submission.runId)
   if (run.status !== 'completed' || !run.answer) {
@@ -166,7 +166,7 @@ async function evaluateTurn(origin, cookie, conversationId, turn) {
   return { status: kind, text: [text, ...(notices ?? [])].filter(Boolean).join('\n'), failures, citations }
 }
 
-async function evaluateCase(origin, cookie, testCase) {
+async function evaluateCase(origin, cookie, testCase, modelId) {
   const conversationId = randomUUID()
   const results = []
   try {
@@ -176,7 +176,7 @@ async function evaluateCase(origin, cookie, testCase) {
   }
   for (const turn of testCase.turns) {
     try {
-      results.push(await evaluateTurn(origin, cookie, conversationId, turn))
+      results.push(await evaluateTurn(origin, cookie, conversationId, turn, modelId))
     } catch (error) {
       results.push({ status: 'error', failures: [error.message], citations: [] })
     }
@@ -202,6 +202,7 @@ function printCase(testCase, results, verbose) {
 async function main() {
   const { values } = parseArgs({ options: {
     base: { type: 'string', default: 'http://127.0.0.1:5173' }, cases: { type: 'string' },
+    model: { type: 'string', default: 'local-rules' },
     alternate: { type: 'boolean' }, verbose: { type: 'boolean' },
   } })
   const origin = workbenchOrigin(values.base)
@@ -213,7 +214,7 @@ async function main() {
 
   for (let start = 0; start < cases.length; start += caseBatchSize) {
     const batch = cases.slice(start, start + caseBatchSize)
-    const results = await Promise.all(batch.map((testCase) => evaluateCase(origin, cookie, testCase)))
+    const results = await Promise.all(batch.map((testCase) => evaluateCase(origin, cookie, testCase, values.model)))
     for (const [index, testCase] of batch.entries()) {
       const passed = printCase(testCase, results[index], values.verbose)
       passedTurns += passed

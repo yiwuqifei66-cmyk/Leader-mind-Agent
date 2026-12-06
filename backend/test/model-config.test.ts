@@ -45,7 +45,7 @@ test('a missing or blank local model file keeps the default without a warning', 
   assert.deepEqual(fixture.warnings, [])
 })
 
-async function askWorkbench(model: ModelClient | undefined) {
+async function runWorkbench(model: ModelClient | undefined) {
   const db = openDatabase(':memory:')
   const app = createApp({ db, model, chunkDelay: 0 })
   try {
@@ -64,20 +64,25 @@ async function askWorkbench(model: ModelClient | undefined) {
     assert.equal(sent.statusCode, 202)
     const { runId } = sent.json<Submission>()
     const events = await app.inject({ url: `/api/runs/${runId}/events`, headers })
-    assert.match(events.body, /event: final/u)
     const result = await app.inject({ url: `/api/runs/${runId}`, headers })
-    const run = result.json<Run>()
-    assert.equal(run.status, 'completed')
-    assert.equal(run.answer?.kind, 'answered')
-    const citation = run.answer?.citations[0]
-    assert.equal(citation?.documentId, 'consultation-review')
-    assert.equal(citation?.version, '1')
-    assert.equal(citation?.passageId, 'p2')
-    return events.body
+    return { run: result.json<Run>(), events: events.body }
   } finally {
     await app.close()
     db.close()
   }
+}
+
+async function askWorkbench(model: ModelClient | undefined) {
+  const { run, events } = await runWorkbench(model)
+  assert.match(events, /event: final/u)
+  assert.equal(run.status, 'completed')
+  assert.equal(run.answer?.kind, 'answered')
+  if (model) assert.equal(run.answer.title, '试听交接记录')
+  const citation = run.answer?.citations[0]
+  assert.equal(citation?.documentId, 'consultation-review')
+  assert.equal(citation?.version, '1')
+  assert.equal(citation?.passageId, 'p2')
+  return events
 }
 
 test('file errors warn without secrets and keep the workbench usable', async (t) => {
@@ -111,18 +116,32 @@ test('file errors warn without secrets and keep the workbench usable', async (t)
 
 test('file settings take effect at startup and PowerShell settings override them as a group', async (t) => {
   const fixture = modelConfigFixture(t)
-  const calls: Array<{ path?: string; model: string; authorization?: string }> = []
+  const calls: Array<{ path?: string; model: string; authorization?: string; fields: string[] }> = []
+  const expectedCalls = (path: string, model: string, authorization?: string) =>
+    [['steps'], ['title', 'paragraphs']].map((fields) => ({ path, model, authorization, fields }))
   const server = createServer(async (request, response) => {
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    calls.push({ path: request.url, model: body.model, authorization: request.headers.authorization })
-    const { passages } = JSON.parse(body.messages[1].content)
-    const { referenceId, quotes } = passages[0]
+    const { strict, schema } = body.response_format.json_schema
+    const fields = Object.keys(schema.properties)
+    calls.push({ path: request.url, model: body.model, authorization: request.headers.authorization, fields })
+    const input = JSON.parse(body.messages[1].content)
+    let output: unknown
+    if (strict && schema.additionalProperties === false && fields.every((field) => schema.required.includes(field))) {
+      if ('steps' in schema.properties) {
+        const { referenceId, quotes } = input.passages[0]
+        output = { steps: [{ referenceId, quote: quotes[0] }] }
+      } else if ('title' in schema.properties && 'paragraphs' in schema.properties) {
+        output = { title: '试听交接记录', paragraphs: input.quotes }
+      }
+    }
+    const content = 'title' in schema.properties && request.url === '/empty/chat/completions'
+      ? '' : JSON.stringify(output)
     response.setHeader('content-type', 'application/json')
     response.end(JSON.stringify({
       choices: [{ finish_reason: 'stop', message: {
-        content: JSON.stringify({ steps: [{ referenceId, quote: quotes[0] }] }),
+        content,
       } }],
     }))
   })
@@ -148,9 +167,8 @@ test('file settings take effect at startup and PowerShell settings override them
   assert.ok(fileModel)
   assert.deepEqual(fixture.env, {})
   assert.ok(!(await askWorkbench(fileModel)).includes(fileKey))
-  assert.deepEqual(calls[0], {
-    path: '/file/chat/completions', model: 'file-model', authorization: `Bearer ${fileKey}`,
-  })
+  const fileCalls = expectedCalls('/file/chat/completions', 'file-model', `Bearer ${fileKey}`)
+  assert.deepEqual(calls, fileCalls)
   assert.throws(() => fixture.load({ WORKBENCH_MODEL_ID: 'partial-shell-model' }), /WORKBENCH_MODEL_URL/u)
   const shellModel = fixture.load({
     WORKBENCH_MODEL_URL: `${endpoint}/shell/chat/completions`,
@@ -158,9 +176,8 @@ test('file settings take effect at startup and PowerShell settings override them
   })
   assert.ok(shellModel)
   await askWorkbench(shellModel)
-  assert.deepEqual(calls[1], {
-    path: '/shell/chat/completions', model: 'shell-model', authorization: undefined,
-  })
+  const shellCalls = expectedCalls('/shell/chat/completions', 'shell-model')
+  assert.deepEqual(calls, [...fileCalls, ...shellCalls])
 
   writeFileSync(fixture.configFile, [
     `WORKBENCH_MODEL_URL=${endpoint}/updated/chat/completions`,
@@ -170,10 +187,21 @@ test('file settings take effect at startup and PowerShell settings override them
   assert.ok(restartedModel)
   await askWorkbench(fileModel)
   await askWorkbench(restartedModel)
-  assert.deepEqual(calls.slice(2), [calls[0], {
-    path: '/updated/chat/completions', model: 'updated-model', authorization: undefined,
-  }])
+  assert.deepEqual(calls, [...fileCalls, ...shellCalls, ...fileCalls, ...expectedCalls('/updated/chat/completions', 'updated-model')])
   assert.deepEqual(fixture.warnings, [])
+
+  await t.test('an empty HTTP compose response fails before streaming text', async () => {
+    const model = fixture.load({
+      WORKBENCH_MODEL_URL: `${endpoint}/empty/chat/completions`,
+      WORKBENCH_MODEL_ID: 'empty-model',
+    })
+    assert.ok(model)
+    const { run, events } = await runWorkbench(model)
+    assert.equal(run.status, 'failed')
+    assert.deepEqual(run.error, { code: 'INVALID_AGENT_RESULT', message: '回复格式暂时无法校验，请重试。' })
+    assert.doesNotMatch(events, /event: (?:delta|final)/u)
+    assert.deepEqual(calls.slice(-2), expectedCalls('/empty/chat/completions', 'empty-model'))
+  })
 })
 
 test('one DeepSeek key enables both models and a blank key keeps local rules', (t) => {

@@ -3,10 +3,13 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
+import { prepareContext } from '../src/agent/context.js'
+import { recentConversationHistory, routeConversation } from '../src/agent/dialogue.js'
 import { createAcademicAgent } from '../src/agent/index.js'
 import type { ModelClient } from '../src/agent/model-client.js'
+import { classifyRoute } from '../src/agent/router.js'
 import { createApp } from '../src/app.js'
-import type { AgentInput, Run, Submission } from '../src/contracts.js'
+import type { AgentInput, Answer, Run, Submission } from '../src/contracts.js'
 import { openDatabase } from '../src/database.js'
 import { KnowledgeStore } from '../src/knowledge.js'
 
@@ -50,12 +53,21 @@ test('social replies, open questions, writing revisions and vague requests are r
   const { ask } = session(knowledge, { async generate(request) {
     calls += 1
     assert.doesNotMatch(request.input, /私有记忆内容|资料片段|预约试听|教务检索/u)
-    const { question, previousText } = JSON.parse(request.input)
+    const { question, previousText, recentHistory } = JSON.parse(request.input)
+    const firstTurn = { question: '为什么天空是蓝色的？', answer: '空气分子更容易散射短波长的蓝光。' }
     if (question.includes('天空')) {
       assert.equal(previousText, undefined)
-      return { paragraphs: ['空气分子更容易散射短波长的蓝光。'] }
+      assert.equal(recentHistory, undefined)
+      return { paragraphs: [firstTurn.answer] }
     }
-    assert.match(previousText, /散射/u)
+    const secondTurn = { question: '还有哪些影响因素？', answer: '光程也影响散射后的颜色。' }
+    if (question === secondTurn.question) {
+      assert.equal(previousText, undefined)
+      assert.deepEqual(recentHistory, [firstTurn])
+      return { paragraphs: [secondTurn.answer] }
+    }
+    assert.equal(previousText, secondTurn.answer)
+    assert.deepEqual(recentHistory, [firstTurn, secondTurn])
     return { paragraphs: ['简单说，蓝光在大气里更容易被散射。'] }
   } })
   const hello = await ask('你好！')
@@ -69,10 +81,14 @@ test('social replies, open questions, writing revisions and vague requests are r
   assert.equal(generic.queries, 0)
   assert.deepEqual(generic.result.referenceIds, [])
   assert.match(generic.text, /^空气分子/u)
+  assert.equal((await ask('谢谢！')).result.conversationMode, 'social')
+  const followUp = await ask('还有哪些影响因素？')
+  assert.equal(followUp.result.conversationMode, 'general')
+  assert.equal(followUp.queries, 0)
   const rewrite = await ask('把上一版改短一点')
   assert.equal(rewrite.queries, 0)
   assert.equal(rewrite.result.conversationMode, 'draft')
-  assert.equal(calls, 2)
+  assert.equal(calls, 3)
   const vague = await ask('帮我处理一下。')
   assert.equal(vague.result.kind, 'needs_more_info')
   assert.match(vague.result.followUp ?? '', /哪件事/u)
@@ -84,6 +100,149 @@ test('social replies, open questions, writing revisions and vague requests are r
   assert.equal(local.result.kind, 'conversation')
   assert.match(local.text, /本地规则模式/u)
   assert.equal(local.queries, 0)
+})
+
+test('recent history keeps completed tasks in order and excludes private memory and run metadata', () => {
+  const answer: Answer = {
+    id: 'internal-answer-id', kind: 'answered', title: '交接记录', citations: [],
+    steps: ['记录已核实的事项。', '你确认的个人背景 · 私有记忆内容'],
+    usedMemories: [{ id: 'internal-memory-id', text: '私有格式偏好', kind: 'preference', scope: '试听交接' }],
+    attachmentEvidence: {
+      attachmentId: 'internal-attachment-id', name: '内部附件.txt', mediaType: 'text/plain', size: 1,
+      excerpts: [], sourceText: '附件原始文本',
+    },
+  }
+  const history: AgentInput['history'] = [
+    { question: '更早一轮', answer },
+    { question: '上次怎么交接？', answer },
+    { question: '你好', answer: { ...answer, kind: 'conversation', conversationMode: 'social' } },
+    { question: '未完成的问题' },
+    { question: '已应用私有背景的问题', answer: {
+      ...answer, steps: ['从私有信息改写的背景说明。'],
+      usedMemories: [{ id: 'internal-fact-id', text: '私有记忆内容', kind: 'fact', scope: '试听交接' }],
+    } },
+    { question: '最近一次还要核对什么？', answer },
+  ]
+  const recent = recentConversationHistory(history, 2)
+  assert.deepEqual(recent.map(({ question }) => question), ['上次怎么交接？', '最近一次还要核对什么？'])
+  assert.deepEqual(Object.keys(recent[0] ?? {}).sort(), ['answer', 'question'])
+  assert.match(recent[0]?.answer ?? '', /记录已核实的事项/u)
+  assert.doesNotMatch(JSON.stringify(recent), /私有|internal-|附件原始文本/u)
+  const limited = recentConversationHistory(history, 4, 24)
+  assert.ok(limited.length > 0)
+  assert.ok(limited.reduce((total, { question, answer }) => total + question.length + answer.length, 0) <= 24)
+})
+
+const boundaryQuestion = '这位家长那边迟迟没动静，我应该怎么跟进？'
+const noFastPaths = { hasAttachment: false, hasGuide: false, hasChecklistTopic: false }
+
+test('the router classifies one ambiguous business query and applies its clarification scene', async (t) => {
+  const { knowledge } = seed(t)
+  let calls = 0
+  const { ask } = session(knowledge, { async generate(request) {
+    calls += 1
+    assert.equal(JSON.parse(request.input).question, boundaryQuestion)
+    assert.equal(request.schema.additionalProperties, false)
+    assert.deepEqual(request.schema.required, ['route', 'scene'])
+    return { route: 'clarify', scene: 'trial' }
+  } })
+  const { result, queries } = await ask(boundaryQuestion)
+  assert.equal(calls, 1)
+  assert.equal(queries, 0)
+  assert.equal(result.kind, 'needs_more_info')
+  assert.match(result.followUp ?? '', /试听/u)
+})
+
+test('classification sends a suspected scheduling question to business retrieval with scheduling terms', async () => {
+  const input = { runId: randomUUID(), question: '课程时间对不上了，应该怎么跟进？', history: [] }
+  assert.equal(routeConversation(prepareContext(input), false), 'general')
+  const quote = '排班确认前核对班次和老师的可用时段。'
+  const referenceId = 'schedule/1/p1'
+  const queries: string[] = []
+  const calls: string[][] = []
+  const agent = createAcademicAgent({ chunkDelay: 0, search(_runId, query) {
+    queries.push(query)
+    return query.includes('教务排班') ? [{
+      documentId: 'schedule', version: '1', passageId: 'p1', referenceId,
+      title: '排班流程', section: '排班确认', text: quote, status: 'reviewed', source: '合成验收',
+    }] : []
+  }, model: { async generate(request) {
+    const fields = Object.keys(request.schema.properties as object)
+    calls.push(fields)
+    if (fields.includes('route')) return { route: 'business', scene: 'schedule' }
+    assert.equal(JSON.parse(request.input).scene, 'schedule')
+    if (fields.includes('steps')) return { steps: [{ referenceId, quote }] }
+    return { title: '先核对可用时段', paragraphs: [quote] }
+  } } })
+  const result = await agent.generate(input, () => {}, AbortSignal.timeout(5_000))
+  assert.deepEqual(calls, [['route', 'scene'], ['steps'], ['title', 'paragraphs']])
+  assert.equal(queries[0], input.question)
+  assert.match(queries[1] ?? '', /教务排班.*班次确认/u)
+  assert.equal(result.kind, 'answered')
+  assert.equal(result.title, '先核对可用时段')
+  assert.deepEqual(result.excerpts, [{ referenceId, quote }])
+})
+
+test('rule fast paths skip intent classification even when a model is selected', async () => {
+  const signal = AbortSignal.timeout(5_000)
+  let calls = 0
+  const model: ModelClient = { async generate() { calls += 1; return { route: 'general', scene: 'general' } } }
+  const cases: { question: string; priorQuestion?: string; fastPaths?: Partial<typeof noFastPaths> }[] = [
+    { question: '你好！' },
+    { question: '谢谢！' },
+    { question: '你能做什么？' },
+    { question: '这笔退费到账了吗？' },
+    { question: '武汉校区' },
+    { question: '改线下', priorQuestion: '试听能直接排吗？' },
+    { question: '已经提交申请', priorQuestion: '家长说想退费，这单怎么处理？' },
+    { question: '我不清楚。' },
+    { question: '帮我处理一下。' },
+    { question: '家长说之前订的试听赶不过来了，我应该怎么回？' },
+    { question: '试听能直接排吗？' },
+    { question: '预约试听前要核对什么？' },
+    { question: '家长说想退费，这单怎么处理？' },
+    { question: '根据团队资料，这位家长那边迟迟没动静，我应该怎么跟进？' },
+    { question: boundaryQuestion, fastPaths: { hasAttachment: true } },
+    { question: '家长不确定课堂效果，我该怎么回复？', fastPaths: { hasGuide: true } },
+    { question: '给我一张表', fastPaths: { hasChecklistTopic: true } },
+  ]
+  for (const { question, priorQuestion, fastPaths: overrides } of cases) {
+    const fastPaths = { ...noFastPaths, ...overrides }
+    const history: AgentInput['history'] = priorQuestion ? [{
+      question: priorQuestion,
+      answer: { id: 'clarification', kind: 'needs_more_info', title: '请补充条件', steps: [], citations: [] },
+    }] : []
+    const context = prepareContext({ runId: randomUUID(), question, history })
+    const route = routeConversation(context, fastPaths.hasAttachment)
+    assert.deepEqual(await classifyRoute(context, route, model, signal, fastPaths),
+      { route, scene: context.scene }, question)
+    assert.equal(calls, 0, question)
+  }
+})
+
+test('router failures and invalid enums preserve the regex route while request cancellation propagates', async () => {
+  const context = prepareContext({ runId: randomUUID(), question: boundaryQuestion, history: [] })
+  const route = routeConversation(context, false)
+  const fallback = { route, scene: context.scene }
+  const signal = AbortSignal.timeout(5_000)
+  const invalidOutputs = [{ route: 'social', scene: 'trial' }, { route: 'clarify', scene: 'unknown' }]
+  for (const output of invalidOutputs) {
+    let called = false
+    const model: ModelClient = { async generate() { called = true; return output } }
+    assert.deepEqual(await classifyRoute(context, route, model, signal, noFastPaths), fallback)
+    assert.equal(called, true)
+  }
+  const unavailable: ModelClient = { async generate() { throw new Error('fixture model unavailable') } }
+  assert.deepEqual(await classifyRoute(context, route, unavailable, signal, noFastPaths), fallback)
+
+  const cancellation = new AbortController()
+  const reason = new Error('request canceled')
+  const canceled: ModelClient = { async generate(_request, requestSignal) {
+    assert.equal(requestSignal, cancellation.signal)
+    cancellation.abort(reason)
+    throw new Error('fixture transport canceled')
+  } }
+  await assert.rejects(classifyRoute(context, route, canceled, cancellation.signal, noFastPaths), reason)
 })
 
 test('trial answers give a safe draft and cited preparation before the next condition, then resume after small talk', async (t) => {

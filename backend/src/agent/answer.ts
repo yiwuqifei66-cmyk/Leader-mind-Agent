@@ -108,6 +108,10 @@ function makeAnswer(
   return { kind, title, steps, referenceIds, ...(excerpts.length ? { excerpts } : {}), ...(notices.length ? { notices } : {}) }
 }
 
+export function wantsSingleParagraph(question: string): boolean {
+  return /一句|一段|直接发.{0,6}微信|发到微信/u.test(question)
+}
+
 export function generateGuidedAnswer(context: AgentContext, guide: BusinessEvidenceGuide, passages: SearchMatch[]): AgentResult {
   const evidence = guide.task === 'refundScreenshot' ? refundScreenshotEvidence(passages)
     : guide.task === 'personalInvoice' || guide.task === 'companyInvoice'
@@ -116,7 +120,7 @@ export function generateGuidedAnswer(context: AgentContext, guide: BusinessEvide
   if (!evidence.length) return makeAnswer('insufficient', '现有资料不足', [], [], [noEvidenceStep])
   const answer = makeAnswer('answered', guide.title, evidence, passages)
   if (guide.task === 'classOutcome') {
-    const singleParagraph = /一句|一段|直接发.{0,6}微信|发到微信/u.test(context.question)
+    const singleParagraph = wantsSingleParagraph(context.question)
     const text = answer.steps.join(singleParagraph ? '' : '\n')
     if (singleParagraph) answer.steps = [text]
     answer.deliverable = { kind: 'parent_message', text }

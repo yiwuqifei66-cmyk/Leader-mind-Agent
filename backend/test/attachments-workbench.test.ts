@@ -161,8 +161,13 @@ test('text attachments are readable, session scoped and idempotently associated 
 
 test('image recognition preserves visible evidence, asks only for missing campus and honors corrections', async (t) => {
   let reads = 0
+  const textModelRequests: string[] = []
   const vision: ModelClient = { supportsImage: true, async generate(request) {
-    assert.equal(request.image?.mediaType, 'image/png')
+    if (!request.image) {
+      textModelRequests.push(JSON.parse(request.input).question)
+      assert.fail('Trial decisions and record verification must not call the text model')
+    }
+    assert.equal(request.image.mediaType, 'image/png')
     reads += 1
     return { text: '线上试听\n审核通过', description: '一张试听审核截图。', campus: null, format: 'online', reviewStatus: '审核通过' }
   } }
@@ -191,6 +196,7 @@ test('image recognition preserves visible evidence, asks only for missing campus
   assert.equal(reads, 1)
   const unrelated = await s.ask('退费要核对哪些材料？')
   assert.equal(unrelated.run.answer?.attachmentEvidence, undefined)
+  assert.deepEqual(textModelRequests, [])
 })
 
 test('an unreadable historical image can be retried using the same attachment and model', async (t) => {
@@ -235,12 +241,22 @@ test('the image adapter uses Flash structured image input', async () => {
 })
 
 test('different answers keep different verified excerpts from the same passage', async (t) => {
-  let second = false
+  let selections = 0
+  const composedQuotes: string[][] = []
   const s = await setup(t, { async generate(request) {
-    const { passages } = JSON.parse(request.input)
+    const fields = request.schema.required as string[]
+    const input = JSON.parse(request.input)
+    if (fields.includes('paragraphs')) {
+      assert.deepEqual(fields, ['title', 'paragraphs'])
+      const { draftTitle, quotes } = input
+      composedQuotes.push(quotes)
+      return { title: draftTitle, paragraphs: quotes }
+    }
+    assert.deepEqual(fields, ['steps'])
+    const { passages } = input
     const { referenceId, quotes } = passages[0]
-    const quote = quotes[second ? 1 : 0]
-    second = true
+    const quote = quotes[selections]
+    selections += 1
     return { steps: [{ referenceId, quote }] }
   } })
   const a = (await s.ask('试听交接时要记录什么？')).run.answer?.citations[0]
@@ -249,6 +265,8 @@ test('different answers keep different verified excerpts from the same passage',
   assert.ok(a?.highlights?.[0])
   assert.ok(b?.highlights?.[0])
   assert.notDeepEqual(a.highlights, b.highlights)
+  assert.equal(selections, 2)
+  assert.deepEqual(composedQuotes, [a.highlights, b.highlights])
   const saved = (await s.app.inject({ url: s.conversation, headers: s.headers })).json<Conversation>()
   assert.deepEqual(saved.exchanges.map(({ run }) => run.answer?.citations[0]?.highlights), [a.highlights, b.highlights])
 })

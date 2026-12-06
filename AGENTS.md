@@ -44,6 +44,12 @@
 - 问实际报名、预约、到账、案件进度时：指向有权限的业务记录核实入口，不把截图状态或过期样例写成当前事实。
 - 任何发送、对外发布、修改正式资料状态或推送远程仓库的操作，须先得到用户确认。
 
+## 答复输出模式与模型调用护栏
+
+- 业务答复使用独立的 `conclusion`（首行结论）、`deliverable`（可复制正文）和 `notices`（底部资料说明）。`notices` 绝不进入 `steps`、`deliverable.text`、剪贴板或行动草稿。
+- 只有 `result.kind === 'answered'`、`context.intent === 'method'`、已有引用且交付件既非 `checklist` 也非 `parent_message` 的普通方法问答可交给模型润色。`checklist`、`parent_message`、`trial_rule`、`needs_more_info`、`insufficient` 和 `needs_verification` 走确定性交付，分类模型也不得覆盖这些已明确的业务路径。
+- 修改模型调用、路由或答复链路后，必须运行 `npm run check`、`npm run build`、`npm test` 和 `node --import tsx --test frontend/test/decision-workbench.test.ts`。`npm test` 包含 [`output-mode-guardrails.test.ts`](backend/test/output-mode-guardrails.test.ts)，不得为迁就模型改造删减护栏断言。
+
 ## 本地文件与共享文件
 
 | 类别 | 示例 | 规则 |

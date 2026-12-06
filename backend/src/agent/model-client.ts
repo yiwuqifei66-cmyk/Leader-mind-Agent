@@ -10,6 +10,8 @@ export interface ModelClient {
   generate(request: ModelRequest, signal: AbortSignal): Promise<unknown>
 }
 
+export class ModelOutputError extends Error {}
+
 type ChatCompletionsConfig = {
   url: string
   modelId: string
@@ -55,7 +57,7 @@ async function decodeAnswer(response: Response, signal: AbortSignal): Promise<un
     return output
   } catch {
     signal.throwIfAborted()
-    throw new Error('模型未返回完整有效的结构化内容。')
+    throw new ModelOutputError('模型未返回完整有效的结构化内容。')
   }
 }
 

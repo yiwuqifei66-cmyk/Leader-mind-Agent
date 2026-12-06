@@ -5,12 +5,14 @@ import { generateAnswer, generateGuidedAnswer, verificationAnswer } from './answ
 import { appointmentChangeClarifications } from './appointment-change.js'
 import { activeAttachment, attachmentAnswer, readAttachment, readsAttachmentDirectly } from './attachment-reader.js'
 import { businessEvidenceGuide } from './business-evidence.js'
-import { isConditionReply, prepareContext } from './context.js'
-import { answerConversation, businessDraft, isDraftRequest, previousTaskTurn, routeConversation } from './dialogue.js'
+import { composeBusinessAnswer, shouldComposeBusinessAnswer } from './compose.js'
+import { isConditionReply, prepareContext, withClassifiedScene } from './context.js'
+import { answerConversation, businessDraft, checklistTopic, isDraftRequest, previousTaskTurn, routeConversation } from './dialogue.js'
 import type { ModelClient } from './model-client.js'
 import { applyPersonalMemory } from './personal-memory.js'
 import { retrieveEvidence } from './retrieval.js'
 import type { EvidenceRanker, Search, SearchMatch } from './retrieval.js'
+import { classifyRoute } from './router.js'
 
 export function createAcademicAgent(options: {
   search: Search; model?: ModelClient; chunkDelay?: number; rankEvidence?: EvidenceRanker
@@ -26,12 +28,20 @@ export function createAcademicAgent(options: {
       const attachment = activeAttachment(input)
       const previous = input.attachment ? undefined : previousTaskTurn(input.history)?.answer?.attachmentEvidence
       const observed = attachment ? await readAttachment(attachment, input.question, options.model, signal, previous) : undefined
-      const context = prepareContext(input, observed)
+      let context = prepareContext(input, observed)
       const candidateGuide = businessEvidenceGuide(context)
       const guide = options.rankEvidence || candidateGuide?.task === 'classOutcome' ? candidateGuide : undefined
       const askAppointmentChange = context.intent !== 'actual_record' && context.appointmentChange?.action === 'clarify'
-      const route = context.intent === 'actual_record' || guide || askAppointmentChange
+      let route = context.intent === 'actual_record' || guide || context.appointmentChange
         ? 'business' : routeConversation(context, Boolean(observed), Boolean(options.rankEvidence))
+      if (options.model) {
+        const classified = await classifyRoute(context, route, options.model, signal, {
+          hasAttachment: Boolean(attachment), hasGuide: Boolean(candidateGuide),
+          hasChecklistTopic: Boolean(checklistTopic(context.question, input.history)),
+        })
+        route = classified.route
+        context = withClassifiedScene(context, classified.scene)
+      }
       const direct = observed && context.intent !== 'actual_record' && (readsAttachmentDirectly(input.question, context.intent)
         || (context.intent === 'method' && isConditionReply(input.question)))
       let passages: SearchMatch[] = []
@@ -67,7 +77,7 @@ export function createAcademicAgent(options: {
         const draft = businessDraft(context)
         if (draft) answer.steps.unshift(`给家长的回复草稿：${draft}`)
       }
-      const result = applyPersonalMemory(answer, context, input.personalMemory)
+      let result = applyPersonalMemory(answer, context, input.personalMemory)
       if (observed) {
         const effectiveConditions = { ...(context.campus ? { campus: context.campus } : {}), ...(context.format ? { format: context.format } : {}) }
         const { sourceText, ...evidence } = observed
@@ -75,7 +85,9 @@ export function createAcademicAgent(options: {
           ...(observed.mediaType.startsWith('image/') && sourceText ? { sourceText } : {}) }
       }
 
-      if (result.kind !== 'conversation' && result.kind !== 'attachment_read') {
+      if (options.model && shouldComposeBusinessAnswer(result, context)) {
+        result = await composeBusinessAnswer(result, context, input.history, options.model, signal)
+      } else if (result.kind !== 'conversation' && result.kind !== 'attachment_read') {
         result.conclusion = result.title
         if (!result.deliverable && result.steps.length) {
           result.deliverable = { kind: 'steps', text: result.steps.join('\n') }

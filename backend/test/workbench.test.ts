@@ -72,7 +72,10 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
   const db = openDatabase(':memory:')
   const key = 'synthetic-deepseek-key'
   const modelQuestion = '试听交接时要记录什么？'
-  const calls: string[] = []
+  const composedTitle = '试听交接的记录要点'
+  const calls: { modelId: string; fields: string[] }[] = []
+  const selection = (modelId: string) => ({ modelId, fields: ['steps'] })
+  const composition = (modelId: string) => ({ modelId, fields: ['title', 'paragraphs'] })
   let failPro = false
   const models = new ModelCatalog(deepSeekModelIds.map((id) => ({
     id,
@@ -85,17 +88,29 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
       assert.equal(request.model, id)
       assert.equal(request.text.format.type, 'json_schema')
       assert.equal(request.stream, false)
-      calls.push(id)
+      const { schema } = request.text.format
+      const fields = Object.keys(schema.properties)
+      calls.push({ modelId: id, fields })
+      assert.equal(schema.additionalProperties, false)
+      assert.deepEqual(schema.required, fields)
       if (id === 'deepseek-v4-pro' && failPro) {
         return new Response(`provider failure including ${key}`, { status: 503 })
       }
-      const { referenceId, quotes } = JSON.parse(request.input).passages[0]
+      const input = JSON.parse(request.input)
+      let output: unknown
+      if ('title' in schema.properties && 'paragraphs' in schema.properties) {
+        output = { title: composedTitle, paragraphs: input.quotes }
+      } else {
+        assert.deepEqual(fields, ['steps'])
+        const { referenceId, quotes } = input.passages[0]
+        output = { steps: [{ referenceId, quote: quotes[0] }] }
+      }
       return Response.json({
         status: 'completed',
         output: [
           { type: 'reasoning', content: [] },
           { type: 'message', role: 'assistant', status: 'completed', content: [{
-            type: 'output_text', text: JSON.stringify({ steps: [{ referenceId, quote: quotes[0] }] }),
+            type: 'output_text', text: JSON.stringify(output),
           }] },
         ],
       })
@@ -120,6 +135,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     const flash = (await submit(app, cookie, id, randomUUID(), modelQuestion)).json<Submission>()
     const flashRun = await untilFinished(app, cookie, flash.runId)
     assert.equal(flashRun.modelId, 'deepseek-flash')
+    assert.equal(flashRun.answer?.title, composedTitle)
     assert.ok(flashRun.answer?.citations[0])
 
     const requestId = randomUUID()
@@ -135,7 +151,8 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     const conflict = await submit(app, cookie, id, requestId, modelQuestion, 'deepseek-flash')
     assert.equal(conflict.statusCode, 409)
     assert.equal(conflict.json().error.code, 'REQUEST_CONFLICT')
-    assert.deepEqual(calls, ['deepseek-flash', 'deepseek-v4-pro'])
+    const initialCalls = [selection('deepseek-flash'), composition('deepseek-flash'), selection('deepseek-v4-pro')]
+    assert.deepEqual(calls, initialCalls)
 
     failPro = false
     const retryPath = `/api/runs/${pro.runId}/retry`
@@ -144,6 +161,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     const retried = await untilFinished(app, cookie, retry.json<Submission>().runId)
     assert.equal(retried.status, 'completed')
     assert.equal(retried.modelId, 'deepseek-v4-pro')
+    assert.equal(retried.answer?.title, composedTitle)
     const citation = retried.answer?.citations[0]
     assert.ok(citation)
     assert.equal((await app.inject({ url: previewPath(citation), headers: { cookie } })).statusCode, 200)
@@ -160,7 +178,9 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     assert.equal(unavailableRetry.statusCode, 409)
     assert.equal(unavailableRetry.json().error.code, 'MODEL_UNAVAILABLE')
     assert.deepEqual((await submit(app, cookie, id, secondId, modelQuestion, 'deepseek-v4-pro')).json(), oldPro)
-    assert.deepEqual(calls, ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-pro', 'deepseek-v4-pro'])
+    assert.deepEqual(calls, [
+      ...initialCalls, selection('deepseek-v4-pro'), composition('deepseek-v4-pro'), selection('deepseek-v4-pro'),
+    ])
   } finally {
     await app.close()
     db.close()
