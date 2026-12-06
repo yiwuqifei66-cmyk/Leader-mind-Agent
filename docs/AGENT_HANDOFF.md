@@ -1,12 +1,11 @@
 # Leader 智能体协作开发交接
 
-2026-12-05 更新提示 · 开发分支 `docs/initial-project-planning`；活页进度与切片以 [项目进度](PROGRESS.md) 文首为准，本文其余为 2026-12-01 前后的交接快照（当时基线提交 `d67b8b7`，其后另有团队知识接入等提交）
+更新于 2026-12-06。新对话可以从这里了解产品、代码入口和复测方法。当前状态和可认领任务以文首切片看板为准。 [项目进度](PROGRESS.md)
 
 ## 先确认你打开的是哪个目录
 
-- 正式仓库目录是 `Leader-mind-Agent/`。本机主工作目录通常在 `docs/initial-project-planning` 分支，本机 `main` 可能仍在较早的初始提交。接手时先看 [项目进度](PROGRESS.md) 文首的提交号与工作区状态，再按本轮分工创建工作分支或独立工作树。
-- 同级的 `Leader-mind-Agent-model-config/` 是旧模型配置工作树，交接时处于分离 HEAD，其提交已包含在上述开发基线。`智能体知识库/` 是学习材料，`研究资料/` 保存开源项目快照。正式开发、测试和提交都在项目仓库内完成。
-- 交接时，正式仓库已有 `.gitignore`、`AGENTS.md` 的本地修改，以及未跟踪的 `docs/ACADEMIC_AFFAIRS_REQUIREMENTS.md`。新一轮操作以自己的 `git status --short --branch` 为准，保留他人的工作。
+- 正式仓库目录是 `Leader-mind-Agent/`。从同级目录打开对话时，先进入这个仓库再执行 Git、构建和测试命令。本机活跃开发分支是 `docs/initial-project-planning`。接手时运行 `git status --short --branch` 和 `git log -5 --oneline`，核对当前分支和工作区。
+- 旁路项目提供参考实现或只读团队知识快照。正式开发在本仓库进行。 [当前范围](SCOPE.md) · [运行手册](RUNBOOK.md#接入本地团队知识库)
 
 ## 项目做什么
 
@@ -16,10 +15,12 @@ Leader 智能体是给公司分区负责人使用的 AI 工作台。它把制度
 
 ## 当前能用什么，下一步还缺什么
 
-| 模块 | 交接时的进度 |
+| 模块 | 当前进度 |
 | --- | --- |
 | 对话工作台 | 本地支持匿名会话、历史、流式回复、失败重试、补问和切换话题。教务问答可打开版本化原文，清单或行动草稿可预览和复制。 |
+| 回复卡片和加载状态 | B 版办理卡片用浅靛色结论区、编号步骤和琥珀色提示展示业务答复，原文、处理过程和复制在底部。短答保持紧凑。等待正文时展示实际运行阶段，正文到达后接续流式显示，断线可从卡片重连。实现提交 `ce4cf61`，74 项自动测试和 12 组浏览器检查通过。真实模型的等待时长待实测。 |
 | 教务规则与引用 | SQLite 已支持按适用范围检索、版本引用和撤回。已用模拟资料验证校区缺失、改线上或线下、依据冲突和资料撤回。规则适用范围与正式案例仍需业务方验收。 |
+| 教务业务题 | `74be604` 和 `d8b7d76` 固定了验收题并修正业务检索、答复和改约追问。2026-12-06 通过本地工作台接口复测，原题与换问各 10/10，包含跨两轮的改约题。题库使用团队待核样例，现行制度和正式办理口径等业务方确认。 [验收题与复测命令](BUSINESS_ACCEPTANCE.md) |
 | 附件与模型 | 支持图片、Markdown 和 TXT。默认使用本地规则答复。已做 DeepSeek Flash、V4 Pro 的技术联调，Flash 验证过演示截图读取。截图可以提供线索，预约与付款等事实仍需查正式业务记录。 |
 | 个人资料和记忆 | 已完成个人资料上传、检索和删除，以及记忆候选、确认、编辑和应用。现有隔离基于匿名会话。正式账号与分区授权、真实模型提炼的业务验收仍待完成。 |
 | 组织经验与决定跟进 | 组织经验的审核、发布和按权限检索（FE-02 / AG-02），以及决定确认、行动留存和跨会话回查（FE-03 / AG-03），已有页面和 Agent 契约需求，仍待确认共享接口。现有个人记忆与行动草稿可作为各自的起点。 |
@@ -33,6 +34,7 @@ Leader 智能体是给公司分区负责人使用的 AI 工作台。它把制度
 | 想看什么 | 入口 |
 | --- | --- |
 | 用户点击发送后，消息如何进入后端 | [前端对话状态](../frontend/src/useWorkbench.ts) → [前端 API 客户端](../frontend/src/workbenchApi.ts) → [Fastify 路由](../backend/src/app.ts) → [运行服务](../backend/src/run-service.ts)。运行服务推进任务并通过 SSE 把状态和回复推回工作台。 |
+| 回复卡片、加载态与处理过程 | [回复布局](../frontend/src/ExchangeView.tsx)、[处理过程](../frontend/src/RunTracePanel.tsx)、[流式文字](../frontend/src/useStreamingText.ts)、[原文侧栏](../frontend/src/ReferenceDrawer.tsx)。 |
 | Agent 如何决定补问、答复或给出引用 | [Agent 入口](../backend/src/agent/index.ts) → [对话分流](../backend/src/agent/dialogue.ts)、[规则检索](../backend/src/agent/retrieval.ts)、[证据判定](../backend/src/agent/evidence.ts)和[答复生成](../backend/src/agent/answer.ts)。 |
 | 会话和教务原文存在哪，权限在哪里执行 | [工作台存储](../backend/src/workbench-store.ts)、[知识索引](../backend/src/knowledge.ts)和[后端 API 契约](BACKEND_API.md)。Event、请求与返回的数据结构见[代码契约](../backend/src/contracts.ts)。 |
 | 个人知识库与长期记忆 | [个人工作台界面](../frontend/src/PersonalWorkspace.tsx)、[个人知识库](../backend/src/personal-knowledge.ts)、[个人记忆](../backend/src/personal-memory.ts)及[个人工作台 API](PERSONAL_WORKBENCH_API.md)。 |
@@ -42,7 +44,11 @@ Leader 智能体是给公司分区负责人使用的 AI 工作台。它把制度
 
 ## 本地启动与复测
 
-用 Node.js 24，在正式仓库根目录的 PowerShell 运行。已有依赖时可直接初始化演示数据并启动。为独立工作树或同机验证准备单独的 SQLite 文件时，在导入资料和启动服务前设置同一 `WORKBENCH_DB_PATH`。
+工作台已运行时，打开前端 `5173`，选择「本地规则」，发送「预约试听前要核对什么？」，再从回复底部打开处理过程和原文。 [本地工作台](http://127.0.0.1:5173/)
+
+独立演示默认使用后端 `3001`。团队题库复测依赖团队快照，按运行手册使用后端 `3101`。 [运行手册](RUNBOOK.md)
+
+需要从头启动时，在正式仓库根目录使用 PowerShell 和 Node.js 24。独立工作树使用自己的 SQLite 文件，导入样例与启动服务使用同一个 `WORKBENCH_DB_PATH`。
 
 ```powershell
 git status --short --branch
@@ -50,8 +56,6 @@ npm ci
 npm run knowledge:seed
 npm run dev
 ```
-
-浏览器打开 `http://127.0.0.1:5173/`，后端默认在 `http://127.0.0.1:3001/`。选择「本地规则」即可复测。先问「预约试听前要核对什么？」，再点击回复引用查看原文。配置、导入和排障见 [运行手册](RUNBOOK.md)。
 
 ```powershell
 npm run check
@@ -61,6 +65,12 @@ node --import tsx --test frontend/test/decision-workbench.test.ts
 ```
 
 `npm test` 执行后端测试，前端决策工作台的测试用最后一条命令单独运行。改动跨越页面、接口和 Agent 输出时，一并核对交互、响应字段及回归用例。
+
+## 下一轮怎么接
+
+- 继续验收界面时，从本地端口复现具体问题，带上问法、所选模型和截图。真实模型接入时复测等待、首段正文、失败和重连。
+- 继续教务业务验收时，先拿到对应校区和试听形式的现行口径，再用已有题库复测。
+- 继续改引用质量时，按切片看板确认空壳片段过滤和原文预览范围。 [项目进度](PROGRESS.md)
 
 ## 接到任务后怎么协作
 
