@@ -87,5 +87,5 @@ export function applyWorkbenchTheme(theme: WorkbenchTheme) {
     })
   }
   root.dataset.theme = theme
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#10151f' : '#f8fafc')
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#141414' : '#ffffff')
 }
