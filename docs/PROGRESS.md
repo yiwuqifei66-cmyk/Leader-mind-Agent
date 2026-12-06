@@ -4,8 +4,8 @@
 
 ## 当前状态与切片
 
-- **仓库**：`Leader-mind-Agent` · 本机分支 `docs/initial-project-planning`；协作文档已于 2026-12-05 本地提交，未推送远程
-- **远程**：`origin/main` 仍为 Initial commit；近期工作主要在本机
+- **仓库**为 `Leader-mind-Agent`，当前本机分支为 `docs/initial-project-planning`。
+- **远程**为个人仓库 `yiwuqifei66-cmyk/Leader-mind-Agent`，当前开发分支跟踪远程默认分支 `origin/main`。
 - **产品阶段**：教务问答工作台可用；团队知识快照已挂接；正式制度与业务验收未完成
 - **本地端口**：前端 `5173`；默认后端 `3001`；团队快照联调后端 `3101`（见 [RUNBOOK.md](RUNBOOK.md)）
 - **资料**：原版共享样例 3 份 / 6 片段；团队预览库 47 份 / 110 片段（待核）；缺口见 [KNOWLEDGE_GAPS.md](KNOWLEDGE_GAPS.md)
@@ -17,7 +17,7 @@
 | 十道业务题验收与迭代 | 当前业务主线。已通过本地验证，待业务方确认 | [验收题与复测](BUSINESS_ACCEPTANCE.md)、原版 Agent 检索、答复与追问 | 原题和换问法各 10/10，含一题两轮对话。逐题核对要点、必要追问和可打开的对应版本原文 |
 | 团队知识快照接入原工作台 | 开发完成 · 本地验证通过 · **业务验收待确认** | 已合入本机提交 `f51ba08` | 业务方确认现行口径前，答复保留待核 |
 | 知识缺口清单 | 文档完成 | `docs/KNOWLEDGE_GAPS.md`（`1195ddf`） | 缺现行条款时不升级为正式办理结论 |
-| Agent 协作文档准备 | 已写入本机并本地提交（未推送） | `AGENTS.md`、`docs/PROGRESS.md`、`docs/SCOPE.md`、`docs/DECISIONS.md`、`.gitignore`、`README.md`、交接轻改、`docs/ACADEMIC_AFFAIRS_REQUIREMENTS.md` | 已按确认方案落盘 |
+| Agent 协作文档准备 | 已纳入分支历史 | `AGENTS.md`、`docs/PROGRESS.md`、`docs/SCOPE.md`、`docs/DECISIONS.md`、`.gitignore`、`README.md`、交接轻改、`docs/ACADEMIC_AFFAIRS_REQUIREMENTS.md` | 已按确认方案落盘 |
 | 忽略本机架构稿 | 已纳入本次提交 | `.gitignore`、`AGENTS.md` 同步规则 | `docs/AGENT_ARCHITECTURE.local.md` 保持忽略 |
 | 教务需求清单入库 | 已原样纳入版本库 | `docs/ACADEMIC_AFFAIRS_REQUIREMENTS.md` | 与产品需求互补，原样提交 |
 | 空壳引用 / 预览上下文 | **未开始（本仓库）** | 待定：`backend/` 检索与预览、相关测试与文档 | 先定共识再开窗；确认前不改代码 |
@@ -32,7 +32,7 @@
 
 ### 本机工作区（认领前先看）
 
-- 协作文档方案已于 2026-12-05 写入并完成本地提交，未推送远程。
+- 协作文档方案于 2026-12-05 写入并纳入分支历史。
 - 保留他人或本机未提交改动；新窗提交前 `git status`
 
 ### 发现但未做

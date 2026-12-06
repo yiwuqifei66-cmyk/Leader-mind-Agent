@@ -4,8 +4,8 @@
 
 ## 本仓库
 
-- 正式代码与文档仓库：`Leader-mind-Agent/`（远程 `luis1213899/Leader-mind-Agent`）。
-- 当前开发分支以本机为准；远程 `origin/main` 可能仍停在初始提交。接手前先看 `git status` 与 [项目进度](PROGRESS.md) 文首。
+- 正式代码与文档仓库为本机 `Leader-mind-Agent/`，对应 GitHub 个人仓库 [yiwuqifei66-cmyk/Leader-mind-Agent](https://github.com/yiwuqifei66-cmyk/Leader-mind-Agent)。
+- 远程默认分支为 `main`。接手前先看本机 `git status` 与 [项目进度](PROGRESS.md) 文首。
 
 ## 本期在做
 
