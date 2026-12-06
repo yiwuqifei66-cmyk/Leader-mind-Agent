@@ -38,6 +38,16 @@ export const personalNotice = '以上含个人资料，仅供工作准备参考�
 const noEvidenceStep = '现有资料无法确认这项教务处理办法。请补充相关场景，或向负责教务核实现行口径。'
 const sampleMetadata = /^(?:资料性质[：:]|关联痛点[：:]|典型提问[：:]|原始证据定位[：:]|线索[：:]|根据历史脱敏资料重写|使用话术前核对当前规则|这是从业务台账整理|[-*]\s*家长[：:]|[-*]\s*顾问示例[：:]\s*我收到了[。！]?$)/u
 
+export function isTeamKnowledgeId(documentId: string): boolean {
+  return isLinkedKnowledgeId(documentId) || documentId.startsWith('team-')
+}
+
+export function withoutTeamSampleMetadata(hit: SearchMatch): SearchMatch {
+  if (hit.status !== 'sample' || !isTeamKnowledgeId(hit.documentId)) return hit
+  const text = hit.text.split('\n').map((line) => sampleMetadata.test(line.trim()) ? '' : line).join('\n')
+  return { ...hit, text }
+}
+
 function invalidResult(): RequestError {
   return new RequestError(502, 'INVALID_AGENT_RESULT', '回复格式暂时无法校验，请重试。')
 }
@@ -119,10 +129,11 @@ export function wantsSingleParagraph(question: string): boolean {
 }
 
 export function generateGuidedAnswer(context: AgentContext, guide: BusinessEvidenceGuide, passages: SearchMatch[]): AgentResult {
-  const evidence = guide.task === 'refundScreenshot' ? refundScreenshotEvidence(passages)
+  const sources = passages.map(withoutTeamSampleMetadata)
+  const evidence = guide.task === 'refundScreenshot' ? refundScreenshotEvidence(sources)
     : guide.task === 'personalInvoice' || guide.task === 'companyInvoice'
-      ? invoiceMaterialsEvidence(passages, guide.task === 'personalInvoice' ? 'personal' : 'company')
-      : passages.map((passage) => businessWorkflowEvidence(context, guide, passage)).find((items) => items.length) ?? []
+      ? invoiceMaterialsEvidence(sources, guide.task === 'personalInvoice' ? 'personal' : 'company')
+      : sources.map((passage) => businessWorkflowEvidence(context, guide, passage)).find((items) => items.length) ?? []
   if (!evidence.length) return makeAnswer('insufficient', '现有资料不足', [], [], [noEvidenceStep])
   const answer = makeAnswer('answered', guide.title, evidence, passages)
   if (guide.task === 'classOutcome') {
@@ -225,9 +236,7 @@ export async function generateAnswer(
 ): Promise<AgentResult> {
   signal.throwIfAborted()
   const candidates = passages.slice(0, 5).flatMap((hit) => {
-    const steps = preparationSteps(context, hit)
-    const linkedSample = hit.status === 'sample' && isLinkedKnowledgeId(hit.documentId)
-    return (linkedSample ? steps.filter(({ quote }) => !sampleMetadata.test(quote)) : steps).slice(0, 6)
+    return preparationSteps(context, withoutTeamSampleMetadata(hit)).slice(0, 6)
   })
   if (context.intent === 'trial_rule') {
     const result = trialRuleAnswer(context, passages, candidates.slice(0, 6))

@@ -101,7 +101,8 @@ export function routeConversation(context: AgentContext, hasAttachment: boolean,
   }
   if (intent !== 'method') return 'business'
   if (/^(?:咨询|试听|预约试听|这单试听|退费|退款)(?:呢|怎么办|怎么处理|怎么弄)?[。！!?？]*$/u.test(topicQuestion)) return 'clarify'
-  return scene !== 'general' || grounded.test(topicQuestion) || linkedTopic ? 'business' : 'general'
+  const paymentWorkflow = /凭证|缴费|付款|收款/u.test(topicQuestion) && /报名|排课|排班/u.test(topicQuestion)
+  return scene !== 'general' || grounded.test(topicQuestion) || linkedTopic || paymentWorkflow ? 'business' : 'general'
 }
 
 export function businessDraft(context: AgentContext): string | undefined {

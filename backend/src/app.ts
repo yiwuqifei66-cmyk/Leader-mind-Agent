@@ -160,7 +160,9 @@ export function createApp(options: AppOptions = {}) {
     chunkDelay: options.chunkDelay,
     rankEvidence: team ? (passages, query) => team.rank(passages, query) : undefined,
     onError(error, runId) {
-      app.log.warn({ runId, code: error instanceof RequestError ? error.code : 'AGENT_FAILED' }, 'Run ended early')
+      const { code, cause } = error instanceof RequestError ? error : { code: 'AGENT_FAILED', cause: undefined }
+      const reason = typeof cause === 'string' && /^loop:[a-z_]+$/u.test(cause) ? cause : undefined
+      app.log.warn({ runId, code, reason }, 'Run ended early')
     },
   })
   const agentToken = (options.agentToken ?? process.env.WORKBENCH_AGENT_TOKEN)?.trim()

@@ -49,7 +49,7 @@ function moments(store: KnowledgeStore) {
   ].join('\n\n')))
 }
 
-function fixture(t: TestContext, model: ModelClient) {
+function fixture(t: TestContext, model?: ModelClient) {
   const db = openDatabase(':memory:')
   const app = createApp({ db, model, chunkDelay: 0 })
   const knowledge = new KnowledgeStore(db)
@@ -268,6 +268,123 @@ for (const invalidAnswer of ['forged reference', 'notice in body'] as const) {
     assert.equal(app.references(run.id)[0]?.published, 0)
   })
 }
+
+
+test('unused empty strings and arrays are accepted, and a unique observed document ID resolves to its reference', async (t) => {
+  const { model } = modelFor(({ catalog, observations }, turn) => turn === 1
+    ? { action: 'read_document', documentId: catalog[0]!.documentId, section: momentsSection, title: '', paragraphs: [] }
+    : { action: 'answer', kind: 'answered', title: '朋友圈发布建议', paragraphs: [copyText],
+      query: '', clarifications: [], referenceIds: [observations[0]!.documentId, observations[0]!.referenceId] })
+  const app = fixture(t, model)
+  app.knowledge.importMarkdown(markdown('team-moments', '1', momentsTitle, `## ${momentsSection}\n\n${momentsText}`))
+  const { run } = await (await app.session()).ask('怎么准备朋友圈分享？')
+  const answer = assertSeparated(run, sampleNotice)
+  assert.deepEqual(answer.citations.map(({ documentId, passageId }) => [documentId, passageId]), [['team-moments', 'p1']])
+  assert.equal(app.references(run.id)[0]?.published, 1)
+})
+
+for (const documentId of ['team-unobserved', momentsId]) {
+  test(`a model cannot cite the unresolved document ID ${documentId}`, async (t) => {
+    const { model } = modelFor(({ catalog, observations }, turn) => {
+      if (turn === 1) return { action: 'read_document', documentId: catalog[0]!.documentId }
+      assert.equal(observations.length, 2)
+      return { action: 'answer', kind: 'answered', title: '朋友圈发布建议', paragraphs: [copyText],
+        referenceIds: [documentId] }
+    })
+    const app = fixture(t, model)
+    moments(app.knowledge)
+    const { run, events } = await (await app.session()).ask('怎么准备朋友圈分享？')
+    assert.deepEqual(run.error, { code: 'INVALID_AGENT_RESULT', message: '回复格式暂时无法校验，请重试。' })
+    assert.doesNotMatch(events, /event: delta/u)
+    assert.ok(app.references(run.id).every(({ published }) => published === 0))
+  })
+}
+
+test('an unused action field still rejects substantive values and carries a safe diagnostic', async () => {
+  const { model } = modelFor(() => ({
+    action: 'conversation', conversationMode: 'general', paragraphs: [copyText], documentId: 'unused-document',
+  }))
+  const agent = createAcademicAgent({ search: () => assert.fail('unexpected search'), catalog: () => [], model, chunkDelay: 0 })
+  await assert.rejects(agent.generate({ runId: randomUUID(), question: '火星是什么颜色？', history: [] },
+    () => assert.fail('invalid output must not stream'), new AbortController().signal), {
+    code: 'INVALID_AGENT_RESULT', message: '回复格式暂时无法校验，请重试。', cause: 'loop:action_fields',
+  })
+})
+
+const paymentQuestion = '凭证、报名与排课分别核对什么？'
+const paymentText = '我会先核对系统支付记录和报名状态。\n排课时间再单独确认。'
+
+function paymentSample(store: KnowledgeStore) {
+  store.importMarkdown(markdown('team-enrollment', '1', '报名与排课', [
+    '## 核对支付凭证、报名及排课',
+    '资料性质：脱敏样例。\n关联痛点：P07。\n典型提问：凭证怎么核对？',
+    '根据历史脱敏资料重写的沟通练习。元数据续句。\n使用话术前核对当前规则和系统记录。',
+    paymentText,
+  ].join('\n\n')))
+}
+
+test('related catalog entries prevent payment and scheduling questions from skipping retrieval', async (t) => {
+  const unsupportedText = '可以直接确认报名成功。'
+  const { model, calls } = modelFor(({ observations }, turn) => {
+    if (turn === 2) {
+      assert.equal(observations[0]?.documentId, 'team-enrollment')
+      assert.doesNotMatch(observations[0]?.excerpt ?? '', /资料性质|关联痛点|典型提问|根据历史脱敏资料重写|使用话术前核对|元数据续句/u)
+    }
+    return { action: 'conversation', conversationMode: 'general', paragraphs: [unsupportedText] }
+  })
+  const app = fixture(t, model)
+  paymentSample(app.knowledge)
+  const { run } = await (await app.session()).ask(paymentQuestion)
+  assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 2])
+  const answer = assertSeparated(run, sampleNotice)
+  assert.equal(answer.kind, 'answered')
+  assert.equal(answer.citations[0]?.documentId, 'team-enrollment')
+  assert.match(run.text, /支付记录和报名状态.*排课/su)
+  assert.ok(!run.text.includes(unsupportedText))
+})
+
+test('local rules filter imported team sample metadata and use business guides without a ranker', async (t) => {
+  const app = fixture(t)
+  paymentSample(app.knowledge)
+  const cases = [
+    {
+      id: 'team-invoice', title: '发票申请', section: '发票申请材料与时效',
+      text: '| 发票类型 | 必备前提与提交材料 |\n| --- | --- |\n| **个人发票** | ① 个人身份证号<br>② 邮箱<br>③ 付款截图 |\n| **公司发票** | ① 公司税号 |',
+      question: '学员申请个人发票，应该准备哪三项材料？', expected: /个人身份证号.*邮箱.*付款截图/su,
+    },
+    {
+      id: 'team-enrollment-method', title: '发送报名方式', section: '发报名方式前确认报名信息',
+      text: '- 顾问示例：好的。我先跟您确认课程、课时、上课时间和费用，确认后再发报名方式。',
+      question: '发报名方式之前，还要跟家长核对哪些信息？', expected: /课程.*课时.*上课时间.*费用.*确认后再发报名方式/u,
+    },
+    {
+      id: 'team-reschedule', title: '试听改约', section: '试听时间冲突与改约',
+      text: '改约时先核实备选场次，和家长确认后再更新预约记录。',
+      firstQuestion: '家长说原来约的试听时间来不了了，我怎么回？',
+      question: '不是取消，想改到周日上午。', expected: /周日上午.*备选.*更新预约记录/u,
+    },
+  ]
+  for (const { id, title, section, text } of cases) {
+    app.knowledge.importMarkdown(markdown(id, '1', title, `## ${section}\n\n${text}`))
+  }
+
+  const { run: payment } = await (await app.session()).ask(paymentQuestion)
+  const paymentAnswer = assertSeparated(payment, sampleNotice)
+  assert.equal(paymentAnswer.citations[0]?.documentId, 'team-enrollment')
+  assert.match(payment.text, /支付记录和报名状态.*排课/su)
+  assert.doesNotMatch(paymentAnswer.deliverable?.text ?? '', /资料性质|关联痛点|典型提问|根据历史脱敏资料重写|使用话术前核对|元数据续句/u)
+
+  for (const { id, firstQuestion, question, expected } of cases) {
+    const session = await app.session()
+    if (firstQuestion) assert.equal((await session.ask(firstQuestion)).run.answer?.kind, 'needs_more_info')
+    const { run } = await session.ask(question)
+    const answer = assertSeparated(run, sampleNotice)
+    assert.equal(answer.kind, 'answered', question)
+    assert.equal(answer.citations[0]?.documentId, id)
+    assert.match(answer.deliverable?.text ?? '', expected)
+    assert.doesNotMatch(run.text, /公司税号|\|/u)
+  }
+})
 
 test('an unrelated conversation gets natural paragraphs and preserves recent conversational context', async (t) => {
   const questions = ['为什么火星的天空有时呈红色？', '那火星日落时是什么颜色？']

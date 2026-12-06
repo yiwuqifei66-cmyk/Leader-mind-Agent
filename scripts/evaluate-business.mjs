@@ -125,6 +125,13 @@ async function citationIssue(origin, cookie, citation) {
   return null
 }
 
+function equivalentSource(expected, actual) {
+  if (expected === actual) return true
+  const teamId = /^(?:linked-team\.|team-)(.+)$/u
+  const expectedSlug = teamId.exec(expected)?.[1]
+  return Boolean(expectedSlug && expectedSlug === teamId.exec(actual)?.[1])
+}
+
 async function evaluateTurn(origin, cookie, conversationId, turn, modelId) {
   const { data: submission } = await request(origin, `/api/conversations/${conversationId}/messages`, {
     method: 'POST', cookie, status: 202,
@@ -150,7 +157,7 @@ async function evaluateTurn(origin, cookie, conversationId, turn, modelId) {
   if (turn.followUp instanceof RegExp && !turn.followUp.test(followUp ?? '')) {
     failures.push(`追问未满足 ${turn.followUp.source}，实际「${followUp ?? '无'}」`)
   }
-  const sourceMatches = ({ documentId, section }) => (!turn.sources.length || turn.sources.includes(documentId))
+  const sourceMatches = ({ documentId, section }) => (!turn.sources.length || turn.sources.some((source) => equivalentSource(source, documentId)))
     && (!turn.sourceSection || turn.sourceSection.test(section ?? ''))
   if ((turn.sources.length || turn.sourceSection) && !citations.some(sourceMatches)) {
     const expected = [turn.sources.join('、'), turn.sourceSection?.source].filter(Boolean).join(' · ')

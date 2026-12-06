@@ -46,9 +46,10 @@ function matchScore(context: AgentContext, hit: SearchMatch): number {
 export async function retrieveEvidence(context: AgentContext, search: Search, runId: string, signal: AbortSignal,
   onScopeCheck?: () => void, rankEvidence?: EvidenceRanker, guide?: BusinessEvidenceGuide) {
   const hits = new Map<string, { hit: SearchMatch; score: number }>()
+  const guidedHits = new Map<string, SearchMatch>()
   const conditions = { ...(context.campus ? { campus: context.campus } : {}), ...(context.format ? { format: context.format } : {}) }
 
-  async function collect(query: string, guide?: BusinessEvidenceGuide) {
+  async function collect(query: string, guidedOnly = false) {
     if (!query) return
     signal.throwIfAborted()
     const matches = await search(runId, query, signal, Object.keys(conditions).length ? conditions : undefined)
@@ -58,21 +59,23 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
       if (!fitsKnownScope(context, hit)
         && (context.intent !== 'trial_rule' || !potentialApprovalScenarios(context, hit).length)) continue
       const key = JSON.stringify([hit.documentId, hit.version, hit.passageId])
-      const score = guide ? Number(matchesBusinessEvidence(guide, hit)) : matchScore(context, hit)
+      if (guide && matchesBusinessEvidence(guide, hit) && !guidedHits.has(key)) guidedHits.set(key, hit)
+      if (guidedOnly) continue
+      const score = matchScore(context, hit)
       if (score > 0 && !hits.has(key)) hits.set(key, { hit, score })
     }
     signal.throwIfAborted()
   }
 
-  if (guide) {
-    await collect(guide.query, guide)
-    if (!hits.size && context.primaryQuery !== guide.query) {
-      await collect(context.primaryQuery, guide.task === 'trialPreparation' ? undefined : guide)
-    }
-    return [...hits.values()].map(({ hit }) => hit)
-  }
+  // Local checklist queries already target preparation evidence. Keep their normal
+  // search budget while looking for the more specific guide among the same hits.
+  const useGuideQuery = guide && (guide.task !== 'trialPreparation' || rankEvidence)
+    && guide.query !== context.primaryQuery && guide.query !== context.fallbackQuery
+  if (useGuideQuery) await collect(guide.query, true)
+  if (guidedHits.size) return { passages: [...guidedHits.values()], matchedGuide: guide }
 
   await collect(context.primaryQuery)
+  if (guidedHits.size) return { passages: [...guidedHits.values()], matchedGuide: guide }
   const firstHits = [...hits.values()]
   const hasUsefulEvidence = firstHits.some(({ hit }) => {
     if (context.intent === 'trial_rule') {
@@ -86,7 +89,8 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
     || (context.scene !== 'general' && !firstHits.some(({ score }) => score >= 3))
   if (shouldRephrase && context.fallbackQuery !== context.primaryQuery) await collect(context.fallbackQuery)
 
+  if (guidedHits.size) return { passages: [...guidedHits.values()], matchedGuide: guide }
   const matches = [...hits.values()].sort((left, right) => right.score - left.score
     || Number(right.hit.status === 'reviewed') - Number(left.hit.status === 'reviewed')).map(({ hit }) => hit)
-  return rankEvidence ? rankEvidence(matches, context.topicQuestion) : matches
+  return { passages: rankEvidence ? rankEvidence(matches, context.topicQuestion) : matches }
 }

@@ -21,8 +21,8 @@ const instructions = `你是 Leader 教务工作台的答复组织模块。仅�
 
 export const sourceNotice = /(?:以上(?:依据)?含.{0,8}(?:脱敏演示资料|个人资料)|脱敏演示资料.{0,12}(?:仅供参考|办理时以))/u
 
-export function invalidResult(): RequestError {
-  return new RequestError(502, 'INVALID_AGENT_RESULT', '回复格式暂时无法校验，请重试。')
+export function invalidResult(cause?: string): RequestError {
+  return new RequestError(502, 'INVALID_AGENT_RESULT', '回复格式暂时无法校验，请重试。', { cause })
 }
 
 function verifyComposition(output: unknown): { title: string; paragraphs: string[] } {

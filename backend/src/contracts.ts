@@ -107,7 +107,7 @@ export interface Conversation extends ConversationSummary {
 export type Submission = { messageId: string; runId: string }
 
 export class RequestError extends Error {
-  constructor(readonly statusCode: number, readonly code: string, message: string) {
-    super(message)
+  constructor(readonly statusCode: number, readonly code: string, message: string, options?: ErrorOptions) {
+    super(message, options)
   }
 }

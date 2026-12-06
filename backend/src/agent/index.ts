@@ -1,8 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { RequestError } from '../contracts.js'
 import type { AgentAdapter, AgentResult } from '../contracts.js'
-import { isLinkedKnowledgeId } from '../team-knowledge.js'
-import { generateAnswer, generateGuidedAnswer, verificationAnswer } from './answer.js'
+import { generateAnswer, generateGuidedAnswer, isTeamKnowledgeId, verificationAnswer } from './answer.js'
 import { appointmentChangeClarifications } from './appointment-change.js'
 import { activeAttachment, attachmentAnswer, readAttachment, readsAttachmentDirectly } from './attachment-reader.js'
 import { businessEvidenceGuide } from './business-evidence.js'
@@ -34,8 +33,7 @@ export function createAcademicAgent(options: {
       const observed = attachment ? await readAttachment(attachment, input.question, options.model, signal, previous) : undefined
       let context = prepareContext(input, observed)
       const knowledgeLoopEnabled = Boolean(options.model && (options.catalog || options.readDocument))
-      const candidateGuide = businessEvidenceGuide(context)
-      const guide = knowledgeLoopEnabled || options.rankEvidence || candidateGuide?.task === 'classOutcome' ? candidateGuide : undefined
+      const guide = businessEvidenceGuide(context)
       const askAppointmentChange = context.intent !== 'actual_record' && context.appointmentChange?.action === 'clarify'
       const hasChecklistTopic = Boolean(checklistTopic(context.question, input.history))
       const fixedBusiness = hasFixedBusinessPath(context, { hasGuide: Boolean(guide), hasChecklistTopic })
@@ -58,17 +56,21 @@ export function createAcademicAgent(options: {
       } else {
         if (fallbackModel) {
           const classified = await classifyRoute(context, route, fallbackModel, signal, {
-            hasAttachment: Boolean(attachment), hasGuide: Boolean(candidateGuide), hasChecklistTopic,
+            hasAttachment: Boolean(attachment), hasGuide: Boolean(guide), hasChecklistTopic,
           })
           route = classified.route
           context = withClassifiedScene(context, classified.scene)
         }
         let passages: SearchMatch[] = []
+        let matchedGuide: typeof guide
         if (route === 'business' && context.intent !== 'actual_record' && !direct && !askAppointmentChange) {
           onPhase?.('retrieving')
-          passages = await retrieveEvidence(context, options.search, input.runId, signal, () => onPhase?.('checking_scope'), options.rankEvidence, guide)
+          const evidence = await retrieveEvidence(context, options.search, input.runId, signal,
+            () => onPhase?.('checking_scope'), options.rankEvidence, guide)
+          passages = evidence.passages
+          matchedGuide = evidence.matchedGuide
         }
-        const answerModel = passages.some(({ documentId }) => isLinkedKnowledgeId(documentId)) ? undefined : fallbackModel
+        const answerModel = passages.some(({ documentId }) => isTeamKnowledgeId(documentId)) ? undefined : fallbackModel
         onPhase?.('composing')
         if (route !== 'business') {
           answer = await answerConversation(route, context, input, fallbackModel, signal)
@@ -83,14 +85,14 @@ export function createAcademicAgent(options: {
             followUp: '家长是想取消这次试听，还是想改期？',
             clarifications: appointmentChangeClarifications, referenceIds: [],
           }
-        } else if (guide?.task === 'trialPreparation') {
+        } else if (matchedGuide?.task === 'trialPreparation') {
           answer = await generateAnswer({ ...context, intent: 'trial_checklist' }, passages, undefined, signal)
-        } else if (guide) {
-          answer = generateGuidedAnswer(context, guide, passages)
+        } else if (matchedGuide) {
+          answer = generateGuidedAnswer(context, matchedGuide, passages)
         } else {
           answer = await generateAnswer(context, passages, answerModel, signal)
         }
-        if (route === 'business' && !guide && !askAppointmentChange && !answer.deliverable
+        if (route === 'business' && !matchedGuide && !askAppointmentChange && !answer.deliverable
           && answer.kind !== 'attachment_read' && answer.kind !== 'needs_verification' && isDraftRequest(context.question)) {
           const draft = businessDraft(context)
           if (draft) answer.steps.unshift(`给家长的回复草稿：${draft}`)
