@@ -44,18 +44,16 @@ export function createAcademicAgent(options: {
       if (knowledgeLoopEnabled && fixedBusiness && route !== 'social') route = 'business'
 
       let answer: AgentResult | undefined
-      let loopFellBack = false
-      if (options.model && knowledgeLoopEnabled && route !== 'social' && !direct && !fixedBusiness) {
-        answer = await runKnowledgeLoop({ ...options, model: options.model, input, context, signal, onPhase })
-        loopFellBack = answer === undefined
+      const model = options.model
+      if (model && knowledgeLoopEnabled && route !== 'social' && !direct && !fixedBusiness) {
+        answer = await runKnowledgeLoop({ ...options, model, input, context, signal, onPhase })
       }
-      const fallbackModel = loopFellBack ? undefined : options.model
       const usedKnowledgeLoop = answer !== undefined
       if (answer) {
         onPhase?.('composing')
       } else {
-        if (fallbackModel) {
-          const classified = await classifyRoute(context, route, fallbackModel, signal, {
+        if (model) {
+          const classified = await classifyRoute(context, route, model, signal, {
             hasAttachment: Boolean(attachment), hasGuide: Boolean(guide), hasChecklistTopic,
           })
           route = classified.route
@@ -70,10 +68,10 @@ export function createAcademicAgent(options: {
           passages = evidence.passages
           matchedGuide = evidence.matchedGuide
         }
-        const answerModel = passages.some(({ documentId }) => isTeamKnowledgeId(documentId)) ? undefined : fallbackModel
+        const answerModel = passages.some(({ documentId }) => isTeamKnowledgeId(documentId)) ? undefined : model
         onPhase?.('composing')
         if (route !== 'business') {
-          answer = await answerConversation(route, context, input, fallbackModel, signal)
+          answer = await answerConversation(route, context, input, model, signal)
         } else if (context.intent === 'actual_record') {
           answer = verificationAnswer(context.topicQuestion)
         } else if (observed && direct) {
@@ -106,8 +104,8 @@ export function createAcademicAgent(options: {
           ...(observed.mediaType.startsWith('image/') && sourceText ? { sourceText } : {}) }
       }
 
-      if (fallbackModel && !usedKnowledgeLoop && !(knowledgeLoopEnabled && fixedBusiness) && shouldComposeBusinessAnswer(result, context)) {
-        result = await composeBusinessAnswer(result, context, input.history, fallbackModel, signal)
+      if (model && !usedKnowledgeLoop && !(knowledgeLoopEnabled && fixedBusiness) && shouldComposeBusinessAnswer(result, context)) {
+        result = await composeBusinessAnswer(result, context, input.history, model, signal)
       } else if (result.kind !== 'conversation' && result.kind !== 'attachment_read') {
         result.conclusion = result.title
         if (result.steps.length && (!result.deliverable || (usedKnowledgeLoop && result.deliverable.kind === 'steps'))) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   readConversationModelPreferences,
   readLastModelConversation,
@@ -25,6 +25,10 @@ import {
   WorkbenchRequestError,
 } from "./workbenchApi";
 import type { AttachmentInfo, CitationReference, ConversationDetail, ConversationSummary, ModelCatalog, Run, RunAnswer } from "./workbenchApi";
+
+export function availableReplyModels(models: ModelCatalog["models"] | undefined) {
+  return models?.some(({ id }) => id !== "local-rules") ? models.filter(({ id }) => id !== "local-rules") : models;
+}
 
 export type DisplayAnswer = {
   id?: string;
@@ -171,8 +175,12 @@ export function useWorkbench(accountId?: string) {
   const modelPreference = serverId ? modelPreferences.get(serverId) : undefined;
   const temporary = Boolean(serverId && (selection.temporary || currentSend?.temporary || currentDetail?.temporary
     || historyEntry?.temporary || modelPreference?.temporary));
+  const availableModels = useMemo(() => availableReplyModels(modelCatalog?.models), [modelCatalog]);
   const preferredModelId = modelPreference?.modelId ?? modelCatalog?.defaultModelId;
-  const selectedModel = modelCatalog?.models.find((model) => model.id === preferredModelId);
+  // Existing runs keep their model ID. A saved local choice only affects the composer.
+  const selectedModelId = preferredModelId === "local-rules" && !availableModels?.some(({ id }) => id === "local-rules")
+    ? modelCatalog?.defaultModelId : preferredModelId;
+  const selectedModel = availableModels?.find(({ id }) => id === selectedModelId);
   const needsDetail = knownConversation && !currentDetail && !currentSend;
   const runningRunId = currentDetail?.exchanges.find(
     (exchange) => exchange.run.status === "running",
@@ -329,7 +337,7 @@ export function useWorkbench(accountId?: string) {
   }
 
   function selectModel(modelId: string) {
-    if (!serverId || !modelCatalog?.models.some((model) => model.id === modelId)) return;
+    if (!serverId || !availableModels?.some(({ id }) => id === modelId)) return;
     rememberModelPreference(serverId, { modelId, draft: !knownConversation, temporary });
   }
 
@@ -544,6 +552,7 @@ export function useWorkbench(accountId?: string) {
     connection,
     connectionError,
     modelCatalog,
+    availableModels,
     modelCatalogError,
     selectedModel,
     modelChoiceUnavailable: Boolean(modelCatalog && modelPreference && !selectedModel),

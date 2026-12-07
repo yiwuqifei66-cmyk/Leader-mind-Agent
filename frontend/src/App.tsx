@@ -638,7 +638,7 @@ export function App({ initialPreferences, accountId, accountName, onLogout }: {
                 {hasModelPicker && (
                   <ModelPicker
                     key={workbench.activeId}
-                    models={workbench.modelCatalog?.models}
+                    models={workbench.availableModels}
                     selectedId={workbench.selectedModel?.id}
                     label={modelLabel}
                     describedBy={modelHint ? 'composer-model-hint' : undefined}

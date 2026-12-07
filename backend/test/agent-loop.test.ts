@@ -270,11 +270,11 @@ for (const invalidAnswer of ['forged reference', 'notice in body'] as const) {
 }
 
 
-test('unused empty strings and arrays are accepted, and a unique observed document ID resolves to its reference', async (t) => {
+test('unused auxiliary fields are ignored, and a unique observed document ID resolves to its reference', async (t) => {
   const { model } = modelFor(({ catalog, observations }, turn) => turn === 1
-    ? { action: 'read_document', documentId: catalog[0]!.documentId, section: momentsSection, title: '', paragraphs: [] }
+    ? { action: 'read_document', documentId: catalog[0]!.documentId, section: momentsSection, campus: '武汉', format: 'online', title: '', paragraphs: [] }
     : { action: 'answer', kind: 'answered', title: '朋友圈发布建议', paragraphs: [copyText],
-      query: '', clarifications: [], referenceIds: [observations[0]!.documentId, observations[0]!.referenceId] })
+      query: '朋友圈运营', clarifications: [], referenceIds: [observations[0]!.documentId, observations[0]!.referenceId] })
   const app = fixture(t, model)
   app.knowledge.importMarkdown(markdown('team-moments', '1', momentsTitle, `## ${momentsSection}\n\n${momentsText}`))
   const { run } = await (await app.session()).ask('怎么准备朋友圈分享？')
@@ -300,9 +300,9 @@ for (const documentId of ['team-unobserved', momentsId]) {
   })
 }
 
-test('an unused action field still rejects substantive values and carries a safe diagnostic', async () => {
+test('an unknown action field is rejected with a safe diagnostic', async () => {
   const { model } = modelFor(() => ({
-    action: 'conversation', conversationMode: 'general', paragraphs: [copyText], documentId: 'unused-document',
+    action: 'conversation', conversationMode: 'general', paragraphs: [copyText], unknownField: 'unused-document',
   }))
   const agent = createAcademicAgent({ search: () => assert.fail('unexpected search'), catalog: () => [], model, chunkDelay: 0 })
   await assert.rejects(agent.generate({ runId: randomUUID(), question: '火星是什么颜色？', history: [] },
@@ -319,28 +319,28 @@ function paymentSample(store: KnowledgeStore) {
     '## 核对支付凭证、报名及排课',
     '资料性质：脱敏样例。\n关联痛点：P07。\n典型提问：凭证怎么核对？',
     '根据历史脱敏资料重写的沟通练习。元数据续句。\n使用话术前核对当前规则和系统记录。',
+    '【适用范围：报名】\n> ⚠️ 模拟资料\n| --- | :---: |',
     paymentText,
   ].join('\n\n')))
 }
 
-test('related catalog entries prevent payment and scheduling questions from skipping retrieval', async (t) => {
+test('a business lookup cannot end with a conversation or silently fall back to retrieved excerpts', async (t) => {
   const unsupportedText = '可以直接确认报名成功。'
   const { model, calls } = modelFor(({ observations }, turn) => {
     if (turn === 2) {
       assert.equal(observations[0]?.documentId, 'team-enrollment')
-      assert.doesNotMatch(observations[0]?.excerpt ?? '', /资料性质|关联痛点|典型提问|根据历史脱敏资料重写|使用话术前核对|元数据续句/u)
+      assert.doesNotMatch(observations[0]?.excerpt ?? '', /资料性质|关联痛点|典型提问|元数据续句|适用范围|⚠️|\| ---/u)
     }
     return { action: 'conversation', conversationMode: 'general', paragraphs: [unsupportedText] }
   })
   const app = fixture(t, model)
   paymentSample(app.knowledge)
-  const { run } = await (await app.session()).ask(paymentQuestion)
+  const { run, events } = await (await app.session()).ask('排课前如何核对支付凭证？')
   assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 2])
-  const answer = assertSeparated(run, sampleNotice)
-  assert.equal(answer.kind, 'answered')
-  assert.equal(answer.citations[0]?.documentId, 'team-enrollment')
-  assert.match(run.text, /支付记录和报名状态.*排课/su)
-  assert.ok(!run.text.includes(unsupportedText))
+  assert.equal(run.status, 'failed')
+  assert.equal(run.error?.code, 'INVALID_AGENT_RESULT')
+  assert.equal(run.text, '')
+  assert.doesNotMatch(events, /event: delta/u)
 })
 
 test('local rules filter imported team sample metadata and use business guides without a ranker', async (t) => {
@@ -355,7 +355,7 @@ test('local rules filter imported team sample metadata and use business guides w
     {
       id: 'team-enrollment-method', title: '发送报名方式', section: '发报名方式前确认报名信息',
       text: '- 顾问示例：好的。我先跟您确认课程、课时、上课时间和费用，确认后再发报名方式。',
-      question: '发报名方式之前，还要跟家长核对哪些信息？', expected: /课程.*课时.*上课时间.*费用.*确认后再发报名方式/u,
+      question: '发报名方式之前，还要跟家长核对哪些信息？', expected: /课程.*课时.*上课时间.*费用.*确认后，再发报名方式/su,
     },
     {
       id: 'team-reschedule', title: '试听改约', section: '试听时间冲突与改约',
@@ -371,7 +371,9 @@ test('local rules filter imported team sample metadata and use business guides w
   const { run: payment } = await (await app.session()).ask(paymentQuestion)
   const paymentAnswer = assertSeparated(payment, sampleNotice)
   assert.equal(paymentAnswer.citations[0]?.documentId, 'team-enrollment')
-  assert.match(payment.text, /支付记录和报名状态.*排课/su)
+  assert.match(payment.text, /支付记录.*报名状态.*排课/su)
+  assert.equal(paymentAnswer.steps.length, 3)
+  assert.doesNotMatch(payment.text, /我收到了|我会|适用范围|⚠️|\|/u)
   assert.doesNotMatch(paymentAnswer.deliverable?.text ?? '', /资料性质|关联痛点|典型提问|根据历史脱敏资料重写|使用话术前核对|元数据续句/u)
 
   for (const { id, firstQuestion, question, expected } of cases) {
@@ -383,6 +385,57 @@ test('local rules filter imported team sample metadata and use business guides w
     assert.equal(answer.citations[0]?.documentId, id)
     assert.match(answer.deliverable?.text ?? '', expected)
     assert.doesNotMatch(run.text, /公司税号|\|/u)
+  }
+})
+
+test('fixed workflow questions and paraphrases return cited checklists without calling the model', async (t) => {
+  const { model } = modelFor(() => assert.fail('fixed business checklists must bypass the model'))
+  const app = fixture(t, model)
+  paymentSample(app.knowledge)
+  const cases = [
+    {
+      id: 'team-enrollment-method', section: '发报名方式前确认报名信息',
+      text: '- 顾问示例：好的。我先跟您确认课程、课时、上课时间和费用，确认后再发报名方式。',
+      questions: ['家长试听后想报名，发报名方式之前还要核对哪些信息？', '发报名链接前先和他对哪些信息？'],
+      steps: [/课程/u, /课时/u, /上课时间/u, /费用.*再发报名方式/u],
+    },
+    {
+      id: 'team-enrollment', section: '', text: '',
+      questions: ['家长发来付款截图，教务确认报名和排课前要核实哪几项？', '家长给了一张付款截图，教务接下来怎么核对缴费、报名和排课？'],
+      steps: [/系统支付记录/u, /报名状态/u, /单独核对排课/u],
+    },
+    {
+      id: 'team-morning', section: '晨读交接',
+      text: '系统漏登时，核对报名记录、签到记录和带读人，缺项交经办岗位补证。',
+      questions: ['晨读交接时遇到系统漏登记，一般按哪三项记录核对？', '晨读交接发现登记漏了，应该核对哪三项？'],
+      steps: [/报名记录/u, /签到记录/u, /带读人.*经办岗位补证/u],
+    },
+    {
+      id: 'team-training', section: '独立开展咨询审核的条件',
+      text: '后备教务先参加带教，再做完整模拟演练，通过后可以独立开展咨询审核。',
+      questions: ['新来的教务，在独立做咨询审核之前要经过哪两步？', '新教务想自己做咨询审核，得先参加什么训练才能上手？'],
+      steps: [/参加.*带教/u, /通过.*完整.*模拟演练/u],
+    },
+    {
+      id: 'team-cancel', section: '试听改期或取消',
+      text: '若明确取消，先回复家长这次不参加，再对照预约记录更新取消状态。',
+      questions: ['家长要取消试听，我应该怎么处理？'],
+      steps: [/回复家长.*不参加.*再约/u, /试听预约记录.*更新为取消/u],
+    },
+  ]
+  for (const { id, section, text, questions, steps } of cases) {
+    if (text) app.knowledge.importMarkdown(markdown(id, '1', section, `## ${section}\n\n${text}`))
+    for (const question of questions) {
+      const { run } = await (await app.session()).ask(question)
+      assert.equal(run.status, 'completed', question)
+      const answer = assertSeparated(run, sampleNotice)
+      assert.equal(answer.kind, 'answered', question)
+      assert.equal(answer.deliverable?.kind, 'steps', question)
+      assert.equal(answer.steps.length, steps.length, question)
+      assert.equal(answer.citations[0]?.documentId, id, question)
+      steps.forEach((pattern, index) => assert.match(answer.steps[index] ?? '', pattern, question))
+      assert.doesNotMatch(answer.deliverable?.text ?? '', /好的。|可以。|我收到了/u)
+    }
   }
 })
 
@@ -411,26 +464,48 @@ test('an unrelated conversation gets natural paragraphs and preserves recent con
   ])
 })
 
-test('invalid structured model output falls back without streaming model content', async (t) => {
-  const { model, calls } = modelFor(() => { throw new ModelOutputError('Invalid test response') })
+test('two invalid first-round model outputs fail without streaming a local-rules reply', async (t) => {
+  const { model, calls } = modelFor(() => { throw new ModelOutputError('<｜DSML｜test>') })
   const app = fixture(t, model)
   moments(app.knowledge)
-  const { run } = await (await app.session()).ask('为什么火星有两颗卫星？')
-  assert.equal(run.status, 'completed')
-  assert.equal(calls.length, 1)
-  assert.deepEqual(run.answer?.citations, [])
-  assert.doesNotMatch(run.text, /Invalid test response/u)
+  const { run, events } = await (await app.session()).ask('为什么火星有两颗卫星？')
+  assert.equal(run.status, 'failed')
+  assert.equal(run.error?.code, 'INVALID_AGENT_RESULT')
+  assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 3])
+  assert.equal(run.answer, undefined)
+  assert.equal(run.text, '')
+  assert.doesNotMatch(events, /event: delta|当前选的是本地规则模式|DSML/u)
 })
 
-test('an attempted fourth tool call falls back without performing it', async (t) => {
+test('first-round decode failure retries once and allows a general greeting draft without references', async (t) => {
+  const draft = '新学期好！愿你带着好奇和勇气，迎接每一个新的开始。'
+  const { model, calls } = modelFor(({ observations }, turn) => {
+    assert.deepEqual(observations, [])
+    if (turn === 1) throw new ModelOutputError('<｜DSML｜test>')
+    return { action: 'conversation', conversationMode: 'draft', paragraphs: [draft] }
+  })
+  const app = fixture(t, model)
+  moments(app.knowledge)
+  const { run } = await (await app.session()).ask('写一段亲切的开学问候')
+  assert.equal(run.status, 'completed')
+  assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 3])
+  assert.equal(run.answer?.conversationMode, 'draft')
+  assert.deepEqual(run.answer?.citations, [])
+  assert.equal(run.text, draft)
+})
+
+test('an attempted fourth tool call fails without performing it or streaming a reply', async (t) => {
   const queries = ['quartzspaceship', 'seaglassunicorn', 'marmalonboot', '班级课堂观察故事']
   const { model, calls } = modelFor((_input, turn) => ({ action: 'search_knowledge', query: queries[turn - 1] }))
   const app = fixture(t, model)
   moments(app.knowledge)
-  const { run } = await (await app.session()).ask('分享稿怎么开头？')
-  assert.equal(run.status, 'completed')
+  const { run, events } = await (await app.session()).ask('分享稿怎么开头？')
+  assert.equal(run.status, 'failed')
+  assert.equal(run.error?.code, 'INVALID_AGENT_RESULT')
   assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 2, 1, 0])
-  assert.deepEqual(run.answer?.citations, [])
+  assert.equal(run.answer, undefined)
+  assert.equal(run.text, '')
+  assert.doesNotMatch(events, /event: delta|当前选的是本地规则模式/u)
   assert.deepEqual(app.references(run.id), [], 'the fourth query would have matched the document')
 })
 
@@ -478,6 +553,46 @@ test('replacing a retrieved version during the model call blocks its answer befo
   assert.equal(app.references(run.id)[0]?.published, 0)
 })
 
+test('two invalid terminal outputs fail without streaming retrieved text', async (t) => {
+  const { model, calls } = modelFor(({ catalog }, turn) => {
+    if (turn === 1) return { action: 'read_document', documentId: catalog[0]!.documentId, section: momentsSection }
+    throw new ModelOutputError('Truncated terminal JSON')
+  })
+  const app = fixture(t, model)
+  moments(app.knowledge)
+  const { run, events } = await (await app.session()).ask('怎么准备朋友圈分享？')
+  assert.equal(run.status, 'failed')
+  assert.equal(run.error?.code, 'INVALID_AGENT_RESULT')
+  assert.equal(run.text, '')
+  assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 2, 2])
+  assert.equal(calls[2]?.observations[0]?.referenceId, calls[1]?.observations[0]?.referenceId)
+  assert.ok(app.references(run.id).length > 0)
+  assert.ok(app.references(run.id).every(({ published }) => published === 0))
+  assert.doesNotMatch(events, /event: delta|当前选的是本地规则模式/u)
+})
+
+test('a specific refund case asks the stage and only includes refund preparation', async (t) => {
+  const { model } = modelFor(() => assert.fail('a specific refund case must bypass the model'))
+  const app = fixture(t, model)
+  app.knowledge.importMarkdown(markdown('team-refund-case', '1', '退费申请材料与审批', [
+    '## 退费申请材料',
+    '【适用范围：教务】\n> ⚠️ 旧版资料\n| --- | :---: |',
+    '核对退费申请书和支付凭证。',
+    '核对乐捐金额及调换名单。',
+    '准备营业执照和资质材料。',
+    '## 排班与晨读记录',
+    '核对晨读签到记录和带读人。',
+  ].join('\n\n')))
+  const { run } = await (await app.session()).ask('这个学员能不能退费？')
+  assert.equal(run.status, 'completed')
+  const answer = assertSeparated(run, sampleNotice)
+  assert.equal(answer.kind, 'needs_more_info')
+  assert.match(answer.followUp ?? '', /已经提交申请了吗/u)
+  assert.deepEqual(answer.clarifications?.map(({ label }) => label), ['还没提交', '已经提交'])
+  assert.match(answer.deliverable?.text ?? '', /退费申请书和支付凭证/u)
+  assert.doesNotMatch(answer.deliverable?.text ?? '', /适用范围|⚠️|\||乐捐|营业执照|资质材料|晨读签到/u)
+})
+
 test('configured models and a populated catalog preserve fixed social, checklist and actual-record paths', async (t) => {
   const { model, calls } = modelFor(() => assert.fail('fixed paths must skip the autonomous loop'))
   const app = fixture(t, model)
@@ -515,7 +630,7 @@ test('review relation questions return a clean two-item checklist with a campus 
   assert.deepEqual(calls, [])
 })
 
-test('terminal model output error after observing passages retries once before failing', async (t) => {
+test('terminal model output error after observing passages retries once and succeeds', async (t) => {
   let attempts = 0
   const { model } = modelFor(({ catalog, observations }) => {
     attempts += 1

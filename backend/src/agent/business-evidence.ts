@@ -22,6 +22,12 @@ const guides = {
     text: /课时.*费用/u,
     title: '发报名方式前先核对',
   },
+  paymentCheck: {
+    query: '凭证 报名 排课 核对支付记录 报名状态',
+    section: /(?:凭证|支付|付款|报名).*(?:报名|排课)/u,
+    text: /(?:支付|付款|缴费).{0,10}记录[\s\S]*报名状态[\s\S]*排课/u,
+    title: '分别核对支付、报名和排课',
+  },
   classOutcome: {
     query: '不确定课堂效果 评估适配 观察表现 最希望看到什么变化 试听后反馈',
     section: /课堂效果|评估适配|(?:质疑|担心|不确定).{0,10}(?:效果|成效)/u,
@@ -86,8 +92,11 @@ export function businessEvidenceGuide(context: AgentContext): BusinessEvidenceGu
   } else if (/家长/u.test(question) && /效果|成效|学了.{0,8}(?:有用|管用)/u.test(question)
     && /回复?|怎么.{0,10}说|话术|直接发/u.test(question)) {
     task = 'classOutcome'
-  } else if (/报名方式|报名链接/u.test(question) && /核对|确认|先对/u.test(question)) {
+  } else if (/报名方式|报名链接/u.test(question) && /核对|确认|先对|先.{0,8}对(?:哪|一|下)/u.test(question)) {
     task = 'enrollmentCheck'
+  } else if (/凭证|支付|付款|缴费/u.test(question) && /报名/u.test(question) && /排课/u.test(question)
+    && /核对|核实|确认|查|哪些|哪几/u.test(question)) {
+    task = 'paymentCheck'
   } else if ((intent === 'method' || intent === 'trial_checklist') && scene === 'trial'
     && (isTrialPreparationRequest(question) || (/(?:试听|试课)(?:预约)?(?:之?前)|(?:预约|安排).{0,12}(?:试听|试课)/u.test(question)
       && /核对|准备|确认|清单|核对表/u.test(question)))) {
@@ -123,13 +132,30 @@ export function businessWorkflowEvidence(
     const item = lineEvidence(passage, /学习意愿.*顾虑.*邀请.*场次/u)
     if (!item) return []
     return [
-      { ...item, displayText: '咨询审核：重点核对学员的学习意愿、学习目标、已有基础与主要顾虑，记清已说明的课程信息和待核实事项。' },
+      { ...item, displayText: '咨询审核：重点核对学员的学习意愿、学习目标、已有基础与主要顾虑，记清已说明的课程信息和需要补充的问题。' },
       { ...item, displayText: '公开课审核：重点核对公开课邀请、试听场次与预约安排，确认是否满足进场试听条件。' },
     ]
   }
   if (guide.task === 'enrollmentCheck') {
     const item = lineEvidence(passage, /课程.*课时.*上课时间.*费用/u)
-    return item ? [{ ...item, displayText: item.quote.replace(/^[-*]\s*顾问示例[：:]\s*(?:好的。)?/u, '') }] : []
+    if (!item) return []
+    return [
+      { ...item, displayText: '确认家长选的课程。' },
+      { ...item, displayText: '确认报名课时。' },
+      { ...item, displayText: '确认上课时间。' },
+      { ...item, displayText: '确认费用。四项都确认后，再发报名方式。' },
+    ]
+  }
+  if (guide.task === 'paymentCheck') {
+    const payment = lineEvidence(passage, /(?:支付|付款|缴费).{0,10}记录/u)
+    const enrollment = lineEvidence(passage, /报名状态/u)
+    const schedule = lineEvidence(passage, /排课/u)
+    if (!payment || !enrollment || !schedule) return []
+    return [
+      { ...payment, displayText: '核对系统支付记录，看是否与家长提供的凭证一致。' },
+      { ...enrollment, displayText: '查看报名记录，确认报名状态。' },
+      { ...schedule, displayText: '单独核对排课记录，排课时间需单独确认，确认是否已排课及上课时间。' },
+    ]
   }
   if (guide.task === 'classOutcome') {
     const question = lineEvidence(passage, /顾问示例[：:].*(?:什么变化|更愿意表达)/u)
@@ -148,15 +174,28 @@ export function businessWorkflowEvidence(
   }
   if (guide.task === 'cancel') {
     const step = lineEvidence(passage, /若明确取消|这次不参加/u)
-    return step ? [{ ...step, displayText: '可以回复家长「收到，我先记下这次不参加。以后您想再约，发我方便的时间就好。」取消状态按预约记录核对。' }] : []
+    if (!step) return []
+    return [
+      { ...step, displayText: '回复家长「收到，我先记下这次不参加。以后您想再约，发我方便的时间就好。」' },
+      { ...step, displayText: '对照试听预约记录找到对应场次，更新为取消。' },
+    ]
   }
   if (guide.task === 'morningHandoff') {
     const step = lineEvidence(passage, /报名记录.*签到.*带读人/u)
-    return step ? [{ ...step, displayText: '先核对报名记录、签到记录和带读人三项。哪项对不上，就找对应经办岗位补证。' }] : []
+    if (!step) return []
+    return [
+      { ...step, displayText: '核对晨读报名记录。' },
+      { ...step, displayText: '核对当天的签到记录。' },
+      { ...step, displayText: '核对当次带读人。任何一项缺失或对不上，就找对应经办岗位补证。' },
+    ]
   }
   if (guide.task === 'independentTraining') {
     const step = lineEvidence(passage, /带教.*模拟演练.*通过/u)
-    return step ? [step] : []
+    if (!step) return []
+    return [
+      { ...step, displayText: '先参加教务带教。' },
+      { ...step, displayText: '完成并通过一次完整的模拟演练，通过后再独立开展咨询审核。' },
+    ]
   }
   return []
 }

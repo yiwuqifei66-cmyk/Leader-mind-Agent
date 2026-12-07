@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { tsImport } from 'tsx/esm/api'
 import { createActionDraft, createExperienceCandidate } from '../src/actionDraft.ts'
 import { formatReplyForCopy, pendingClarification } from '../src/dialoguePresentation.ts'
-import { updateRun } from '../src/useWorkbench.ts'
+import { availableReplyModels, updateRun } from '../src/useWorkbench.ts'
 import type { DisplayAnswer, DisplayExchange } from '../src/useWorkbench.ts'
 import { mergeRunTrace, subscribeRun } from '../src/workbenchApi.ts'
 import type { Run, RunTraceStep } from '../src/workbenchApi.ts'
@@ -30,6 +30,16 @@ function renderExchange(exchange: DisplayExchange, streamingText = '') {
 const at = '2026-11-30T04:00:00Z'
 const retrieval: RunTraceStep = { stepIndex: 1, phase: 'retrieving', at }
 const composing: RunTraceStep = { stepIndex: 2, phase: 'composing', at }
+
+test('the model picker only offers local rules when no configured model is available', () => {
+  const local = { id: 'local-rules', label: '本地规则' }
+  const flash = { id: 'deepseek-flash', label: 'DeepSeek Flash', supportsImage: true as const }
+  const pro = { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' }
+  assert.deepEqual(availableReplyModels([local, flash, pro]), [flash, pro])
+  assert.deepEqual(availableReplyModels([local]), [local])
+  assert.deepEqual(availableReplyModels([]), [])
+  assert.equal(availableReplyModels(undefined), undefined)
+})
 
 test('trace events keep the text stream open until a final reply', (context) => {
   class TestEventSource extends EventTarget {

@@ -36,6 +36,7 @@ const answerSchema = {
 export const sampleNotice = '以上依据含脱敏演示资料，办理时以教务确认的现行口径为准。'
 export const personalNotice = '以上含个人资料，仅供工作准备参考。'
 const noEvidenceStep = '现有资料无法确认这项教务处理办法。请补充相关场景，或向负责教务核实现行口径。'
+const formattingMetadata = /^(?:【适用范围[：:].*?】|>\s*⚠️?|\|[\s:|-]+\|$)/u
 const sampleMetadata = /^(?:资料性质[：:]|关联痛点[：:]|典型提问[：:]|原始证据定位[：:]|线索[：:]|根据历史脱敏资料重写|使用话术前核对当前规则|这是从业务台账整理|[-*]\s*家长[：:]|[-*]\s*顾问示例[：:]\s*我收到了[。！]?$)/u
 
 export function isTeamKnowledgeId(documentId: string): boolean {
@@ -43,8 +44,11 @@ export function isTeamKnowledgeId(documentId: string): boolean {
 }
 
 export function withoutTeamSampleMetadata(hit: SearchMatch): SearchMatch {
-  if (hit.status !== 'sample' || !isTeamKnowledgeId(hit.documentId)) return hit
-  const text = hit.text.split('\n').map((line) => sampleMetadata.test(line.trim()) ? '' : line).join('\n')
+  const isTeamSample = hit.status === 'sample' && isTeamKnowledgeId(hit.documentId)
+  const text = hit.text.split('\n').map((line) => {
+    const trimmed = line.trim()
+    return formattingMetadata.test(trimmed) || (isTeamSample && sampleMetadata.test(trimmed)) ? '' : line
+  }).join('\n')
   return { ...hit, text }
 }
 
@@ -120,7 +124,12 @@ function makeAnswer(
   const referenceIds = [...new Set(evidence.map((step) => step.referenceId))]
   const steps = [...new Set(evidence.map((step) => step.displayText ?? step.quote)), ...notes]
   const notices = noticesForReferences(passages, referenceIds)
-  const excerpts = evidence.map(({ referenceId, quote }) => ({ referenceId, quote }))
+  const excerpts: EvidenceStep[] = []
+  for (const { referenceId, quote } of evidence) {
+    if (!excerpts.some((excerpt) => excerpt.referenceId === referenceId && excerpt.quote === quote)) {
+      excerpts.push({ referenceId, quote })
+    }
+  }
   return { kind, title, steps, referenceIds, ...(excerpts.length ? { excerpts } : {}), ...(notices.length ? { notices } : {}) }
 }
 
@@ -200,8 +209,17 @@ function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], prepara
 }
 
 function refundCaseAnswer(context: AgentContext, passages: SearchMatch[], candidates: EvidenceStep[]): AgentResult {
-  const preparation = candidates.filter(({ quote }) => /核对|准备|查验|查看|记录|询问|收集/u.test(quote)
-    && !/到账|应退|可退|不可退|能退|不能退|不予退|无需审批|允许退|退费比例|承诺/u.test(quote)).slice(0, 4)
+  const refundTopic = /退款|退费/u
+  const sources = new Map(passages.map((hit) => [hit.referenceId, hit]))
+  const preparation = candidates.filter(({ referenceId, quote }) => {
+    if (!/核对|准备|查验|查看|记录|询问|收集/u.test(quote)
+      || /乐捐|营业执照|资质材料|到账|应退|可退|不可退|能退|不能退|不予退|无需审批|允许退|退费比例|承诺/u.test(quote)) {
+      return false
+    }
+    const source = sources.get(referenceId)
+    return refundTopic.test(quote) || refundTopic.test(source?.section ?? '')
+      || (refundTopic.test(source?.title ?? '') && /申请[书表]|协议|付款|支付|订单|审批|课时|缴费|转账|合同/u.test(quote))
+  }).slice(0, 2)
   if (context.refundStage || context.cannotSupplyDetails) {
     const nextStep = context.refundStage === 'submitted'
       ? '既然已经提交，先请负责岗位核对申请、审批和处理记录，再确认能否答复家长。'
