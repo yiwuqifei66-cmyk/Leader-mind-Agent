@@ -125,6 +125,14 @@ export function AccountGate() {
             </svg>
             Leader 智能体
           </div>
+          <div className="leader-entry-copy">
+            <p>教务工作台</p>
+            <ul>
+              <li>答复附原文引用，可逐条核对来源</li>
+              <li>上传的个人资料仅本人可见</li>
+              <li>对话与个人记忆按账号保存，换设备也能接着用</li>
+            </ul>
+          </div>
         </div>
         <div className="leader-auth-panel">
           {state ? <AccountForm legacyAvailable={state.legacyAvailable} authenticate={authenticate} /> : (

@@ -22,13 +22,57 @@
 }
 
 .leader-entry-art {
+  position: relative;
   display: flex;
   align-items: flex-start;
   min-width: 0;
   padding: 39px 42px;
   color: #fff;
   background: linear-gradient(150deg, #1818598a, transparent 46%),
-    #4c48a4 url("./assets/login-artwork.jpg") center / cover no-repeat;
+    #4c48a4 url("/login-artwork.jpg") center / cover no-repeat;
+}
+
+.leader-entry-copy {
+  position: absolute;
+  right: 42px;
+  bottom: 42px;
+  left: 42px;
+  max-width: 340px;
+}
+
+.leader-entry-copy p {
+  margin: 0 0 12px;
+  color: #c9cdf7;
+  font-size: 13px;
+  font-weight: 640;
+  letter-spacing: 0.08em;
+}
+
+.leader-entry-copy ul {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.leader-entry-copy li {
+  padding-left: 16px;
+  position: relative;
+  color: #eef0ff;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.leader-entry-copy li::before {
+  position: absolute;
+  top: 9px;
+  left: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9b96ff;
+  content: "";
 }
 
 .leader-entry-brand {
@@ -205,5 +249,6 @@
   .leader-entry { padding: 16px; }
   .leader-entry-shell { grid-template-columns: 1fr; min-height: auto; border-radius: 20px; }
   .leader-entry-art { min-height: 145px; padding: 24px; background-position: center 44%; }
+  .leader-entry-copy { display: none; }
   .leader-auth-panel { padding: 32px 24px; }
 }

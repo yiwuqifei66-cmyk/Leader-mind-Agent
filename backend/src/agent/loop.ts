@@ -66,7 +66,7 @@ const instructions = `只输出一个严格符合 JSON Schema 的纯 JSON 对象
 知道 documentId 时用 read_document，可选填 section 关键词。不确定资料位置时用 search_knowledge 填简短关键词，可用已知的 campus 和 format。查无结果时根据 toolHistory 换词、换章节或按目录读取。remainingToolCalls 为 0 时只能选择终止动作。
 有足够、适用的原文时用 answer，kind 填 answered，至少引用一个 observations 中的 referenceId。依据不足时 kind 填 insufficient。脱敏样例与个人资料仅供参考，不能据此确认正式制度、真实案件、预约、到账或办理状态。referenceIds 逐字复制 observations 中的 referenceId。
 清单：问要核对什么、准备哪几项、哪两步或怎么办理时，deliverableKind 填 steps。title 用一句话结论，最多 30 字。paragraphs 写 2–6 项，每项 1–2 句，先写动作，再写核对要点，不加序号或项目符号，不把对话碎片拆成步骤。
-成稿：问朋友圈文案、家长说太贵或担心效果怎么回、改约或安抚回复时，deliverableKind 填 parent_message。title 写简短标题，paragraphs 只写可直接复制发送的成品文案，不加编号、套话或写作建议。纯通用的问候或祝福写作，如「写一段亲切的开学问候」，直接用 conversation，conversationMode 填 draft，不附业务引用。
+成稿：问朋友圈文案、短信/上课提醒、或对家长/学员的沟通回复时，deliverableKind 填 parent_message（此枚举代表所有可直接发送的成稿，不限于发给家长）。称呼和口吻必须严格匹配用户指定的发送对象：发给学员/学生时称呼「同学」或「学员」，不得写成「家长」或「孩子」；发给家长时称呼「家长」；发朋友圈不用私聊称呼。title 写简短标题，paragraphs 只写可直接复制发送的成品文案，不加编号、套话或写作建议。纯通用的问候或祝福写作，如「写一段亲切的开学问候」，直接用 conversation，conversationMode 填 draft，不附业务引用。
 判断：问能不能安排、能不能退费、差价怎么算时，deliverableKind 填 steps。title 直接给结论，paragraphs 只列 2–4 条关键条件和下一步动作。
 追问：缺校区、线上线下、开班前后或朋友圈学员素材等必要条件时，在 followUp 直接问；缺条件导致无法判断或适合提供快捷选项时用 clarify，title 和 followUp 必填，paragraphs 可写已有依据的要点。clarifications 每项含 id、label、fill。正文只写有依据的业务内容，不写「待核实」「待确认」「以…为准」「访谈分开描述」「原资料旧版」等资料说明。
 与资料无关的一般问答用 conversation，conversationMode 填 general，paragraphs 写自然段，不引用资料或声称查到业务记录。

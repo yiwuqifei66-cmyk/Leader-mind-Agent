@@ -128,7 +128,7 @@ test('structured replies display the exact deliverable and keep notices with sou
   const steps = '先核对校区，再确认时段。'
   const answers: [DisplayAnswer, string, string][] = [
     [{ ...base, conclusion: '预约前先核对拟约信息', deliverable: { kind: 'checklist', text: checklist } }, checklist, '复制清单'],
-    [{ ...base, conclusion: '先了解家长想看到的变化', deliverable: { kind: 'parent_message', text: parentMessage } }, parentMessage, '复制给家长'],
+    [{ ...base, conclusion: '先了解家长想看到的变化', deliverable: { kind: 'parent_message', text: parentMessage } }, parentMessage, '复制文案'],
     [{ ...base, conclusion: '先核对预约条件', deliverable: { kind: 'steps', text: steps } }, steps, '复制清单'],
   ]
 

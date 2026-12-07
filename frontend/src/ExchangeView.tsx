@@ -61,7 +61,7 @@ export function ExchangeView({
   const deliverable = structuredAnswer?.deliverable
   const steps = sections?.steps ?? []
   const useNumberedSteps = !deliverable || (deliverable.kind === 'steps' && steps.join('\n') === deliverable.text)
-  const copyLabel = deliverable?.kind === 'parent_message' ? '复制给家长'
+  const copyLabel = deliverable?.kind === 'parent_message' ? '复制文案'
     : answer?.kind === 'conversation' ? '复制回答' : undefined
   const card = running || failed || Boolean(structuredAnswer)
   const completedAnswer = status === 'completed' ? answer : undefined
