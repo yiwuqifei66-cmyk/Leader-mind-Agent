@@ -102,6 +102,12 @@ type AcceptedMessage = { messageId: string; runId: string };
 type Delta = { sequence: number; text: string };
 
 const jsonHeaders = { Accept: "application/json", "Content-Type": "application/json" };
+export const authenticationRequiredEvent = "leader-workbench-authentication-required";
+let requestAccount: string | undefined;
+
+export function setRequestAccount(accountId: string | undefined) {
+  requestAccount = accountId;
+}
 
 export class WorkbenchRequestError extends Error {
   constructor(readonly code: string | undefined, message: string) {
@@ -110,9 +116,15 @@ export class WorkbenchRequestError extends Error {
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, { credentials: "same-origin", ...init });
+  const account = path.startsWith("/api/auth/") ? undefined : requestAccount;
+  const headers = new Headers(init?.headers);
+  if (account) headers.set("X-Workbench-Account", account);
+  const response = await fetch(path, { credentials: "same-origin", ...init, headers });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+    if (account && account === requestAccount && body?.error?.code === "AUTH_REQUIRED") {
+      window.dispatchEvent(new Event(authenticationRequiredEvent));
+    }
     throw new WorkbenchRequestError(body?.error?.code, body?.error?.message || "工作台服务暂时无法响应，请稍后重试。");
   }
   if (response.status === 204) return undefined as T;

@@ -124,10 +124,6 @@ export class WorkbenchStore {
     this.removeExpiredAttachments()
   }
 
-  hasSession(id: string): boolean {
-    return Boolean(this.db.prepare('SELECT 1 FROM sessions WHERE id = ?').get(id))
-  }
-
   createSession(id: string): void {
     this.db.prepare('INSERT INTO sessions (id) VALUES (?)').run(id)
   }

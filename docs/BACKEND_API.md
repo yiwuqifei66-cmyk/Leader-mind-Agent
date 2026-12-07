@@ -12,11 +12,15 @@
 
 ## 浏览器接口
 
-普通请求与响应使用 JSON。附件传输使用原始字节，流式回复使用 `text/event-stream`。浏览器先建立本地会话，之后带上服务端设置的 HttpOnly `leader_session` cookie。查询不到记录或记录属于其他会话时返回 `404`。
+普通请求与响应使用 JSON。附件传输使用原始字节，流式回复使用 `text/event-stream`。浏览器使用独立账号登录，服务端设置 HttpOnly `leader_account_session` Cookie。工作台请求携带 `X-Workbench-Account` 时，服务端也验证当前登录账号与该值一致。未登录或账号已切换时返回 `401 AUTH_REQUIRED`，已登录但记录无权访问时返回 `404`。
 
 | 方法与路径 | 请求及响应 |
 | --- | --- |
-| `POST /api/workbench/session` | 建立会话，返回 `{"ok":true}`。 |
+| `GET /api/auth/me` | 返回 `{authenticationRequired,user,legacyAvailable}`，其中 `user` 为 `{id,username}` 或 `null`。 |
+| `POST /api/auth/register` | 传 `{username,password,claimLegacy?}`，成功返回 `201` 和当前账号状态。仅在明确选择且浏览器仍持有效匿名 Cookie 时关联旧资料。 |
+| `POST /api/auth/login` | 传 `{username,password}`，成功后返回当前账号状态并签发新会话。 |
+| `POST /api/auth/logout` | 撤销当前登录会话并清除 Cookie，返回退出后的账号状态。 |
+| `POST /api/workbench/session` | 验证当前登录会话，返回 `{"ok":true}`。 |
 | `GET /api/workbench/models` | 返回 `{models:[{id,label,supportsImage?}],defaultModelId}`。只列可用模型，不含地址或密钥。 |
 | `GET /api/conversations` | 返回 `conversations` 数组，每项包含 `id`、`title` 和 `updatedAt`。仅列出已有消息的对话。 |
 | `POST /api/conversations` | 传 `{"id":"<客户端生成的 UUID>"}`，返回对话详情，初始 `exchanges` 为空数组。 |

@@ -1,8 +1,9 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import cookie from '@fastify/cookie'
 import Fastify, { LogController } from 'fastify'
-import type { FastifyRequest } from 'fastify'
+import type { FastifyReply, FastifyRequest } from 'fastify'
+import { AccountAuth, accountCookie, accountSessionSeconds, legacyCookie, sessionDigest } from './account-auth.js'
 import type { ModelClient } from './agent/model-client.js'
 import { extractPersonalMemory } from './agent/memory-extraction.js'
 import { imageLimit, validateAttachment } from './attachment.js'
@@ -17,19 +18,8 @@ import { RunService } from './run-service.js'
 import { isLinkedKnowledgeId, type TeamKnowledge } from './team-knowledge.js'
 import { notFound, WorkbenchStore } from './workbench-store.js'
 
-const sessionCookie = 'leader_session'
 const validUuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
 const validIdentifier = /^[a-z\d][a-z\d._-]{0,79}$/i
-
-function sessionId(token: string): string {
-  return createHash('sha256').update(token).digest('hex')
-}
-
-function requireSession(request: FastifyRequest, store: WorkbenchStore): string {
-  const token = request.cookies[sessionCookie]
-  if (!token || !store.hasSession(sessionId(token))) throw notFound()
-  return sessionId(token)
-}
 
 function badInput(label: string): RequestError {
   return new RequestError(400, 'INVALID_INPUT', `${label}无效或缺失。`)
@@ -84,7 +74,7 @@ function sameOrigin(request: FastifyRequest): boolean {
   if (request.headers['sec-fetch-site'] === 'cross-site') return false
   const origin = request.headers.origin
   if (!origin) return true
-  if (origin === `http://${request.headers.host}`) return true
+  if (origin === `${request.protocol}://${request.headers.host}`) return true
   // Vite may forward a backend Host while the browser origin remains its local port.
   return (request.headers.host === '127.0.0.1:3001' || request.headers.host === 'localhost:3001')
     && (origin === 'http://127.0.0.1:5173' || origin === 'http://localhost:5173')
@@ -107,6 +97,7 @@ export interface AppOptions {
   logger?: boolean
   memoryExtractor?: MemoryExtractor
   teamKnowledge?: TeamKnowledge
+  accountLogin?: boolean
 }
 
 export function createApp(options: AppOptions = {}) {
@@ -148,6 +139,30 @@ export function createApp(options: AppOptions = {}) {
     },
   }
   const store = new WorkbenchStore(db)
+  const accounts = new AccountAuth(db)
+  const authenticationRequired = options.accountLogin ?? false
+
+  function requireSession(request: FastifyRequest): string {
+    if (authenticationRequired) {
+      const session = accounts.current(request.cookies[accountCookie])
+      const expectedAccount = request.headers['x-workbench-account']
+      if (session && (expectedAccount === undefined || expectedAccount === session.user.id)) return session.ownerId
+      throw new RequestError(401, 'AUTH_REQUIRED', '请先登录工作台。')
+    }
+    const owner = accounts.legacyOwner(request.cookies[legacyCookie])
+    if (!owner) throw notFound()
+    return owner
+  }
+
+  function accountState(request: FastifyRequest) {
+    const user = authenticationRequired ? accounts.current(request.cookies[accountCookie])?.user ?? null : null
+    return { authenticationRequired, user, legacyAvailable: !user && authenticationRequired
+      && Boolean(accounts.legacyOwner(request.cookies[legacyCookie])) }
+  }
+
+  function accountCookieOptions(request: FastifyRequest) {
+    return { path: '/api', httpOnly: true, sameSite: 'strict' as const, secure: request.protocol === 'https' }
+  }
   const personalKnowledge = new PersonalKnowledge(db, localKnowledge)
   const models = options.models ?? new ModelCatalog(options.model
     ? [{ id: 'configured', label: '已配置模型', client: options.model }]
@@ -166,7 +181,15 @@ export function createApp(options: AppOptions = {}) {
     },
   })
   const agentToken = (options.agentToken ?? process.env.WORKBENCH_AGENT_TOKEN)?.trim()
-  const openStreams = new Set<() => void>()
+  const openStreams = new Map<() => void, string | undefined>()
+
+  function closeAccountStreams(token: string | undefined) {
+    if (!token) return
+    const digest = sessionDigest(token)
+    for (const [close, streamDigest] of openStreams) {
+      if (streamDigest === digest) close()
+    }
+  }
 
   app.register(cookie)
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_request, body, done) => done(null, body))
@@ -182,7 +205,7 @@ export function createApp(options: AppOptions = {}) {
     }
   })
   app.addHook('preClose', async () => {
-    for (const close of openStreams) close()
+    for (const close of openStreams.keys()) close()
     await Promise.all([runs.stop(), memory.stop()])
   })
   if (!options.db) app.addHook('onClose', async () => db.close())
@@ -209,25 +232,66 @@ export function createApp(options: AppOptions = {}) {
     error: { code: 'NOT_FOUND', message: '找不到这条记录。' },
   }))
 
-  app.post('/api/workbench/session', (request, reply) => {
-    let token = request.cookies[sessionCookie]
-    if (!token || !store.hasSession(sessionId(token))) {
-      token = randomBytes(32).toString('base64url')
-      store.createSession(sessionId(token))
+  app.get('/api/auth/me', accountState)
+  if (authenticationRequired) {
+    function signIn(request: FastifyRequest, reply: FastifyReply, token: string) {
+      closeAccountStreams(request.cookies[accountCookie])
+      reply.setCookie(accountCookie, token, { ...accountCookieOptions(request), maxAge: accountSessionSeconds })
     }
-    return reply.setCookie(sessionCookie, token, {
-      path: '/api', httpOnly: true, sameSite: 'strict', secure: request.protocol === 'https', maxAge: 30 * 24 * 60 * 60,
+
+    app.post('/api/auth/register', async (request, reply) => {
+      accounts.limit(`register:${request.ip}`, 6)
+      const claimLegacy = optionalBoolean(objectField(request.body, 'claimLegacy'), '旧会话关联') ?? false
+      const { user, token } = await accounts.register(
+        objectField(request.body, 'username'), objectField(request.body, 'password'), claimLegacy,
+        request.cookies[legacyCookie], request.cookies[accountCookie],
+      )
+      signIn(request, reply, token)
+      if (claimLegacy) reply.clearCookie(legacyCookie, accountCookieOptions(request))
+      return reply.code(201).send({ authenticationRequired, user, legacyAvailable: false })
+    })
+
+    app.post('/api/auth/login', async (request, reply) => {
+      accounts.limit(`login:${request.ip}`, 12)
+      const { user, token } = await accounts.login(
+        objectField(request.body, 'username'), objectField(request.body, 'password'), request.cookies[accountCookie],
+      )
+      signIn(request, reply, token)
+      return { authenticationRequired, user, legacyAvailable: false }
+    })
+
+    app.post('/api/auth/logout', (request, reply) => {
+      const token = request.cookies[accountCookie]
+      accounts.revoke(token)
+      closeAccountStreams(token)
+      reply.clearCookie(accountCookie, accountCookieOptions(request))
+      return accountState(request)
+    })
+  }
+
+  app.post('/api/workbench/session', (request, reply) => {
+    if (authenticationRequired) {
+      requireSession(request)
+      return { ok: true }
+    }
+    let token = request.cookies[legacyCookie]
+    if (!token || !accounts.legacyOwner(token)) {
+      token = randomBytes(32).toString('base64url')
+      store.createSession(sessionDigest(token))
+    }
+    return reply.setCookie(legacyCookie, token, {
+      ...accountCookieOptions(request), maxAge: 30 * 24 * 60 * 60,
     }).send({ ok: true })
   })
 
   app.get('/api/workbench/models', (request) => {
-    requireSession(request, store)
+    requireSession(request)
     return models.describe()
   })
 
-  app.get('/api/conversations', (request) => ({ conversations: store.listConversations(requireSession(request, store)) }))
+  app.get('/api/conversations', (request) => ({ conversations: store.listConversations(requireSession(request)) }))
   app.post('/api/conversations', (request) => {
-    const owner = requireSession(request, store)
+    const owner = requireSession(request)
     const id = uuid(objectField(request.body, 'id'), '对话编号')
     const temporary = optionalBoolean(objectField(request.body, 'temporary'), '临时对话标记')
     const conversation = store.createConversation(owner, id, temporary)
@@ -235,20 +299,20 @@ export function createApp(options: AppOptions = {}) {
     return conversation
   })
   app.get('/api/conversations/:id', (request) => {
-    const owner = requireSession(request, store)
+    const owner = requireSession(request)
     const conversation = store.conversation(owner, routeId(request))
     return { ...conversation, exchanges: conversation.exchanges.map((exchange) => ({
       ...exchange, run: runs.visibleRun(exchange.run, owner),
     })) }
   })
   app.post('/api/conversations/:id/attachments', { bodyLimit: imageLimit }, (request, reply) => {
-    const session = requireSession(request, store)
+    const session = requireSession(request)
     const id = routeId(request)
     const file = validateAttachment(objectField(request.query, 'fileName'), request.body)
     return reply.code(201).send(store.saveAttachment(session, id, file.name, file.mediaType, file.bytes))
   })
   app.get('/api/conversations/:id/attachments/:attachmentId', (request, reply) => {
-    const session = requireSession(request, store)
+    const session = requireSession(request)
     const id = routeId(request)
     const attachmentId = uuid(objectField(request.params, 'attachmentId'), '附件编号')
     const file = store.ownedAttachment(session, id, attachmentId)
@@ -256,7 +320,7 @@ export function createApp(options: AppOptions = {}) {
       .type(file.mediaType.startsWith('image/') ? file.mediaType : 'text/plain; charset=utf-8').send(Buffer.from(file.bytes))
   })
   app.post('/api/conversations/:id/messages', (request, reply) => {
-    const session = requireSession(request, store)
+    const session = requireSession(request)
     const id = routeId(request)
     const requestId = uuid(objectField(request.body, 'requestId'), '发送编号')
     const rawAttachmentId = objectField(request.body, 'attachmentId')
@@ -280,11 +344,11 @@ export function createApp(options: AppOptions = {}) {
     return reply.code(202).send(submission)
   })
   app.get('/api/runs/:id', (request) => {
-    const owner = requireSession(request, store)
+    const owner = requireSession(request)
     return runs.visibleRun(store.ownedRun(owner, routeId(request)), owner)
   })
   app.post('/api/runs/:id/retry', (request, reply) => {
-    const { submission, start } = store.retry(requireSession(request, store), routeId(request), (modelId) => {
+    const { submission, start } = store.retry(requireSession(request), routeId(request), (modelId) => {
       models.resolve(modelId)
     })
     if (start) runs.start(submission.runId)
@@ -292,7 +356,7 @@ export function createApp(options: AppOptions = {}) {
   })
 
   app.get('/api/runs/:id/events', (request, reply) => {
-    const owner = requireSession(request, store)
+    const owner = requireSession(request)
     const run = runs.visibleRun(store.ownedRun(owner, routeId(request)), owner)
     const output = reply.hijack().raw
     output.writeHead(200, {
@@ -310,8 +374,9 @@ export function createApp(options: AppOptions = {}) {
       return
     }
 
+    const token = authenticationRequired ? request.cookies[accountCookie] : undefined
     const keepAlive = setInterval(() => {
-      if (!output.write(': keep-alive\n\n')) close()
+      if ((token && !accounts.current(token)) || !output.write(': keep-alive\n\n')) close()
     }, 15_000)
     const unsubscribe = runs.subscribe(run.id, ({ type, payload }) => {
       if (type === 'trace') {
@@ -326,13 +391,13 @@ export function createApp(options: AppOptions = {}) {
       openStreams.delete(close)
       if (!output.writableEnded && !output.destroyed) output.end()
     }
-    openStreams.add(close)
+    openStreams.set(close, token && sessionDigest(token))
     output.once('close', close)
     output.once('error', close)
   })
 
   app.get('/api/knowledge/:id/preview', (request) => {
-    const session = requireSession(request, store)
+    const session = requireSession(request)
     const documentId = identifier(objectField(request.params, 'id'), '文档编号')
     const version = identifier(objectField(request.query, 'version'), '文档版本')
     const passageId = identifier(objectField(request.query, 'passageId'), '段落编号')
@@ -344,14 +409,14 @@ export function createApp(options: AppOptions = {}) {
   })
 
   app.get('/api/knowledge/documents', (request) => ({
-    documents: [...personalKnowledge.list(requireSession(request, store)), ...(team?.list() ?? [])],
+    documents: [...personalKnowledge.list(requireSession(request)), ...(team?.list() ?? [])],
   }))
   app.post('/api/knowledge/documents', { bodyLimit: documentLimit }, (request, reply) => {
-    const owner = requireSession(request, store)
+    const owner = requireSession(request)
     return reply.code(201).send(personalKnowledge.upload(owner, objectField(request.query, 'fileName'), request.body))
   })
   app.get('/api/knowledge/documents/:id', (request) => {
-    const owner = requireSession(request, store)
+    const owner = requireSession(request)
     const id = identifier(objectField(request.params, 'id'), '文档编号')
     if (!isLinkedKnowledgeId(id)) return personalKnowledge.detail(owner, id)
     const requested = objectField(request.query, 'version')
@@ -360,27 +425,27 @@ export function createApp(options: AppOptions = {}) {
     if (!document) throw notFound()
     return document
   })
-  app.post('/api/knowledge/documents/:id/retry', (request) => personalKnowledge.retry(requireSession(request, store),
+  app.post('/api/knowledge/documents/:id/retry', (request) => personalKnowledge.retry(requireSession(request),
     identifier(objectField(request.params, 'id'), '文档编号')))
-  app.delete('/api/knowledge/documents/:id', (request) => personalKnowledge.remove(requireSession(request, store),
+  app.delete('/api/knowledge/documents/:id', (request) => personalKnowledge.remove(requireSession(request),
     identifier(objectField(request.params, 'id'), '文档编号')))
   app.get('/api/knowledge/search', (request) => {
-    const owner = requireSession(request, store)
+    const owner = requireSession(request)
     const query = requiredText(objectField(request.query, 'q'), '检索词', 500)
     return { matches: knowledge.search(query, {}, owner) }
   })
 
-  app.get('/api/memory/settings', (request) => memory.settings(requireSession(request, store)))
+  app.get('/api/memory/settings', (request) => memory.settings(requireSession(request)))
   app.patch('/api/memory/settings', (request) => {
-    const owner = requireSession(request, store)
+    const owner = requireSession(request)
     const enabled = optionalBoolean(objectField(request.body, 'enabled'), '记忆使用设置')
     const autoExtract = optionalBoolean(objectField(request.body, 'autoExtract'), '自动提炼设置')
     return memory.updateSettings(owner, { ...(enabled !== undefined ? { enabled } : {}),
       ...(autoExtract !== undefined ? { autoExtract } : {}) })
   })
-  app.get('/api/memory/items', (request) => memory.list(requireSession(request, store)))
+  app.get('/api/memory/items', (request) => memory.list(requireSession(request)))
   app.post('/api/memory/items', (request, reply) => {
-    const owner = requireSession(request, store)
+    const owner = requireSession(request)
     const text = objectField(request.body, 'text')
     const messageId = objectField(request.body, 'messageId')
     const scope = objectField(request.body, 'scope')
@@ -392,7 +457,7 @@ export function createApp(options: AppOptions = {}) {
     }))
   })
   app.patch('/api/memory/items/:id', (request) => {
-    const owner = requireSession(request, store)
+    const owner = requireSession(request)
     const id = routeId(request)
     const text = objectField(request.body, 'text')
     const kind = objectField(request.body, 'kind')
@@ -407,10 +472,10 @@ export function createApp(options: AppOptions = {}) {
       ...(action ? { action } : {}),
     })
   })
-  app.delete('/api/memory/items/:id', (request) => memory.remove(requireSession(request, store), routeId(request)))
-  app.get('/api/memory/jobs', (request) => ({ jobs: memory.jobs(requireSession(request, store)) }))
+  app.delete('/api/memory/items/:id', (request) => memory.remove(requireSession(request), routeId(request)))
+  app.get('/api/memory/jobs', (request) => ({ jobs: memory.jobs(requireSession(request)) }))
   app.post('/api/memory/jobs', (request, reply) => {
-    const owner = requireSession(request, store)
+    const owner = requireSession(request)
     const conversationId = objectField(request.body, 'conversationId')
     const text = objectField(request.body, 'text')
     if ((text === undefined) === (conversationId === undefined)) throw badInput('提炼来源')
@@ -419,10 +484,10 @@ export function createApp(options: AppOptions = {}) {
     return reply.code(202).send(job)
   })
   app.post('/api/memory/jobs/:id/retry', (request, reply) => reply.code(202)
-    .send(memory.retry(requireSession(request, store), routeId(request))))
+    .send(memory.retry(requireSession(request), routeId(request))))
 
   app.post('/api/messages/:id/feedback', (request) => store.saveFeedback(
-    requireSession(request, store), routeId(request), requiredText(objectField(request.body, 'reason'), '反馈内容', 2_000),
+    requireSession(request), routeId(request), requiredText(objectField(request.body, 'reason'), '反馈内容', 2_000),
   ))
 
   app.post('/internal/knowledge/search', (request) => {

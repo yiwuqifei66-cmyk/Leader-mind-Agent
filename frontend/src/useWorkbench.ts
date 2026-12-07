@@ -139,8 +139,8 @@ function acknowledgedRun(conversationId: string, messageId: string, runId: strin
   return { id: runId, conversationId, messageId, modelId, status: "running", sequence: -1, text: "" };
 }
 
-export function useWorkbench() {
-  const [legacyHistory] = useState(readLegacyHistory);
+export function useWorkbench(accountId?: string) {
+  const [legacyHistory] = useState(() => accountId ? [] : readLegacyHistory());
   const [selection, setSelection] = useState(draftSelection);
   const [history, setHistory] = useState<ConversationSummary[]>([]);
   const [details, setDetails] = useState<Details>({});
@@ -150,7 +150,7 @@ export function useWorkbench() {
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
   const [modelCatalogError, setModelCatalogError] = useState("");
   const [modelCatalogAttempt, setModelCatalogAttempt] = useState(0);
-  const [modelPreferences, setModelPreferences] = useState(readConversationModelPreferences);
+  const [modelPreferences, setModelPreferences] = useState(() => readConversationModelPreferences(accountId));
   const latestModelPreferences = useRef(modelPreferences);
   const [detailLoad, setDetailLoad] = useState<DetailLoad | null>(null);
   const [detailAttempt, setDetailAttempt] = useState(0);
@@ -185,7 +185,7 @@ export function useWorkbench() {
       setHistory(conversations);
       setConnection("ready");
       if (automaticInitialSelection.current) {
-        const lastId = readLastModelConversation();
+        const lastId = readLastModelConversation(accountId);
         const canRestore = lastId && (latestModelPreferences.current.get(lastId)?.draft
           || conversations.some(({ id }) => id === lastId));
         const initialId = canRestore ? lastId : conversations[0]?.id;
@@ -198,7 +198,7 @@ export function useWorkbench() {
       setConnection("offline");
     });
     return () => { current = false; };
-  }, [connectionAttempt]);
+  }, [accountId, connectionAttempt]);
 
   useEffect(() => {
     if (connection !== "ready") return;
@@ -213,9 +213,9 @@ export function useWorkbench() {
 
   useEffect(() => {
     if (serverId && connection === "ready" && (knownConversation || modelPreference?.draft)) {
-      saveLastModelConversation(serverId);
+      saveLastModelConversation(serverId, accountId);
     }
-  }, [serverId, connection, knownConversation, modelPreference]);
+  }, [accountId, serverId, connection, knownConversation, modelPreference]);
 
   useEffect(() => {
     if (!serverId || !needsDetail || connection !== "ready") return;
@@ -325,7 +325,7 @@ export function useWorkbench() {
     updated.set(id, preference);
     latestModelPreferences.current = updated;
     setModelPreferences(updated);
-    saveConversationModelPreference(id, preference);
+    saveConversationModelPreference(id, preference, accountId);
   }
 
   function selectModel(modelId: string) {

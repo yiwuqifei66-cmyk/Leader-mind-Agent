@@ -20,7 +20,7 @@ try {
     throw new Error('WORKBENCH_PORT must be an integer from 1 to 65535')
   }
   teamKnowledge = await loadTeamKnowledge()
-  app = createApp({ logger: true, models: loadWorkbenchModels(), teamKnowledge })
+  app = createApp({ logger: true, models: loadWorkbenchModels(), teamKnowledge, accountLogin: true })
   await app.listen({ host: '127.0.0.1', port })
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)

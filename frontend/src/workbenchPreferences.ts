@@ -37,10 +37,14 @@ function readWidth(value: unknown, fallback: number, limits: { min: number; max:
   return Math.max(limits.min, Math.min(limits.max, Math.round(value)))
 }
 
-export function readWorkbenchPreferences(): WorkbenchPreferences {
+function preferencesKey(accountId?: string) {
+  return accountId ? `${storageKey}.${accountId}` : storageKey
+}
+
+export function readWorkbenchPreferences(accountId?: string): WorkbenchPreferences {
   let stored: Record<string, unknown> = {}
   try {
-    stored = record(JSON.parse(window.localStorage.getItem(storageKey) ?? 'null'))
+    stored = record(JSON.parse(window.localStorage.getItem(preferencesKey(accountId)) ?? 'null'))
   } catch {
     // The workspace also works when browser storage is unavailable or invalid.
   }
@@ -62,10 +66,10 @@ export function readWorkbenchPreferences(): WorkbenchPreferences {
   }
 }
 
-export function saveWorkbenchPreferences({ sidebars, ...preferences }: WorkbenchPreferences) {
+export function saveWorkbenchPreferences({ sidebars, ...preferences }: WorkbenchPreferences, accountId?: string) {
   try {
     window.localStorage.setItem(
-      storageKey,
+      preferencesKey(accountId),
       JSON.stringify(preferences.rememberSidebars ? { ...preferences, sidebars } : preferences),
     )
   } catch {

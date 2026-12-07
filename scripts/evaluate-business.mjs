@@ -84,8 +84,16 @@ async function request(origin, path, { method = 'GET', cookie, body, status = 20
 }
 
 async function localSession(origin) {
-  const { response } = await request(origin, '/api/workbench/session', { method: 'POST' })
-  const cookie = response.headers.getSetCookie().find((item) => item.startsWith('leader_session='))?.split(';', 1)[0]
+  const { data } = await request(origin, '/api/auth/me')
+  const { WORKBENCH_EVAL_USERNAME: username, WORKBENCH_EVAL_PASSWORD: password } = process.env
+  if (data.authenticationRequired && (!username || !password)) {
+    throw new Error('请使用 WORKBENCH_EVAL_USERNAME 和 WORKBENCH_EVAL_PASSWORD 指定验收账号')
+  }
+  const { response } = data.authenticationRequired
+    ? await request(origin, '/api/auth/login', { method: 'POST', body: { username, password } })
+    : await request(origin, '/api/workbench/session', { method: 'POST' })
+  const cookieName = data.authenticationRequired ? 'leader_account_session=' : 'leader_session='
+  const cookie = response.headers.getSetCookie().find((item) => item.startsWith(cookieName))?.split(';', 1)[0]
   if (!cookie) throw new Error('工作台没有返回会话 Cookie')
   return cookie
 }
@@ -219,13 +227,19 @@ async function main() {
   let passedTurns = 0
   const totalTurns = cases.reduce((total, { turns }) => total + turns.length, 0)
 
-  for (let start = 0; start < cases.length; start += caseBatchSize) {
-    const batch = cases.slice(start, start + caseBatchSize)
-    const results = await Promise.all(batch.map((testCase) => evaluateCase(origin, cookie, testCase, values.model)))
-    for (const [index, testCase] of batch.entries()) {
-      const passed = printCase(testCase, results[index], values.verbose)
-      passedTurns += passed
-      if (passed === testCase.turns.length) passedCases++
+  try {
+    for (let start = 0; start < cases.length; start += caseBatchSize) {
+      const batch = cases.slice(start, start + caseBatchSize)
+      const results = await Promise.all(batch.map((testCase) => evaluateCase(origin, cookie, testCase, values.model)))
+      for (const [index, testCase] of batch.entries()) {
+        const passed = printCase(testCase, results[index], values.verbose)
+        passedTurns += passed
+        if (passed === testCase.turns.length) passedCases++
+      }
+    }
+  } finally {
+    if (cookie.startsWith('leader_account_session=')) {
+      await request(origin, '/api/auth/logout', { method: 'POST', cookie })
     }
   }
   console.log(`\n通过 ${passedCases}/${cases.length} 题，${passedTurns}/${totalTurns} 轮`)

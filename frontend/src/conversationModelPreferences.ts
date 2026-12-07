@@ -3,16 +3,25 @@ const lastConversationKey = "leader-mind-agent.last-model-conversation.v1";
 
 export type ConversationModelPreference = { modelId: string; draft: boolean; temporary?: boolean };
 
-export function readConversationModelPreferences() {
+function modelPreferencePrefix(accountId?: string) {
+  return accountId ? `leader-mind-agent.account.${accountId}.conversation-model.v1.` : preferencePrefix;
+}
+
+function lastModelKey(accountId?: string) {
+  return accountId ? `${lastConversationKey}.${accountId}` : lastConversationKey;
+}
+
+export function readConversationModelPreferences(accountId?: string) {
   const preferences = new Map<string, ConversationModelPreference>();
+  const prefix = modelPreferencePrefix(accountId);
   try {
     const storage = window.localStorage;
     for (let index = 0; index < storage.length; index += 1) {
       const key = storage.key(index);
-      if (!key?.startsWith(preferencePrefix)) continue;
+      if (!key?.startsWith(prefix)) continue;
       try {
         const value = JSON.parse(storage.getItem(key) ?? "null") as Partial<ConversationModelPreference> | null;
-        const id = key.slice(preferencePrefix.length);
+        const id = key.slice(prefix.length);
         if (id && typeof value?.modelId === "string" && value.modelId) {
           preferences.set(id, { modelId: value.modelId, draft: value.draft === true, temporary: value.temporary === true });
         }
@@ -26,25 +35,25 @@ export function readConversationModelPreferences() {
   return preferences;
 }
 
-export function saveConversationModelPreference(id: string, preference: ConversationModelPreference) {
+export function saveConversationModelPreference(id: string, preference: ConversationModelPreference, accountId?: string) {
   try {
-    window.localStorage.setItem(preferencePrefix + id, JSON.stringify(preference));
+    window.localStorage.setItem(modelPreferencePrefix(accountId) + id, JSON.stringify(preference));
   } catch {
     // Keep the choice active for this page.
   }
 }
 
-export function readLastModelConversation() {
+export function readLastModelConversation(accountId?: string) {
   try {
-    return window.sessionStorage.getItem(lastConversationKey);
+    return window.sessionStorage.getItem(lastModelKey(accountId));
   } catch {
     return null;
   }
 }
 
-export function saveLastModelConversation(id: string) {
+export function saveLastModelConversation(id: string, accountId?: string) {
   try {
-    window.sessionStorage.setItem(lastConversationKey, id);
+    window.sessionStorage.setItem(lastModelKey(accountId), id);
   } catch {
     // The active conversation remains available on this page.
   }

@@ -9,6 +9,8 @@ import type { WorkbenchTheme } from './workbenchPreferences'
 interface PersonalCenterProps {
   initialSection: 'profile' | 'settings'
   nickname: string
+  accountName?: string
+  onLogout?: () => Promise<void>
   rememberSidebars: boolean
   theme: WorkbenchTheme
   onSaveNickname: (nickname: string) => void
@@ -26,6 +28,8 @@ const themes = [
 export function PersonalCenter({
   initialSection,
   nickname,
+  accountName,
+  onLogout,
   rememberSidebars,
   theme,
   onSaveNickname,
@@ -41,6 +45,8 @@ export function PersonalCenter({
   const memorySwitch = useRef<HTMLInputElement>(null)
   const [nicknameDraft, setNicknameDraft] = useState(nickname)
   const [nicknameSaved, setNicknameSaved] = useState(false)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
   const normalizedNickname = nicknameDraft.trim()
   const canSave = Boolean(normalizedNickname && normalizedNickname !== nickname)
 
@@ -52,6 +58,18 @@ export function PersonalCenter({
     setNicknameSaved(true)
   }
 
+  async function logout() {
+    if (!onLogout) return
+    setLoggingOut(true)
+    setLogoutError('')
+    try {
+      await onLogout()
+    } catch (error) {
+      setLogoutError(error instanceof Error ? error.message : '退出登录失败，请重试。')
+      setLoggingOut(false)
+    }
+  }
+
   return (
     <WorkbenchDialog title="个人中心" onClose={onClose} initialFocus={initialSection === 'settings' ? memorySwitch : undefined}>
       <section className="personal-profile" aria-label="个人信息">
@@ -59,7 +77,7 @@ export function PersonalCenter({
           <span className="personal-avatar"><UserRound size={24} aria-hidden="true" /></span>
           <div>
             <strong>{nickname}</strong>
-            <p>仅保存在当前浏览器</p>
+            <p>{accountName ? `登录账号 ${accountName}` : '仅保存在当前浏览器'}</p>
           </div>
         </div>
         <form className="personal-nickname" onSubmit={saveNickname}>
@@ -115,6 +133,14 @@ export function PersonalCenter({
         </div>
       </fieldset>
       <MemorySettingsPanel onStartTemporary={onStartTemporary} />
+      {onLogout && (
+        <div>
+          <button type="button" className="button-secondary" disabled={loggingOut} onClick={() => void logout()}>
+            {loggingOut ? '正在退出…' : '退出登录'}
+          </button>
+          {logoutError && <p role="alert">{logoutError}</p>}
+        </div>
+      )}
     </WorkbenchDialog>
   )
 }

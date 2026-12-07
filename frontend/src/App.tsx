@@ -82,8 +82,13 @@ function revealSideColumn(viewport: HTMLDivElement | null, column: HTMLElement |
   }
 }
 
-export function App({ initialPreferences }: { initialPreferences: WorkbenchPreferences }) {
-  const workbench = useWorkbench()
+export function App({ initialPreferences, accountId, accountName, onLogout }: {
+  initialPreferences: WorkbenchPreferences
+  accountId?: string
+  accountName?: string
+  onLogout?: () => Promise<void>
+}) {
+  const workbench = useWorkbench(accountId)
   const [preferences, setPreferences] = useState(initialPreferences)
   const [personalCenterSection, setPersonalCenterSection] = useState<'profile' | 'settings' | null>(null)
   const [page, setPage] = useState<WorkspacePage>('chat')
@@ -160,8 +165,8 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
   }, [theme])
 
   useLayoutEffect(() => {
-    saveWorkbenchPreferences(preferences)
-  }, [preferences])
+    saveWorkbenchPreferences(preferences, accountId)
+  }, [accountId, preferences])
 
   useLayoutEffect(() => {
     if (sidebarOpen && revealSidebarOnOpen.current) {
@@ -706,6 +711,8 @@ export function App({ initialPreferences }: { initialPreferences: WorkbenchPrefe
         <PersonalCenter
           initialSection={personalCenterSection}
           nickname={nickname}
+          accountName={accountName}
+          onLogout={onLogout}
           rememberSidebars={rememberSidebars}
           theme={theme}
           onSaveNickname={(value) => setPreferences((current) => ({ ...current, nickname: value }))}

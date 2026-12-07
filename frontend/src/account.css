@@ -1,0 +1,209 @@
+.leader-entry {
+  display: grid;
+  min-height: 100svh;
+  place-items: center;
+  padding: 34px;
+  color: #142039;
+  color-scheme: light;
+  background: #eff2f8;
+  font-family: Inter, system-ui, "Microsoft YaHei", sans-serif;
+}
+
+.leader-entry-shell {
+  display: grid;
+  grid-template-columns: 1.09fr 1fr;
+  width: min(100%, 1260px);
+  min-height: clamp(540px, 76svh, 720px);
+  overflow: hidden;
+  border: 1px solid #e1e5ee;
+  border-radius: 26px;
+  background: #fff;
+  box-shadow: 0 22px 65px #25376513;
+}
+
+.leader-entry-art {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 39px 42px;
+  color: #fff;
+  background: linear-gradient(150deg, #1818598a, transparent 46%),
+    #4c48a4 url("./assets/login-artwork.jpg") center / cover no-repeat;
+}
+
+.leader-entry-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  font-size: 21px;
+  font-weight: 670;
+  letter-spacing: -0.04em;
+}
+
+.leader-auth-panel {
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  padding: 40px 36px;
+}
+
+.leader-auth-content {
+  width: min(100%, 416px);
+}
+
+.leader-auth-content h1 {
+  margin: 0 0 12px;
+  color: #121c34;
+  font-size: clamp(31px, 3.1vw, 42px);
+  font-weight: 730;
+  line-height: 1.16;
+  letter-spacing: -0.045em;
+}
+
+.leader-auth-content p {
+  margin: 0 0 25px;
+  color: #526078;
+  font-size: 14px;
+}
+
+.leader-auth-form {
+  display: grid;
+  gap: 8px;
+}
+
+.leader-auth-form > label {
+  color: #26324d;
+  font-size: 13px;
+  font-weight: 640;
+}
+
+.leader-auth-form > label:not(:first-child) {
+  margin-top: 8px;
+}
+
+.leader-auth-form input:not([type="checkbox"]) {
+  box-sizing: border-box;
+  width: 100%;
+  height: 50px;
+  padding: 0 14px;
+  border: 1px solid #dbe1ec;
+  border-radius: 10px;
+  color: #142039;
+  background: #fff;
+  font: inherit;
+  font-size: 16px;
+}
+
+.leader-auth-form input:focus-visible,
+.leader-auth-content button:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 2px;
+}
+
+.leader-auth-password {
+  position: relative;
+}
+
+.leader-auth-password input:not([type="checkbox"]) {
+  padding-right: 53px;
+}
+
+.leader-auth-password button {
+  position: absolute;
+  inset: 5px 6px 5px auto;
+  display: grid;
+  width: 40px;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  color: #526078;
+  background: transparent;
+  cursor: pointer;
+}
+
+.leader-auth-password button:hover {
+  background: #eef1f8;
+}
+
+.leader-auth-form small {
+  color: #526078;
+  font-size: 12px;
+}
+
+.leader-auth-strength {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.leader-auth-strength meter {
+  flex: 1;
+  height: 7px;
+}
+
+.leader-auth-strength meter::-webkit-meter-bar {
+  border: 0;
+  border-radius: 5px;
+  background: #ecedf4;
+}
+
+.leader-auth-strength[data-strength="weak"] { --strength: #b54050; }
+.leader-auth-strength[data-strength="medium"] { --strength: #9d600c; }
+.leader-auth-strength[data-strength="strong"] { --strength: #21805b; }
+.leader-auth-strength meter::-webkit-meter-optimum-value { background: var(--strength); }
+.leader-auth-strength meter::-moz-meter-bar { background: var(--strength); }
+
+.leader-auth-form .leader-auth-claim {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.leader-auth-claim input {
+  margin: 2px 0 0;
+  accent-color: #4f46e5;
+}
+
+.leader-auth-content .leader-auth-error {
+  margin: 7px 0 0;
+  color: #ad243b;
+}
+
+.leader-auth-submit {
+  width: 100%;
+  min-height: 50px;
+  margin-top: 13px;
+  border: 0;
+  border-radius: 10px;
+  color: #fff;
+  background: #4f46e5;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.leader-auth-submit:hover:not(:disabled) { background: #4036cf; }
+.leader-auth-content button:disabled { opacity: 0.65; cursor: default; }
+
+.leader-auth-content .leader-auth-switch {
+  margin: 20px 0 0;
+}
+
+.leader-auth-switch button {
+  padding: 3px 5px;
+  border: 0;
+  border-radius: 4px;
+  color: #4640bc;
+  background: transparent;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+@media (max-width: 760px) {
+  .leader-entry { padding: 16px; }
+  .leader-entry-shell { grid-template-columns: 1fr; min-height: auto; border-radius: 20px; }
+  .leader-entry-art { min-height: 145px; padding: 24px; background-position: center 44%; }
+  .leader-auth-panel { padding: 32px 24px; }
+}
