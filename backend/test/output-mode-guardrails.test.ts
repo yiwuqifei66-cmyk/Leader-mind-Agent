@@ -263,6 +263,19 @@ test('an ordinary cited method answer still uses the model while keeping its thr
   assertSampleNoticeOnlyInNotices(result, streamed)
 })
 
+test('a composed method answer can ask one follow-up for missing campus information instead of hedging in the steps', async () => {
+  const title = '试听交接先记下关键信息'
+  const steps = ['记下已经约定的试听形式和时段。', '把需要确认的事项交给负责确认的岗位。']
+  const question = '请补充这次试听适用的校区。'
+  const { model, calls } = mockModel(() => ({ title, paragraphs: steps, followUp: question }))
+  const { result } = await conversation([handoff], model)(handoffQuestion)
+  assert.deepEqual(calls.map(({ stage }) => stage), ['select', 'compose'])
+  assert.equal(result.kind, 'answered')
+  assert.equal(result.followUp, question)
+  assert.deepEqual(result.steps, steps)
+  assert.deepEqual(result.referenceIds, [handoff.referenceId])
+})
+
 test('a composed method answer that copies the source notice into the body fails before delivery', async () => {
   const { model, calls } = mockModel(() => ({
     title: '试听交接的记录要点', paragraphs: [`${handoff.text}${sampleNotice}`],

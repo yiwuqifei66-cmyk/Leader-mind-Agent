@@ -49,8 +49,12 @@ function turn(question: string, result: AgentResult): { question: string; answer
 function assertComposeSchema({ schema }: ModelRequest) {
   assert.equal(schema.type, 'object')
   assert.equal(schema.additionalProperties, false)
-  assert.deepEqual(schema.required, ['title', 'paragraphs'])
-  assert.deepEqual(schema.properties, { title: { type: 'string' }, paragraphs: { type: 'array', items: { type: 'string' } } })
+  assert.deepEqual(schema.required, ['title', 'paragraphs', 'followUp'])
+  assert.deepEqual(schema.properties, {
+    title: { type: 'string' },
+    paragraphs: { type: 'array', items: { type: 'string' } },
+    followUp: { type: ['string', 'null'] },
+  })
 }
 
 async function checkComposition({
@@ -145,7 +149,7 @@ test('uses a second targeted search if the first hit is irrelevant, and sends ve
   assert.equal(calls.length, 2)
   assert.ok(calls.every((call) => call.runId === runId))
   assert.notEqual(calls[0]?.query, calls[1]?.query)
-  assert.deepEqual(callsBySchema, [['steps'], ['title', 'paragraphs']])
+  assert.deepEqual(callsBySchema, [['steps'], ['title', 'paragraphs', 'followUp']])
   assert.deepEqual(result.referenceIds, [consultation.referenceId])
   assert.deepEqual(result.excerpts, [{ referenceId: consultation.referenceId, quote: checklistQuote }])
   assert.equal(result.kind, 'answered')

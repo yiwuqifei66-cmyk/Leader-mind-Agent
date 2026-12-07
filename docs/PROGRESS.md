@@ -55,6 +55,7 @@
 - **本地联调通过。** `npm run check`、`npm run build`、`npm test`（121 项，含原有 10 项输出模式护栏）及 `node --import tsx --test frontend/test/decision-workbench.test.ts`（6 项）通过。用本机 SQLite 中 62 份共享资料的只读快照在内存工作台运行原验收脚本，`local-rules` 原问和换问均通过 10/10 题、11/11 轮，引用原文通过预览校验。
 - **真实接口复测结果（2026-12-07 02:17）**：重启 `3001` 后端后经 `http://127.0.0.1:5173` 实测：`local-rules` 原问与换问各通过 **10/10 题（11/11 轮）**；`deepseek-flash` 原问通过 **9/10 题（10/11 轮）** 且 0 次 `INVALID_AGENT_RESULT`（B02 内容与引用均准确，仅因模型将「向校区核实」表述为「向适用校区了解清楚分工」未命中原字面正则）。另对 B02、自拟问法「凭证、报名与排课分别核对什么？」和「帮我写一条朋友圈文案」各连跑 3 次：朋友圈 3/3 正常澄清不写鸡汤，凭证问法 0 次误判 `conversation`；B02 与凭证问法各有 1 次 `INVALID_AGENT_RESULT`，服务端诊断日志已确认为 `reason: "loop:model_output_after_observe"`（DeepSeek Flash 在拿到观察原文后的终结轮偶发返回非完整 JSON）。
 - **业务验收待确认**：现行制度口径与正式办理标准仍待业务方确认；`loop:model_output_after_observe` 的终结轮重试或观察截断优化留待下一切片。
+- **B02 方案 A 与终结轮加固（2026-12-07 15:04）**：按 [答复写法交接](ANSWER_STYLE_HANDOFF.md) 落地 B02 确定性 2 条清单 + 缺校区直接追问 `followUp`（同步更新 `docs/business-acceptance-cases.json` 禁用「关系待确认」「访谈把…分开描述」元描述）；在 `loop.ts` 为终结轮 `ModelOutputError` 增加 1 次自动重试并放宽 `paragraphs` 上限至 12 段，在 `app.ts` 补齐非敏感 `AGENT_FAILED` 错误摘要日志。`npm run check`、`npm run build`、`npm test`（**126/126**）和前端测试（**6/6**）通过；经 `5173` 真实接口四轮复测，`local-rules` 原问/换问与 `deepseek-flash` 原问/换问均达到 **10/10 题（11/11 轮）**，0 次 `INVALID_AGENT_RESULT`。
 
 ## 工作台 Onyx 极简黑白灰风格改版
 

@@ -177,7 +177,11 @@ export function createApp(options: AppOptions = {}) {
     onError(error, runId) {
       const { code, cause } = error instanceof RequestError ? error : { code: 'AGENT_FAILED', cause: undefined }
       const reason = typeof cause === 'string' && /^loop:[a-z_]+$/u.test(cause) ? cause : undefined
-      app.log.warn({ runId, code, reason }, 'Run ended early')
+      const detail = error instanceof RequestError ? undefined
+        : error instanceof Error && /^(?:无法连接|DeepSeek 请求失败|模型服务请求失败|当前模型无法识别图片)/u.test(error.message)
+          ? error.message
+          : error instanceof Error ? error.name : undefined
+      app.log.warn({ runId, code, ...(reason ? { reason } : {}), ...(detail ? { detail } : {}) }, 'Run ended early')
     },
   })
   const agentToken = (options.agentToken ?? process.env.WORKBENCH_AGENT_TOKEN)?.trim()

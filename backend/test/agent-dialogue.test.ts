@@ -175,7 +175,7 @@ test('classification sends a suspected scheduling question to business retrieval
     return { title: '先核对可用时段', paragraphs: [quote] }
   } } })
   const result = await agent.generate(input, () => {}, AbortSignal.timeout(5_000))
-  assert.deepEqual(calls, [['route', 'scene'], ['steps'], ['title', 'paragraphs']])
+  assert.deepEqual(calls, [['route', 'scene'], ['steps'], ['title', 'paragraphs', 'followUp']])
   assert.equal(queries[0], input.question)
   assert.match(queries[1] ?? '', /教务排班.*班次确认/u)
   assert.equal(result.kind, 'answered')

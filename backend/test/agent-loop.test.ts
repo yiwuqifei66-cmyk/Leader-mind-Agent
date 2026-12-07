@@ -496,3 +496,40 @@ test('configured models and a populated catalog preserve fixed social, checklist
   assert.equal(actual.answer?.kind, 'needs_verification')
   assert.deepEqual(calls, [])
 })
+
+test('review relation questions return a clean two-item checklist with a campus follow-up instead of meta hedging', async (t) => {
+  const { model, calls } = modelFor(() => assert.fail('reviewRelation guide should answer deterministically'))
+  const app = fixture(t, model)
+  app.knowledge.importMarkdown(markdown('team-consultation-review', 'local-2026-12-02', '教务流程参考 · 咨询审核与预约试听',
+    '## 公开课审核：与咨询审核之间的关系待确认\n\n访谈把咨询审核和公开课审核分开描述，前者关注学习意愿和顾虑，后者关联邀请、场次和预约。是否分为独立步骤、分别由谁确认，各校区现行口径待核实。'))
+
+  const { run } = await (await app.session()).ask('咨询审核和公开课审核分别关注什么？')
+  assert.equal(run.status, 'completed')
+  assert.equal(run.answer?.kind, 'answered')
+  assert.equal(run.answer?.steps.length, 2)
+  assert.match(run.answer?.steps.join('\n') ?? '', /学习意愿.*顾虑[\s\S]*邀请.*场次/u)
+  assert.doesNotMatch(run.answer?.title ?? '', /待确认/u)
+  assert.doesNotMatch(run.answer?.steps.join('\n') ?? '', /关系待确认|访谈把.{0,12}分开描述/u)
+  assert.match(run.answer?.followUp ?? '', /校区/u)
+  assert.equal(run.answer?.citations[0]?.documentId, 'team-consultation-review')
+  assert.deepEqual(calls, [])
+})
+
+test('terminal model output error after observing passages retries once before failing', async (t) => {
+  let attempts = 0
+  const { model } = modelFor(({ catalog, observations }) => {
+    attempts += 1
+    if (attempts === 1) return { action: 'read_document', documentId: catalog[0]!.documentId, section: momentsSection }
+    if (attempts === 2) throw new ModelOutputError('Transient truncated JSON')
+    return { action: 'answer', kind: 'answered', title: '朋友圈发布建议', paragraphs: [copyText],
+      referenceIds: [observations[0]!.referenceId] }
+  })
+  const app = fixture(t, model)
+  moments(app.knowledge)
+
+  const { run } = await (await app.session()).ask('怎么准备朋友圈分享？')
+  assert.equal(run.status, 'completed')
+  assert.equal(attempts, 3)
+  assert.equal(run.answer?.title, '朋友圈发布建议')
+  assert.equal(run.answer?.citations[0]?.documentId, momentsId)
+})

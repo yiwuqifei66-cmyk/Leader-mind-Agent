@@ -10,6 +10,12 @@ const guides = {
     text: /校区.*(?:时段|场次)/u,
     title: '预约试听前的核对清单',
   },
+  reviewRelation: {
+    query: '咨询审核 公开课审核 学习意愿 顾虑 邀请 场次 预约',
+    section: /公开课审核.*咨询审核|咨询审核.*公开课审核/u,
+    text: /学习意愿.*顾虑.*邀请.*场次/u,
+    title: '咨询审核与公开课审核的关注重点',
+  },
   enrollmentCheck: {
     query: '发报名方式前 确认报名信息 课程 课时 上课时间 费用',
     section: /确认报名信息|报名.{0,8}(?:确认|核对)/u,
@@ -75,6 +81,8 @@ export function businessEvidenceGuide(context: AgentContext): BusinessEvidenceGu
   let task: BusinessEvidenceTask | undefined
   if (appointmentChange?.action === 'reschedule' || appointmentChange?.action === 'cancel') {
     task = appointmentChange.action
+  } else if (scene === 'review_relation') {
+    task = 'reviewRelation'
   } else if (/家长/u.test(question) && /效果|成效|学了.{0,8}(?:有用|管用)/u.test(question)
     && /回复?|怎么.{0,10}说|话术|直接发/u.test(question)) {
     task = 'classOutcome'
@@ -111,6 +119,14 @@ function lineEvidence(passage: SearchMatch, pattern: RegExp): DisplayEvidence | 
 export function businessWorkflowEvidence(
   context: AgentContext, guide: BusinessEvidenceGuide, passage: SearchMatch,
 ): DisplayEvidence[] {
+  if (guide.task === 'reviewRelation') {
+    const item = lineEvidence(passage, /学习意愿.*顾虑.*邀请.*场次/u)
+    if (!item) return []
+    return [
+      { ...item, displayText: '咨询审核：重点核对学员的学习意愿、学习目标、已有基础与主要顾虑，记清已说明的课程信息和待核实事项。' },
+      { ...item, displayText: '公开课审核：重点核对公开课邀请、试听场次与预约安排，确认是否满足进场试听条件。' },
+    ]
+  }
   if (guide.task === 'enrollmentCheck') {
     const item = lineEvidence(passage, /课程.*课时.*上课时间.*费用/u)
     return item ? [{ ...item, displayText: item.quote.replace(/^[-*]\s*顾问示例[：:]\s*(?:好的。)?/u, '') }] : []

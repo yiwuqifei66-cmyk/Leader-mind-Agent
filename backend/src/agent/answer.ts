@@ -141,6 +141,8 @@ export function generateGuidedAnswer(context: AgentContext, guide: BusinessEvide
     const text = answer.steps.join(singleParagraph ? '' : '\n')
     if (singleParagraph) answer.steps = [text]
     answer.deliverable = { kind: 'parent_message', text }
+  } else if (guide.task === 'reviewRelation' && !context.campus) {
+    answer.followUp = '你现在需要核对哪个校区的两道审核分工？补充校区后我可以进一步查该校区的具体口径。'
   }
   return answer
 }
