@@ -96,15 +96,14 @@ export function AccountGate() {
     sessionCheck.current?.abort()
     setError('')
     applyState(next)
-    setAttempt((value) => value + 1)
     notifyOtherTabs()
   }
 
   async function logout() {
     const next = await post<AccountState>('/api/auth/logout')
     sessionCheck.current?.abort()
+    setError('')
     applyState(next)
-    setAttempt((value) => value + 1)
     notifyOtherTabs()
   }
 
@@ -141,7 +140,10 @@ export function AccountGate() {
               <h1>进入工作台</h1>
               {error ? <>
                 <p className="leader-auth-error" role="alert">{error}</p>
-                <button className="leader-auth-submit" type="button" onClick={() => setAttempt((value) => value + 1)}>重新连接</button>
+                <button className="leader-auth-submit" type="button" onClick={() => {
+                  setError('')
+                  setAttempt((value) => value + 1)
+                }}>重新连接</button>
               </> : <p role="status">正在检查登录状态…</p>}
             </div>
           )}
@@ -162,7 +164,7 @@ function AccountForm({ legacyAvailable, authenticate }: {
   const [claimLegacy, setClaimLegacy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const strength = password ? passwordStrength(password, username) : undefined
+  const strength = registering && password ? passwordStrength(password, username) : undefined
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

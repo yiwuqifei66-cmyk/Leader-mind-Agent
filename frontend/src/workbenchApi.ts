@@ -184,6 +184,8 @@ export function attachmentUrl(conversationId: string, attachmentId: string) {
   return `/api/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}`;
 }
 
+export const imageAttachmentName = /\.(?:png|jpe?g|webp)$/iu;
+
 export function uploadAttachment(conversationId: string, file: File) {
   const query = new URLSearchParams({ fileName: file.name });
   return request<AttachmentInfo>(`/api/conversations/${encodeURIComponent(conversationId)}/attachments?${query}`, {

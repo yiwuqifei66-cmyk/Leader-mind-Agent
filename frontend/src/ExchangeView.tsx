@@ -1,4 +1,5 @@
 import { BookmarkPlus, ChevronRight, CircleAlert, FileText } from 'lucide-react'
+import { useSyncExternalStore } from 'react'
 import { ActionDraftBar } from './ActionDraftBar'
 import { BrandMark } from './BrandMark'
 import { MissingInfoCard } from './MissingInfoCard'
@@ -6,6 +7,7 @@ import { RunTracePanel } from './RunTracePanel'
 import { createActionDraft, createExperienceCandidate } from './actionDraft'
 import type { ExperienceCandidate } from './actionDraft'
 import { replySections } from './dialoguePresentation'
+import { useStreamingText } from './useStreamingText'
 import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
 import { attachmentUrl, citationKey, traceLabels } from './workbenchApi'
 import type { CitationReference } from './workbenchApi'
@@ -14,7 +16,6 @@ interface ExchangeViewProps {
   exchange: DisplayExchange
   conversationId: string
   referencePanelId: string
-  streamingText: string
   onResumeStream?: () => void
   copied: boolean
   actionDraft?: string
@@ -47,11 +48,23 @@ const unresolvedStatuses = {
   needs_verification: '待人工核实',
 } as const
 
+const emptyStreamSnapshot = () => undefined
+const subscribeToEmptyStream = () => () => {}
+
+function StreamingReply({ text, restoredLength, active }: { text: string; restoredLength: number; active: boolean }) {
+  const visibleText = useStreamingText(text, restoredLength, active)
+  return visibleText ? <p className="streaming-answer">{visibleText}</p>
+    : active && <div className="answer-placeholder" aria-hidden="true"><span /><span /></div>
+}
+
 export function ExchangeView({
-  exchange, conversationId, referencePanelId, streamingText, onResumeStream, copied, actionDraft, onDraftChange, onCopyDraft,
+  exchange, conversationId, referencePanelId, onResumeStream, copied, actionDraft, onDraftChange, onCopyDraft,
   onCandidate, onFill, onCopy, onOpenCitation, onFeedback, onRetry, onResend, onDiscard, onRemember, onOpenMemory, retryDisabled,
 }: ExchangeViewProps) {
   const { answer, question, status, text, error, retryable, retrying, trace, runId, attachment, uploadingFile } = exchange
+  const { replyStream } = exchange
+  const snapshot = useSyncExternalStore(replyStream?.subscribe ?? subscribeToEmptyStream,
+    replyStream?.getSnapshot ?? emptyStreamSnapshot, emptyStreamSnapshot)
   const running = status === 'running'
   const failed = status === 'failed'
   const interrupted = Boolean(onResumeStream)
@@ -65,7 +78,6 @@ export function ExchangeView({
     : answer?.kind === 'conversation' ? '复制回答' : undefined
   const card = running || failed || Boolean(structuredAnswer)
   const completedAnswer = status === 'completed' ? answer : undefined
-  const visibleText = interrupted ? text || streamingText : streamingText
   const latestPhase = trace?.at(-1)?.phase
   const assistantMessageId = answer?.id
   const candidate = answer && createExperienceCandidate(answer, question, conversationId, runId)
@@ -83,7 +95,7 @@ export function ExchangeView({
 
   let progress = '正在准备回答'
   if (latestPhase === 'verifying_citations') progress = `正在${traceLabels[latestPhase]}`
-  else if (visibleText) progress = '正在生成回答'
+  else if (snapshot?.text || text) progress = '正在生成回答'
   else if (latestPhase) progress = `正在${traceLabels[latestPhase]}`
   else if (!runId) progress = uploadingFile && !attachment ? '正在上传附件' : '正在发送问题'
 
@@ -182,8 +194,7 @@ export function ExchangeView({
                 )}
               </>
             ) : running ? (
-              visibleText ? <p className="streaming-answer">{visibleText}</p>
-                : active && <div className="answer-placeholder" aria-hidden="true"><span /><span /></div>
+              <StreamingReply key={runId ?? exchange.id} text={snapshot?.text ?? text ?? ''} restoredLength={snapshot?.restoredLength ?? 0} active={active} />
             ) : text ? <p className="streaming-answer">{text}</p> : <p>回答暂不可用。</p>}
           </section>
           {(Boolean(trace?.length) || completedAnswer) && (

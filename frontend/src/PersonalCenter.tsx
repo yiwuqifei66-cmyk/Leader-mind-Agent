@@ -138,7 +138,7 @@ export function PersonalCenter({
           <button type="button" className="button-secondary" disabled={loggingOut} onClick={() => void logout()}>
             {loggingOut ? '正在退出…' : '退出登录'}
           </button>
-          {logoutError && <p role="alert">{logoutError}</p>}
+          {logoutError && <p className="mb-0 mt-2 text-sm text-[var(--warning)]" role="alert">{logoutError}</p>}
         </div>
       )}
     </WorkbenchDialog>

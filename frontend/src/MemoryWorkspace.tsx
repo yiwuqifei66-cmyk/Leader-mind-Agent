@@ -115,16 +115,16 @@ export function MemoryWorkspace({ conversations, selectedId, onOpenSource, onMem
   const [ownWords, setOwnWords] = useState(false)
   const [editing, setEditing] = useState<MemoryItem>()
   const [removing, setRemoving] = useState<MemoryItem>()
-  const previousJobs = useRef('')
+  const previousJobs = useRef<string | undefined>(undefined)
   const focusedId = useRef<string | undefined>(undefined)
   const selectedItemRef = useRef<HTMLLIElement>(null)
-  const jobStates = jobs.data?.jobs.map(({ id, status }) => `${id}:${status}`).join('|') ?? ''
+  const jobStates = jobs.data?.jobs.map(({ id, status }) => `${id}:${status}`).sort().join('|')
 
   useEffect(() => {
-    if (jobStates !== previousJobs.current) {
-      previousJobs.current = jobStates
-      items.reload()
-    }
+    if (jobStates === undefined) return
+    const previous = previousJobs.current
+    previousJobs.current = jobStates
+    if (previous !== undefined && jobStates !== previous) items.reload()
   }, [jobStates, items.reload])
 
   useEffect(() => {
@@ -183,7 +183,10 @@ export function MemoryWorkspace({ conversations, selectedId, onOpenSource, onMem
               )}
               <div className="flex flex-wrap gap-1.5">
                 <button type="button" className="button-secondary personal-action" onClick={() => setEditing(item)}>{item.status === 'active' ? '修改' : '核对并确认'}</button>
-                <button type="button" className="button-secondary personal-action" disabled={task.pending} onClick={() => setRemoving(item)}>删除</button>
+                <button type="button" className="button-secondary personal-action" disabled={task.pending} onClick={() => {
+                  task.clearError()
+                  setRemoving(item)
+                }}>删除</button>
               </div>
             </li>
           ))}

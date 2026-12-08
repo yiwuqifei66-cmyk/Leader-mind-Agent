@@ -23,7 +23,7 @@ export function WorkbenchDialog({
     if (!modal) return;
 
     const previousFocus = document.activeElement;
-    modal.showModal();
+    if (!modal.open) modal.showModal();
     initialFocus?.current?.focus({ preventScroll: true });
 
     return () => {

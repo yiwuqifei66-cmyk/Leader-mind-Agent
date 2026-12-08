@@ -6,8 +6,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { tsImport } from 'tsx/esm/api'
 import { createActionDraft, createExperienceCandidate } from '../src/actionDraft.ts'
 import { formatReplyForCopy, pendingClarification } from '../src/dialoguePresentation.ts'
-import { availableReplyModels, updateRun } from '../src/useWorkbench.ts'
+import { availableReplyModels, canResendWithModel, createReplyStream, updateRun } from '../src/useWorkbench.ts'
 import type { DisplayAnswer, DisplayExchange } from '../src/useWorkbench.ts'
+import { streamingBacklogStart } from '../src/useStreamingText.ts'
 import { mergeRunTrace, subscribeRun } from '../src/workbenchApi.ts'
 import type { Run, RunTraceStep } from '../src/workbenchApi.ts'
 
@@ -18,10 +19,10 @@ const { ExchangeView } = await tsImport('../src/ExchangeView.tsx', {
 
 const sampleNotice = '以上依据含脱敏演示资料，办理时以教务确认的现行口径为准。'
 
-function renderExchange(exchange: DisplayExchange, streamingText = '') {
+function renderExchange(exchange: DisplayExchange) {
   const noop = () => {}
   return renderToStaticMarkup(createElement(ExchangeView, {
-    exchange, conversationId: 'conversation', referencePanelId: 'reference-drawer', streamingText, copied: false,
+    exchange, conversationId: 'conversation', referencePanelId: 'reference-drawer', copied: false,
     onDraftChange: noop, onCopyDraft: noop, onCandidate: noop, onCopy: noop, onOpenCitation: noop, onFeedback: noop,
     onRetry: noop, onResend: noop, onDiscard: noop, onOpenMemory: noop, retryDisabled: false,
   }))
@@ -39,6 +40,47 @@ test('the model picker only offers local rules when no configured model is avail
   assert.deepEqual(availableReplyModels([local]), [local])
   assert.deepEqual(availableReplyModels([]), [])
   assert.equal(availableReplyModels(undefined), undefined)
+})
+
+test('resending checks image capability for both uploaded attachments and pending files', () => {
+  const visionModel = { id: 'vision', label: '视觉模型', supportsImage: true }
+  const textModel = { id: 'text', label: '文本模型' }
+  const attachment = { attachmentId: 'photo', name: 'photo.jpg', mediaType: 'image/jpeg', size: 1 }
+  const typeOnlyImage = new File(['image'], 'pending', { type: 'image/png' })
+  const filenameOnlyImage = new File(['image'], 'pending.WEBP')
+  const text = new File(['text'], 'notes.txt', { type: 'text/plain' })
+
+  assert.equal(canResendWithModel(textModel, 'original', attachment), false)
+  assert.equal(canResendWithModel(textModel, 'original', undefined, typeOnlyImage), false)
+  assert.equal(canResendWithModel(textModel, 'original', undefined, filenameOnlyImage), false)
+  assert.equal(canResendWithModel(visionModel, 'original', undefined, filenameOnlyImage), true)
+  assert.equal(canResendWithModel(textModel, 'original', undefined, text), true)
+  assert.equal(canResendWithModel(visionModel, 'vision', attachment), false)
+  assert.equal(canResendWithModel(undefined, 'original', attachment), false)
+})
+
+test('reply stream ignores stale frames and preserves progress when restored', () => {
+  const stream = createReplyStream(1, '首段🙂')
+  const updates: string[] = []
+  const unsubscribe = stream.subscribe(() => updates.push(stream.getSnapshot().text))
+  stream.append(2, '续写')
+  stream.append(2, '重复')
+  stream.restore(1, '落后的快照')
+  assert.deepEqual(stream.getSnapshot(), { sequence: 2, text: '首段🙂续写', restoredLength: '首段🙂'.length })
+
+  stream.restore(3, '恢复正文🙂')
+  stream.append(4, '结束')
+  assert.deepEqual(stream.getSnapshot(), { sequence: 4, text: '恢复正文🙂结束', restoredLength: '恢复正文🙂'.length })
+  unsubscribe()
+  stream.append(5, '。')
+  assert.deepEqual(updates, ['首段🙂续写', '恢复正文🙂', '恢复正文🙂结束'])
+})
+
+test('streaming backlog keeps at most twelve Unicode code points without splitting emoji', () => {
+  const tail = '🙂'.repeat(12)
+  assert.equal(streamingBacklogStart(''), 0)
+  assert.equal(streamingBacklogStart('短答🙂'), 0)
+  assert.equal(streamingBacklogStart('已显示🙂' + tail), '已显示🙂'.length)
 })
 
 test('trace events keep the text stream open until a final reply', (context) => {
@@ -188,7 +230,7 @@ test('retry replaces the earlier run and streams in its original exchange', () =
     assert.deepEqual(exchanges.map(({ id, run }) => [id, run.id]), [['first', 'retry-run'], ['later', 'later-run']])
     assert.equal(exchanges[1], detail.exchanges[1])
     const transcript = exchanges.map(({ id, question, run }) => renderExchange(
-      { id, question, status: run.status, text: run.text, runId: run.id }, run.text,
+      { id, question, status: run.status, text: run.text, runId: run.id },
     )).join('')
     assert.match(transcript, new RegExp(`先前问题.*${reply}.*后续话题.*新话题已有答复。`, 'su'))
   }

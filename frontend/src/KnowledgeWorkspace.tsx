@@ -19,7 +19,18 @@ type DocumentFilter = keyof typeof filters
 const hasImportInProgress = ({ documents }: { documents: KnowledgeDocument[] }) =>
   documents.some((document) => document.status === 'processing')
 
-type Upload = { id: string; file: File; state: 'uploading' | 'failed'; error?: string }
+const maximumUploadBytes = 256 * 1024
+
+type Upload = { id: string; file: File } & (
+  { state: 'uploading' } | { state: 'failed'; error: string; retryable: boolean }
+)
+
+function prepareUpload(file: File): Upload {
+  const item = { id: crypto.randomUUID(), file }
+  if (file.size === 0) return { ...item, state: 'failed', error: '文件为空。', retryable: false }
+  if (file.size > maximumUploadBytes) return { ...item, state: 'failed', error: '文件不能超过 256 KiB。', retryable: false }
+  return { ...item, state: 'uploading' }
+}
 
 function knowledgeOrigin(visibility: KnowledgeDocument['visibility'], reviewStatus?: KnowledgeDocument['reviewStatus'], category?: KnowledgeCategory) {
   if (category === 'leader_script') return `Leader 经验话术 · ${visibility === 'personal' ? '个人资料' : '团队资料'}`
@@ -116,11 +127,14 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
 
   async function uploadItems(items: Upload[]) {
     if (uploading.current || !items.length) return
+    const queue = items.map((item): Upload => item.state === 'failed' && item.retryable
+      ? { id: item.id, file: item.file, state: 'uploading' } : item)
+    const ids = new Set(queue.map(({ id }) => id))
+    setUploads((current) => [...current.filter(({ id }) => !ids.has(id)), ...queue])
     uploading.current = true
-    const ids = new Set(items.map(({ id }) => id))
-    setUploads((current) => [...current.filter(({ id }) => !ids.has(id)), ...items.map((item) => ({ ...item, state: 'uploading' as const }))])
     try {
-      for (const item of items) {
+      for (const item of queue) {
+        if (item.state === 'failed') continue
         try {
           await knowledgeApi.upload(item.file)
           setUploads((current) => current.filter(({ id }) => id !== item.id))
@@ -128,7 +142,7 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
           setSearchRevision((revision) => revision + 1)
         } catch (error) {
           setUploads((current) => current.map((entry) => entry.id === item.id
-            ? { ...entry, state: 'failed', error: errorMessage(error) } : entry))
+            ? { ...entry, state: 'failed', error: errorMessage(error), retryable: true } : entry))
         }
       }
     } finally {
@@ -175,16 +189,21 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
                   }, '已重新提交导入。')}>重试导入</button>
                 )}
                 {visibility === 'personal' && <button type="button" className="button-secondary personal-action" disabled={task.pending}
-                  onClick={() => setRemoving(document)}>移除</button>}
+                  onClick={() => openRemoval(document)}>移除</button>}
                 {visibility === 'team' && document.category === 'leader_script' && role === 'leader' &&
                   <button type="button" className="button-secondary personal-action" disabled={task.pending}
-                    onClick={() => setRemoving(document)}>撤回</button>}
+                    onClick={() => openRemoval(document)}>撤回</button>}
               </div>
             </li>
           ))}
         </ul>}
       </WorkspaceSection>
     )
+  }
+
+  function openRemoval(document: KnowledgeDocument) {
+    task.clearError()
+    setRemoving(document)
   }
 
   function closeRemoval() {
@@ -213,7 +232,7 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
         <input ref={uploadInput} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" multiple hidden onChange={(event) => {
           const selected = Array.from(event.currentTarget.files ?? [])
           event.currentTarget.value = ''
-          void uploadItems(selected.map((file) => ({ id: crypto.randomUUID(), file, state: 'uploading' })))
+          void uploadItems(selected.map(prepareUpload))
         }} />
         <button type="button" className="button-primary personal-action" disabled={uploadBusy}
           onClick={() => uploadInput.current?.click()}><Upload size={16} aria-hidden="true" />上传资料</button>
@@ -234,8 +253,12 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
         <ul className="m-0 grid list-none gap-2 p-0">
           {uploads.map((item) => <li key={item.id} className="flex flex-wrap items-center gap-2 text-sm [overflow-wrap:anywhere]">
             <span className="min-w-0 flex-1">{item.file.name} · {item.state === 'uploading' ? '正在上传' : item.error}</span>
-            {item.state === 'failed' && <button type="button" className="button-secondary personal-action" disabled={uploadBusy}
-              onClick={() => void uploadItems([item])}>重试上传</button>}
+            {item.state === 'failed' && <>
+              {item.retryable && <button type="button" className="button-secondary personal-action" disabled={uploadBusy}
+                onClick={() => void uploadItems([item])}>重试上传</button>}
+              <button type="button" className="button-secondary personal-action" aria-label={`移除上传条目 ${item.file.name}`}
+                onClick={() => setUploads((current) => current.filter(({ id }) => id !== item.id))}>移除</button>
+            </>}
           </li>)}
         </ul>
       </WorkspaceSection>}

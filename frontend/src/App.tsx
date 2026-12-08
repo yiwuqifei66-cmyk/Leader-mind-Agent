@@ -37,8 +37,7 @@ import { ReferenceDrawer } from './ReferenceDrawer'
 import { FeedbackDialog } from './WorkbenchDialogs'
 import { useWorkbench } from './useWorkbench'
 import type { DisplayAnswer } from './useWorkbench'
-import { useStreamingText } from './useStreamingText'
-import { citationKey, sendFeedback } from './workbenchApi'
+import { citationKey, imageAttachmentName, sendFeedback } from './workbenchApi'
 import type { AccountUser, CitationReference } from './workbenchApi'
 import { applyWorkbenchTheme, referenceLimits, saveWorkbenchPreferences, sidebarLimits } from './workbenchPreferences'
 import type { SidebarLayout, WorkbenchPreferences } from './workbenchPreferences'
@@ -46,7 +45,6 @@ import type { SidebarLayout, WorkbenchPreferences } from './workbenchPreferences
 const conversationSidebarId = 'conversation-sidebar'
 const referencePanelId = 'reference-panel'
 const questionLimit = 6000
-const imageFile = /\.(?:png|jpe?g|webp)$/iu
 const textFile = /\.(?:md|txt)$/iu
 const workspaceTitles = { chat: '对话', knowledge: '知识库', memory: '我的记忆' } as const
 type WorkspacePage = keyof typeof workspaceTitles
@@ -129,18 +127,20 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
   const exchanges = workbench.exchanges
   const activeClarification = pendingClarification(exchanges)
   const streaming = exchanges.find((exchange) => exchange.status === 'running')
-  const streamingText = useStreamingText(streaming?.runId, streaming?.text ?? '', streaming?.restoredCharacters ?? 0)
   const isGenerating = workbench.isSending
   const questionToSend = draft.trim()
   const localPracticeAllowed = !draftAttachment && !workbench.temporary && (workbench.view === 'practice' || requestsPractice(questionToSend))
-  const needsVision = Boolean(draftAttachment && imageFile.test(draftAttachment.name) && !workbench.selectedModel?.supportsImage)
+  const needsVision = Boolean(draftAttachment && imageAttachmentName.test(draftAttachment.name) && !workbench.selectedModel?.supportsImage)
   const sendDisabled = (!questionToSend && !draftAttachment) || isGenerating || needsVision || (!localPracticeAllowed && (
     workbench.connection !== 'ready' || workbench.detailLoading || Boolean(workbench.detailError)
     || !workbench.selectedModel || workbench.hasUnacceptedQuestion
   ))
   const hasModelPicker = workbench.view === 'server'
   useEffect(() => {
-    if (!draftAttachment || !imageFile.test(draftAttachment.name)) return
+    if (!draftAttachment || !imageAttachmentName.test(draftAttachment.name)) {
+      setAttachmentPreview(undefined)
+      return
+    }
     const url = URL.createObjectURL(draftAttachment)
     setAttachmentPreview({ file: draftAttachment, url })
     return () => URL.revokeObjectURL(url)
@@ -324,7 +324,7 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
 
   function chooseAttachment(file?: File) {
     if (!file) return
-    const isImage = imageFile.test(file.name)
+    const isImage = imageAttachmentName.test(file.name)
     if (!isImage && !textFile.test(file.name)) {
       setToast({ message: '请选择 PNG、JPEG、WebP、Markdown 或 TXT 文件。' })
       return
@@ -546,7 +546,6 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
                       exchange={exchange}
                       conversationId={workbench.activeId}
                       referencePanelId={referencePanelId}
-                      streamingText={exchange === streaming ? streamingText : ''}
                       onResumeStream={exchange === streaming && workbench.streamInterrupted ? workbench.resumeStream : undefined}
                       copied={toast?.copiedId === exchange.id}
                       actionDraft={actionDrafts[draftKey]}

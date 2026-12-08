@@ -1,6 +1,9 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import { errorMessage } from './workbenchApi'
 
+const pollInterval = 1200
+const maximumPollRetries = 3
+
 export function usePersonalResource<T>(load: (signal: AbortSignal) => Promise<T>, pollWhile?: (value: T) => boolean) {
   const [state, setState] = useState<{ data?: T; error?: string }>({})
   const [revision, reload] = useReducer((value: number) => value + 1, 0)
@@ -8,15 +11,22 @@ export function usePersonalResource<T>(load: (signal: AbortSignal) => Promise<T>
   useEffect(() => {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
+    let failures = 0
 
     async function read() {
       try {
         const data = await load(controller.signal)
         if (controller.signal.aborted) return
+        failures = 0
         setState({ data })
-        if (pollWhile?.(data)) timer = setTimeout(read, 1200)
+        if (pollWhile?.(data)) timer = setTimeout(read, pollInterval)
       } catch (error) {
-        if (!controller.signal.aborted) setState((current) => ({ ...current, error: errorMessage(error) }))
+        if (controller.signal.aborted) return
+        setState((current) => ({ ...current, error: errorMessage(error) }))
+        failures += 1
+        if (pollWhile && failures <= maximumPollRetries) {
+          timer = setTimeout(read, pollInterval * 2 ** (failures - 1))
+        }
       }
     }
     void read()
@@ -52,5 +62,5 @@ export function usePersonalTask() {
     }
   }
 
-  return { pending, error, notice, run }
+  return { pending, error, notice, clearError: () => setError(undefined), run }
 }

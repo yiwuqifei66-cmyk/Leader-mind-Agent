@@ -17,6 +17,7 @@ import {
   getConversations,
   getModelCatalog,
   getRun,
+  imageAttachmentName,
   mergeRunTrace,
   retryRun,
   sendMessage,
@@ -28,6 +29,17 @@ import type { AttachmentInfo, CitationReference, ConversationDetail, Conversatio
 
 export function availableReplyModels(models: ModelCatalog["models"] | undefined) {
   return models?.some(({ id }) => id !== "local-rules") ? models.filter(({ id }) => id !== "local-rules") : models;
+}
+
+export function canResendWithModel(
+  model: ModelCatalog["models"][number] | undefined,
+  originalModelId: string | undefined,
+  attachment?: AttachmentInfo,
+  file?: File,
+) {
+  const hasImage = attachment?.mediaType.startsWith("image/")
+    || (file && (file.type.startsWith("image/") || imageAttachmentName.test(file.name)));
+  return Boolean(model && model.id !== originalModelId && (!hasImage || model.supportsImage));
 }
 
 export type DisplayAnswer = {
@@ -56,7 +68,7 @@ export type DisplayExchange = {
   text?: string;
   runId?: string;
   trace?: Run["trace"];
-  restoredCharacters?: number;
+  replyStream?: ReplyStream;
   error?: string;
   retryable?: boolean;
   retrying?: boolean;
@@ -71,7 +83,7 @@ type PendingSend = { requestId: string; question: string; modelId: string; file?
 type RetryState = { messageId: string } & SendFailure;
 type Connection = "connecting" | "ready" | "offline";
 type DetailLoad = { id: string; error?: string };
-type VisibleRun = Run & { restoredCharacters?: number };
+type VisibleRun = Run & { replyStream?: ReplyStream };
 type VisibleConversation = ConversationSummary & {
   exchanges: { id: string; question: string; run: VisibleRun; attachment?: AttachmentInfo }[];
 };
@@ -125,10 +137,36 @@ export function updateRun(
   };
 }
 
+type ReplyStream = ReturnType<typeof createReplyStream>;
+
+export function createReplyStream(sequence: number, text: string) {
+  let snapshot = { sequence, text, restoredLength: text.length };
+  const listeners = new Set<() => void>();
+
+  function update(next: typeof snapshot) {
+    snapshot = next;
+    for (const listener of listeners) listener();
+  }
+
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    append(sequence: number, text: string) {
+      if (sequence > snapshot.sequence) update({ ...snapshot, sequence, text: snapshot.text + text });
+    },
+    restore(sequence: number, text: string) {
+      if (sequence >= snapshot.sequence) update({ sequence, text, restoredLength: text.length });
+    },
+  };
+}
+
 function restoreRun(run: Run): VisibleRun {
   const trace = mergeRunTrace([], run.trace);
   return run.status === "running"
-    ? { ...run, trace, restoredCharacters: Array.from(run.text).length }
+    ? { ...run, trace, replyStream: createReplyStream(run.sequence, run.text) }
     : { ...run, trace };
 }
 
@@ -139,8 +177,8 @@ function restoreConversation(conversation: ConversationDetail): VisibleConversat
   };
 }
 
-function acknowledgedRun(conversationId: string, messageId: string, runId: string, modelId?: string): Run {
-  return { id: runId, conversationId, messageId, modelId, status: "running", sequence: -1, text: "" };
+function acknowledgedRun(conversationId: string, messageId: string, runId: string, modelId?: string): VisibleRun {
+  return restoreRun({ id: runId, conversationId, messageId, modelId, status: "running", sequence: -1, text: "" });
 }
 
 export function useWorkbench(accountId?: string) {
@@ -182,9 +220,9 @@ export function useWorkbench(accountId?: string) {
     ? modelCatalog?.defaultModelId : preferredModelId;
   const selectedModel = availableModels?.find(({ id }) => id === selectedModelId);
   const needsDetail = knownConversation && !currentDetail && !currentSend;
-  const runningRunId = currentDetail?.exchanges.find(
-    (exchange) => exchange.run.status === "running",
-  )?.run.id;
+  const runningRun = currentDetail?.exchanges.find((exchange) => exchange.run.status === "running")?.run;
+  const runningRunId = runningRun?.id;
+  const replyStream = runningRun?.replyStream;
 
   useEffect(() => {
     let current = true;
@@ -239,23 +277,33 @@ export function useWorkbench(accountId?: string) {
   }, [serverId, needsDetail, connection, detailAttempt]);
 
   useEffect(() => {
-    if (!serverId || !runningRunId) return;
+    if (!serverId || !runningRunId || !replyStream) return;
 
     const conversationId = serverId;
     const runId = runningRunId;
+    const stream = replyStream;
     let cancelled = false;
+    let connected = false;
     let failures = 0;
     let closeStream: (() => void) | undefined;
     let timeout: number | undefined;
 
-    function applySnapshot(incoming: Run) {
-      if (incoming.id !== runId || incoming.conversationId !== conversationId) return;
+    function confirmConnection() {
+      if (connected) return;
+      connected = true;
       setInterruptedRun(null);
-      const restored = restoreRun(incoming);
+    }
+
+    function applySnapshot(incoming: Run) {
+      if (cancelled || incoming.id !== runId || incoming.conversationId !== conversationId) return;
+      confirmConnection();
+      const current = incoming.sequence >= stream.getSnapshot().sequence;
+      const nextStream = incoming.status === "running" ? stream : undefined;
+      if (current) nextStream?.restore(incoming.sequence, incoming.text);
       setDetails((value) => updateRun(value, conversationId, runId, (run) => {
-        const trace = mergeRunTrace(run.trace, restored.trace);
-        return incoming.sequence >= run.sequence
-          ? { ...restored, trace, modelId: incoming.modelId ?? run.modelId }
+        const trace = mergeRunTrace(run.trace, incoming.trace);
+        return current
+          ? { ...incoming, trace, replyStream: nextStream, modelId: incoming.modelId ?? run.modelId }
           : { ...run, trace };
       }));
     }
@@ -263,8 +311,9 @@ export function useWorkbench(accountId?: string) {
     function connect() {
       try {
         closeStream = subscribeRun(runId, applySnapshot, ({ sequence, text }) => {
-          setDetails((value) => updateRun(value, conversationId, runId, (run) =>
-            sequence > run.sequence ? { ...run, sequence, text: run.text + text } : run));
+          if (cancelled) return;
+          confirmConnection();
+          stream.append(sequence, text);
         }, recover, (step) => {
           if (!cancelled) setDetails((value) => updateRun(value, conversationId, runId, (run) => ({
             ...run, trace: mergeRunTrace(run.trace, [step]),
@@ -277,6 +326,7 @@ export function useWorkbench(accountId?: string) {
 
     function recover() {
       if (cancelled) return;
+      connected = false;
       setInterruptedRun(runId);
       failures += 1;
       if (failures > 3) return;
@@ -295,7 +345,7 @@ export function useWorkbench(accountId?: string) {
       closeStream?.();
       window.clearTimeout(timeout);
     };
-  }, [serverId, runningRunId, streamAttempt]);
+  }, [serverId, runningRunId, replyStream, streamAttempt]);
 
   function reconnect() {
     setConnection("connecting");
@@ -473,13 +523,12 @@ export function useWorkbench(accountId?: string) {
       text: run.text,
       runId: run.id,
       trace: run.trace,
-      restoredCharacters: run.restoredCharacters,
+      replyStream: run.replyStream,
       error: run.status === "failed" && modelUnavailable ? removedModelMessage : retry?.error ?? run.error?.message,
       retryable: canRecover && !modelUnavailable,
       retrying: Boolean(retry && !retry.error),
       needsAnotherModel: canRecover && id === latestMessageId && modelUnavailable,
-      canResend: Boolean(selectedModel && selectedModel.id !== run.modelId
-        && (!attachment?.mediaType.startsWith("image/") || selectedModel.supportsImage)),
+      canResend: canResendWithModel(selectedModel, run.modelId, attachment),
     };
   });
 
@@ -494,8 +543,7 @@ export function useWorkbench(accountId?: string) {
       retryable: Boolean(currentSend.error && !currentSend.modelUnavailable),
       canDiscard: Boolean(currentSend.error),
       needsAnotherModel: currentSend.modelUnavailable,
-      canResend: Boolean(selectedModel && selectedModel.id !== currentSend.modelId
-        && (!currentSend.attachment?.mediaType.startsWith("image/") || selectedModel.supportsImage)),
+      canResend: canResendWithModel(selectedModel, currentSend.modelId, currentSend.attachment, currentSend.file),
     });
   }
 
