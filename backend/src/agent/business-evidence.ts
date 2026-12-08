@@ -117,6 +117,7 @@ export function businessEvidenceGuide(context: AgentContext): BusinessEvidenceGu
 }
 
 export function matchesBusinessEvidence(guide: BusinessEvidenceGuide, passage: SearchMatch) {
+  if (passage.category === 'leader_script') return false
   return guide.section.test(passage.section) && guide.text.test(passage.text)
 }
 

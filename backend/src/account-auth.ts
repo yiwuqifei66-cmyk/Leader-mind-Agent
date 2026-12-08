@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { RequestError } from './contracts.js'
+import { RequestError, type AccountRole, type AccountUser } from './contracts.js'
+import { writeTransaction } from './database.js'
 
 export const legacyCookie = 'leader_session'
 export const accountCookie = 'leader_account_session'
@@ -11,8 +12,7 @@ const attemptWindow = 60_000
 const dummySalt = randomBytes(16).toString('hex')
 const dummyHash = Buffer.alloc(64)
 
-type Account = { id: string; username: string; ownerId: string; passwordSalt: string; passwordHash: string }
-type AccountUser = Pick<Account, 'id' | 'username'>
+type Account = AccountUser & { ownerId: string; passwordSalt: string; passwordHash: string }
 type AccountSession = { user: AccountUser; ownerId: string }
 
 export function sessionDigest(token: string): string {
@@ -33,8 +33,10 @@ function credentials(username: unknown, password: unknown) {
 
 export class AccountAuth {
   private readonly attempts = new Map<string, { expiresAt: number; count: number }>()
+  private readonly usernameAttempts = new Map<string, { expiresAt: number; count: number }>()
+  private readonly leaderIds = new Set<string>()
 
-  constructor(private readonly db: DatabaseSync) {
+  constructor(private readonly db: DatabaseSync, leaderUsernames = process.env.WORKBENCH_LEADER_USERNAMES ?? '') {
     db.exec(`
       CREATE TABLE IF NOT EXISTS workbench_accounts (
         id TEXT PRIMARY KEY NOT NULL,
@@ -49,7 +51,30 @@ export class AccountAuth {
         expires_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS account_sessions_expiry ON workbench_account_sessions(expires_at);
+      CREATE INDEX IF NOT EXISTS account_sessions_account ON workbench_account_sessions(account_id);
     `)
+    writeTransaction(db, () => {
+      if (!db.prepare('PRAGMA table_info(workbench_accounts)').all().some(({ name }) => name === 'role')) {
+        db.exec("ALTER TABLE workbench_accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('leader', 'member'))")
+      }
+    })
+    const lookup = db.prepare('SELECT id FROM workbench_accounts WHERE username = ?')
+    for (const name of leaderUsernames.split(',').map((value) => value.trim().toLowerCase()).filter(Boolean)) {
+      const account = lookup.get(name)
+      if (typeof account?.id !== 'string') {
+        throw new Error('WORKBENCH_LEADER_USERNAMES must contain only existing accounts.')
+      }
+      this.leaderIds.add(account.id)
+    }
+  }
+
+  setRole(username: string, role: AccountRole): boolean {
+    return Number(this.db.prepare('UPDATE workbench_accounts SET role = ? WHERE username = ?')
+      .run(role, username.trim().toLowerCase()).changes) > 0
+  }
+
+  private user({ id, username, role }: AccountUser): AccountUser {
+    return { id, username, role: this.leaderIds.has(id) ? 'leader' : role }
   }
 
   legacyOwner(token: string | undefined): string | undefined {
@@ -64,25 +89,35 @@ export class AccountAuth {
   current(token: string | undefined): AccountSession | undefined {
     if (!token || !tokenPattern.test(token)) return
     const row = this.db.prepare(`
-      SELECT account.id, account.username, account.owner_id AS ownerId
+      SELECT account.id, account.username, account.role, account.owner_id AS ownerId
       FROM workbench_account_sessions AS session
       JOIN workbench_accounts AS account ON account.id = session.account_id
       WHERE session.digest = ? AND session.expires_at > ?
-    `).get(sessionDigest(token), Date.now()) as Pick<Account, 'id' | 'username' | 'ownerId'> | undefined
-    if (row) return { user: { id: row.id, username: row.username }, ownerId: row.ownerId }
+    `).get(sessionDigest(token), Date.now()) as (AccountUser & { ownerId: string }) | undefined
+    if (row) return { user: this.user(row), ownerId: row.ownerId }
   }
 
   limit(key: string, maximum: number) {
+    this.countAttempt(this.attempts, key, maximum)
+  }
+
+  private countAttempt(attempts: typeof this.attempts, key: string, maximum: number) {
     const now = Date.now()
-    for (const [address, attempt] of this.attempts) {
-      if (attempt.expiresAt <= now) this.attempts.delete(address)
+    for (const [address, attempt] of attempts) {
+      if (attempt.expiresAt > now) break
+      attempts.delete(address)
     }
-    const attempt = this.attempts.get(key) ?? { expiresAt: now + attemptWindow, count: 0 }
-    if (attempt.count >= maximum || (!this.attempts.has(key) && this.attempts.size >= 1024)) {
+    const existing = attempts.get(key)
+    const attempt = existing ?? { expiresAt: now + attemptWindow, count: 0 }
+    if (attempt.count >= maximum) {
       throw new RequestError(429, 'AUTH_RATE_LIMITED', '尝试次数过多，请稍后重试。')
     }
+    if (!existing && attempts.size >= 1024) {
+      const oldest = attempts.keys().next()
+      if (!oldest.done) attempts.delete(oldest.value)
+    }
     attempt.count++
-    this.attempts.set(key, attempt)
+    attempts.set(key, attempt)
   }
 
   async register(username: unknown, password: unknown, claimLegacy: boolean, legacyToken: string | undefined,
@@ -96,8 +131,7 @@ export class AccountAuth {
     }
     const salt = randomBytes(16).toString('hex')
     const hash = (await derivePassword(secret, salt)).toString('hex')
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
+    return writeTransaction(this.db, () => {
       if (this.findAccount(name)) throw new RequestError(409, 'ACCOUNT_EXISTS', '该账号已被注册，可以直接登录。')
       const id = randomUUID()
       let ownerId = this.legacyOwner(claimLegacy ? legacyToken : undefined)
@@ -110,24 +144,24 @@ export class AccountAuth {
         INSERT INTO workbench_accounts (id, username, owner_id, password_salt, password_hash) VALUES (?, ?, ?, ?, ?)
       `).run(id, name, ownerId, salt, hash)
       const token = this.issue(id, previousToken)
-      this.db.exec('COMMIT')
-      return { user: { id, username: name }, token }
-    } catch (error) {
-      this.db.exec('ROLLBACK')
-      throw error
-    }
+      const user: AccountUser = { id, username: name, role: 'member' }
+      return { user, token }
+    })
   }
 
   async login(username: unknown, password: unknown, previousToken: string | undefined) {
     const { name, secret } = credentials(username, password)
-    const account = usernamePattern.test(name) ? this.findAccount(name) : undefined
+    const validName = usernamePattern.test(name)
+    if (validName) this.countAttempt(this.usernameAttempts, name, 8)
+    const account = validName ? this.findAccount(name) : undefined
     const hash = await derivePassword(secret, account?.passwordSalt ?? dummySalt)
     const expected = account ? Buffer.from(account.passwordHash, 'hex') : dummyHash
     if (!timingSafeEqual(hash, expected) || !account) {
       throw new RequestError(401, 'INVALID_CREDENTIALS', '账号或密码不正确。')
     }
-    const token = this.issue(account.id, previousToken)
-    return { user: { id: account.id, username: account.username }, token }
+    const token = writeTransaction(this.db, () => this.issue(account.id, previousToken))
+    this.usernameAttempts.delete(name)
+    return { user: this.user(account), token }
   }
 
   revoke(token: string | undefined) {
@@ -138,7 +172,7 @@ export class AccountAuth {
 
   private findAccount(username: string): Account | undefined {
     return this.db.prepare(`
-      SELECT id, username, owner_id AS ownerId, password_salt AS passwordSalt, password_hash AS passwordHash
+      SELECT id, username, role, owner_id AS ownerId, password_salt AS passwordSalt, password_hash AS passwordHash
       FROM workbench_accounts WHERE username = ?
     `).get(username) as Account | undefined
   }

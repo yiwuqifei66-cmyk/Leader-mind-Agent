@@ -54,6 +54,7 @@ const exception = /仅限|只限|前提|除非|除外|例外|特殊|特批|但[�
 
 export function preparationSteps(context: AgentContext, hit: SearchMatch): EvidenceStep[] {
   if (!fitsKnownScope(context, hit) || (hit.status !== 'reviewed' && hit.status !== 'sample')) return []
+  if (hit.category === 'leader_script' && (context.intent !== 'method' || hit.section !== '核心话术')) return []
   const forApproval = context.intent === 'trial_rule'
   if (forApproval && appointmentChangeMaterial.test(`${hit.title} ${hit.section}`)) return []
   return paragraphs(hit.text).flatMap((paragraph) => {
@@ -75,7 +76,8 @@ const allowsBooking = /(?:直接|即可|可以|可)(?:安排|排|预约)/u
 
 export function approvalSteps(context: AgentContext, hit: SearchMatch): ApprovalEvidence[] {
   const { campus, format } = hit.scope ?? {}
-  if (context.intent !== 'trial_rule' || hit.visibility === 'personal' || hit.status !== 'reviewed' || !fitsKnownScope(context, hit)
+  if (context.intent !== 'trial_rule' || hit.category === 'leader_script' || hit.visibility === 'personal'
+    || hit.status !== 'reviewed' || !fitsKnownScope(context, hit)
     || !campus || (campus.kind !== 'all' && campus.kind !== 'specific')
     || (format !== 'any' && format !== 'online' && format !== 'offline')
     || exception.test(hit.text)) return []

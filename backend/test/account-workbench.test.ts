@@ -1,15 +1,115 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { accountCookie, legacyCookie } from '../src/account-auth.js'
+import { AccountAuth, accountCookie, legacyCookie } from '../src/account-auth.js'
 import { createApp } from '../src/app.js'
-import { openDatabase } from '../src/database.js'
+import { openDatabase, writeTransaction } from '../src/database.js'
 
 function cookieHeader(value: string | string[] | undefined, name: string) {
   const cookie = [value].flat().find((line) => line?.startsWith(`${name}=`))
   assert.ok(cookie, `Missing ${name} cookie`)
   return cookie
 }
+
+test('account roles migrate, ignore registration input and resolve server-configured leaders', async (t) => {
+  const db = openDatabase(':memory:')
+  t.after(() => db.close())
+  db.exec(`CREATE TABLE workbench_accounts (id TEXT PRIMARY KEY NOT NULL, username TEXT UNIQUE NOT NULL,
+    owner_id TEXT UNIQUE NOT NULL REFERENCES sessions(id), password_salt TEXT NOT NULL, password_hash TEXT NOT NULL)`)
+  const accounts = new AccountAuth(db, '')
+  assert.ok(db.prepare("PRAGMA index_list(workbench_account_sessions)").all().some(({ name }) => name === 'account_sessions_account'))
+  const bootstrap = createApp({ db, accountLogin: true })
+  t.after(() => bootstrap.close())
+  const password = 'Desk-Account-Role-Test'
+  const register = (username: string) => bootstrap.inject({ method: 'POST', url: '/api/auth/register',
+    payload: { username, password, role: 'leader' } })
+  const configured = await register('configured.lead')
+  const manual = await register('manual.lead')
+  assert.equal(configured.statusCode, 201)
+  assert.equal(manual.statusCode, 201)
+  assert.equal(configured.json().user.role, 'member')
+  assert.equal(manual.json().user.role, 'member')
+  assert.ok(accounts.setRole('MANUAL.LEAD', 'leader'))
+  assert.equal(accounts.setRole('unknown.user', 'leader'), false)
+  const previous = process.env.WORKBENCH_LEADER_USERNAMES
+  process.env.WORKBENCH_LEADER_USERNAMES = ' configured.lead , '
+  const app = (() => {
+    try {
+      return createApp({ db, accountLogin: true })
+    } finally {
+      if (previous === undefined) delete process.env.WORKBENCH_LEADER_USERNAMES
+      else process.env.WORKBENCH_LEADER_USERNAMES = previous
+    }
+  })()
+  t.after(() => app.close())
+  for (const registration of [configured, manual]) {
+    const { id, username } = registration.json().user
+    const cookie = cookieHeader(registration.headers['set-cookie'], accountCookie).split(';')[0]!
+    assert.deepEqual((await app.inject({ url: '/api/auth/me', headers: { cookie } })).json().user, { id, username, role: 'leader' })
+    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username, password, role: 'member' } })
+    assert.equal(login.statusCode, 200)
+    assert.deepEqual(login.json().user, { id, username, role: 'leader' })
+  }
+  assert.equal(db.prepare("SELECT role FROM workbench_accounts WHERE username = 'configured.lead'").get()?.role, 'member')
+  assert.throws(() => new AccountAuth(db, 'unregistered.lead'), /only existing accounts/u)
+})
+
+test('a full rate-limit cache admits a new key and retains recently added counters', () => {
+  const db = openDatabase(':memory:')
+  try {
+    const accounts = new AccountAuth(db, '')
+    for (let index = 0; index < 1024; index++) accounts.limit(`test:${index}`, 1)
+    assert.doesNotThrow(() => accounts.limit('test:new', 1))
+    assert.throws(() => accounts.limit('test:1023', 1), { code: 'AUTH_RATE_LIMITED' })
+    assert.doesNotThrow(() => accounts.limit('test:0', 1))
+  } finally {
+    db.close()
+  }
+})
+
+test('login counts normalized usernames and IPs separately and clears username failures on success', async (t) => {
+  const db = openDatabase(':memory:')
+  const app = createApp({ db, accountLogin: true, trustProxy: true })
+  t.after(async () => { await app.close(); db.close() })
+  const password = 'Desk-Retry-Test-Password'
+  const signup = await app.inject({ method: 'POST', url: '/api/auth/register',
+    headers: { 'x-forwarded-proto': 'https' }, payload: { username: 'retry.user', password } })
+  assert.equal(signup.statusCode, 201)
+  assert.match(cookieHeader(signup.headers['set-cookie'], accountCookie), /Secure/iu)
+  const login = (username: string, secret: string, address: string) => app.inject({
+    method: 'POST', url: '/api/auth/login', headers: { 'x-forwarded-for': address }, payload: { username, password: secret },
+  })
+  for (let attempt = 0; attempt < 7; attempt++) {
+    assert.equal((await login(' RETRY.USER ', 'wrong', '192.0.2.1')).statusCode, 401)
+  }
+  assert.equal((await login('retry.user', password, '192.0.2.1')).statusCode, 200)
+  for (let attempt = 0; attempt < 8; attempt++) {
+    assert.equal((await login('retry.user', 'wrong', '192.0.2.2')).statusCode, 401)
+  }
+  assert.equal((await login('retry.user', password, '192.0.2.3')).statusCode, 429)
+  for (let attempt = 0; attempt < 4; attempt++) {
+    assert.equal((await login(`other.${attempt}`, 'wrong', '192.0.2.2')).statusCode, 401)
+  }
+  assert.equal((await login('other.user', 'wrong', '192.0.2.2')).statusCode, 429)
+  assert.equal((await login('other.user', 'wrong', '192.0.2.3')).statusCode, 401)
+})
+
+test('write transactions preserve begin failures and SQLite-triggered rollbacks', () => {
+  const db = openDatabase(':memory:')
+  try {
+    db.exec('CREATE TABLE records (id INTEGER PRIMARY KEY); BEGIN IMMEDIATE; INSERT INTO records VALUES (1);')
+    assert.throws(() => writeTransaction(db, () => assert.fail('the write must not start')), /cannot start a transaction/u)
+    assert.equal(db.isTransaction, true)
+    db.exec('COMMIT')
+    assert.throws(() => writeTransaction(db, () => {
+      db.exec('INSERT INTO records VALUES (2); INSERT OR ROLLBACK INTO records VALUES (1);')
+    }), /UNIQUE constraint failed/u)
+    assert.equal(db.isTransaction, false)
+    assert.deepEqual(db.prepare('SELECT id FROM records').all().map(({ id }) => id), [1])
+  } finally {
+    db.close()
+  }
+})
 
 test('accounts protect the workbench, retain data on re-login and revoke the old session', async (t) => {
   const db = openDatabase(':memory:')
@@ -31,8 +131,9 @@ test('accounts protect the workbench, retain data on re-login and revoke the old
   assert.match(aCookie, /Path=\/api/i)
   const a = { cookie: aCookie.split(';')[0]! }
   const user = registration.json().user
-  assert.deepEqual(Object.keys(user).sort(), ['id', 'username'])
+  assert.deepEqual(Object.keys(user).sort(), ['id', 'role', 'username'])
   assert.equal(user.username, credentials.username)
+  assert.equal(user.role, 'member')
   const record = db.prepare('SELECT password_salt, password_hash FROM workbench_accounts WHERE id = ?').get(user.id)
   assert.match(String(record?.password_salt), /^[\da-f]{32}$/)
   assert.match(String(record?.password_hash), /^[\da-f]{128}$/)

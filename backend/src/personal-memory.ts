@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { extractPersonalMemory } from './agent/memory-extraction.js'
 import { canonicalPreference, classifyPreference, kickoffTask, preferenceScope, reportTask } from './agent/memory-preferences.js'
 import { RequestError, type MemoryContextItem, type MemoryKind, type PersonalMemoryContext } from './contracts.js'
+import { writeTransaction } from './database.js'
 import { notFound } from './workbench-store.js'
 
 type Source = { kind: 'message' | 'paste' | 'manual'; quote: string; conversationId?: string;
@@ -418,14 +419,6 @@ export class PersonalMemory {
   }
 
   private transaction<T>(work: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
-      const result = work()
-      this.db.exec('COMMIT')
-      return result
-    } catch (error) {
-      this.db.exec('ROLLBACK')
-      throw error
-    }
+    return writeTransaction(this.db, work)
   }
 }

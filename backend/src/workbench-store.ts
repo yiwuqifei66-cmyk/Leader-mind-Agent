@@ -5,6 +5,7 @@ import type {
   AgentInput, Answer, ApiError, AttachmentInfo, AttachmentInput, AttachmentMediaType, Conversation, ConversationSummary,
   PassageKey, Run, RunTraceStep, Submission, TracePhase,
 } from './contracts.js'
+import { writeTransaction } from './database.js'
 
 type Row = {
   id: string; conversation_id: string; message_id: string; status: Run['status']; sequence: number;
@@ -172,6 +173,21 @@ export class WorkbenchStore {
 
   private removeExpiredAttachments(): void {
     this.db.prepare('DELETE FROM attachments WHERE expires_at <= ?').run(Date.now())
+  }
+
+  knowledgeSource(sessionId: string, conversationId?: string, messageId?: string): { conversationId?: string; messageId?: string } {
+    if (messageId) {
+      const row = this.db.prepare(`SELECT c.id FROM messages m JOIN conversations c ON c.id = m.conversation_id
+        WHERE m.id = ? AND c.session_id = ? AND (? IS NULL OR c.id = ?)`)
+        .get(messageId, sessionId, conversationId ?? null, conversationId ?? null)
+      if (typeof row?.id !== 'string') throw notFound()
+      return { conversationId: row.id, messageId }
+    }
+    if (conversationId) {
+      if (!this.db.prepare('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?').get(conversationId, sessionId)) throw notFound()
+      return { conversationId }
+    }
+    return {}
   }
 
   conversation(sessionId: string, id: string): Conversation {
@@ -357,14 +373,6 @@ export class WorkbenchStore {
   }
 
   private transaction<T>(work: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
-      const result = work()
-      this.db.exec('COMMIT')
-      return result
-    } catch (error) {
-      this.db.exec('ROLLBACK')
-      throw error
-    }
+    return writeTransaction(this.db, work)
   }
 }

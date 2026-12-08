@@ -35,6 +35,7 @@ const answerSchema = {
 
 export const sampleNotice = '以上依据含脱敏演示资料，办理时以教务确认的现行口径为准。'
 export const personalNotice = '以上含个人资料，仅供工作准备参考。'
+export const leaderScriptNotice = '以上含 Leader 经验话术，办理事项以适用的现行制度为准。'
 const noEvidenceStep = '现有资料无法确认这项教务处理办法。请补充相关场景，或向负责教务核实现行口径。'
 const formattingMetadata = /^(?:【适用范围[：:].*?】|>\s*⚠️?|\|[\s:|-]+\|$)/u
 const sampleMetadata = /^(?:资料性质[：:]|关联痛点[：:]|典型提问[：:]|原始证据定位[：:]|线索[：:]|根据历史脱敏资料重写|使用话术前核对当前规则|这是从业务台账整理|[-*]\s*家长[：:]|[-*]\s*顾问示例[：:]\s*我收到了[。！]?$)/u
@@ -115,6 +116,7 @@ export function noticesForReferences(passages: readonly SearchMatch[], reference
   const cited = passages.filter(({ referenceId }) => referenceIds.includes(referenceId))
   if (cited.some((hit) => hit.status === 'sample' && hit.visibility !== 'personal')) notices.push(sampleNotice)
   if (cited.some((hit) => hit.visibility === 'personal')) notices.push(personalNotice)
+  if (cited.some((hit) => hit.category === 'leader_script')) notices.push(leaderScriptNotice)
   return notices
 }
 
@@ -255,9 +257,12 @@ export async function generateAnswer(
   context: AgentContext, passages: SearchMatch[], model: ModelClient | undefined, signal: AbortSignal,
 ): Promise<AgentResult> {
   signal.throwIfAborted()
-  const candidates = passages.slice(0, 5).flatMap((hit) => {
+  const scripts = new Set(passages.filter((hit) => hit.category === 'leader_script').map(({ referenceId }) => referenceId))
+  const available = passages.slice(0, 5).flatMap((hit) => {
     return preparationSteps(context, withoutTeamSampleMetadata(hit)).slice(0, 6)
   })
+  const policyCandidates = available.filter(({ referenceId }) => !scripts.has(referenceId))
+  const candidates = policyCandidates.length ? policyCandidates : available
   if (context.intent === 'trial_rule') {
     const result = trialRuleAnswer(context, passages, candidates.slice(0, 6))
     const correction = describeCorrection(context)
@@ -291,9 +296,9 @@ export async function generateAnswer(
         scene: context.scene,
         campus: context.campus,
         format: context.format,
-        passages: passages.slice(0, 5).flatMap(({ referenceId, title, section, version, status, scope, visibility }) => {
+        passages: passages.slice(0, 5).flatMap(({ referenceId, title, section, version, status, scope, visibility, category }) => {
           const quotes = candidates.filter((candidate) => candidate.referenceId === referenceId).map(({ quote }) => quote)
-          return quotes.length ? [{ referenceId, title, section, version, status, scope, visibility, quotes }] : []
+          return quotes.length ? [{ referenceId, title, section, version, status, scope, visibility, category, quotes }] : []
         }),
       }),
     }, signal)

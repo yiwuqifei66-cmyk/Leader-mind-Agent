@@ -90,7 +90,8 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
   if (shouldRephrase && context.fallbackQuery !== context.primaryQuery) await collect(context.fallbackQuery)
 
   if (guidedHits.size) return { passages: [...guidedHits.values()], matchedGuide: guide }
-  const matches = [...hits.values()].sort((left, right) => right.score - left.score
+  const matches = [...hits.values()].sort((left, right) => Number(left.hit.category === 'leader_script')
+    - Number(right.hit.category === 'leader_script') || right.score - left.score
     || Number(right.hit.status === 'reviewed') - Number(left.hit.status === 'reviewed')).map(({ hit }) => hit)
   return { passages: rankEvidence ? rankEvidence(matches, context.topicQuestion) : matches }
 }

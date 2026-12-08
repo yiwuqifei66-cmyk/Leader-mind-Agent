@@ -1,23 +1,28 @@
 import { FileText, Search, Upload } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { knowledgeApi } from './personalApi'
-import type { KnowledgeDocument } from './personalApi'
+import { LeaderScriptDialog } from './LeaderScriptDialog'
+import { knowledgeApi, leaderScriptApi } from './personalApi'
+import type { KnowledgeDocument, LeaderScriptDraft } from './personalApi'
 import { displayPersonalDate, personalInputClass, WorkspaceSection, WorkspaceStatus } from './PersonalWorkspace'
 import { usePersonalResource, usePersonalTask } from './usePersonalResource'
 import { WorkbenchDialog } from './WorkbenchDialogs'
 import { errorMessage } from './workbenchApi'
+import type { AccountUser, KnowledgeCategory } from './workbenchApi'
 
 type KnowledgeLocation = { id: string; passageId?: string; version?: string | number }
 
 const documentState = { processing: '处理中', ready: '可用', failed: '导入失败' }
 const reviewState = { sample: '待核样例', reviewed: '已审核' }
+const filters = { all: '全部', policy: '正式资料', leader_script: 'Leader 话术', personal: '个人资料' } as const
+type DocumentFilter = keyof typeof filters
 const hasImportInProgress = ({ documents }: { documents: KnowledgeDocument[] }) =>
   documents.some((document) => document.status === 'processing')
 
 type Upload = { id: string; file: File; state: 'uploading' | 'failed'; error?: string }
 
-function knowledgeOrigin(visibility: KnowledgeDocument['visibility'], reviewStatus?: KnowledgeDocument['reviewStatus']) {
+function knowledgeOrigin(visibility: KnowledgeDocument['visibility'], reviewStatus?: KnowledgeDocument['reviewStatus'], category?: KnowledgeCategory) {
+  if (category === 'leader_script') return `Leader 经验话术 · ${visibility === 'personal' ? '个人资料' : '团队资料'}`
   if (visibility === 'personal') return '个人资料'
   return reviewStatus ? `团队资料 · ${reviewState[reviewStatus]}` : '团队资料'
 }
@@ -38,7 +43,7 @@ function KnowledgePreview({ location, onClose }: { location: KnowledgeLocation; 
       <WorkspaceStatus error={error} onRetry={reload} />
       {data && (
         <div className="grid gap-3 pt-2 text-sm [overflow-wrap:anywhere]">
-          <p className="m-0 text-[var(--subtle)]">{data.name} · 版本 {data.version} · {knowledgeOrigin(data.visibility, data.reviewStatus)}</p>
+          <p className="m-0 text-[var(--subtle)]">版本 {data.version} · {knowledgeOrigin(data.visibility, data.reviewStatus, data.category)}</p>
           {location.version !== undefined && String(location.version) !== String(data.version) ? (
             <WorkspaceStatus error="搜索结果对应的版本已更新，请重新搜索后查看。" />
           ) : data.passages.length ? data.passages.map((passage) => {
@@ -70,7 +75,9 @@ function KnowledgeSearchResults({ query, onOpen }: { query: string; onOpen: (loc
             <button type="button" onClick={() => onOpen({ id: match.documentId, passageId: match.passageId, version: match.version })}
               className="grid w-full gap-1 rounded-lg border-0 bg-transparent px-2 py-2 text-left hover:bg-[var(--wash)] [overflow-wrap:anywhere]">
               <strong className="text-sm">{match.title} · {match.section}</strong>
-              {match.visibility && <span className="text-xs text-[var(--subtle)]">{knowledgeOrigin(match.visibility, match.status)}</span>}
+              {(match.visibility || match.category === 'leader_script') && <span className="text-xs text-[var(--subtle)]">
+                {knowledgeOrigin(match.visibility ?? 'team', match.status, match.category)}
+              </span>}
               <span className="line-clamp-2 text-sm text-[var(--subtle)]">{match.text}</span>
             </button>
           </li>
@@ -80,8 +87,11 @@ function KnowledgeSearchResults({ query, onOpen }: { query: string; onOpen: (loc
   )
 }
 
-export function KnowledgeWorkspace() {
+export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
   const list = usePersonalResource(knowledgeApi.list, hasImportInProgress)
+  const loadDrafts = useCallback((signal: AbortSignal) => role ? leaderScriptApi.list(signal)
+    : Promise.resolve({ drafts: [] }), [role])
+  const drafts = usePersonalResource(loadDrafts)
   const task = usePersonalTask()
   const uploadInput = useRef<HTMLInputElement>(null)
   const uploading = useRef(false)
@@ -91,6 +101,9 @@ export function KnowledgeWorkspace() {
   const [searchRevision, setSearchRevision] = useState(0)
   const [location, setLocation] = useState<KnowledgeLocation>()
   const [removing, setRemoving] = useState<KnowledgeDocument>()
+  const [scriptEditor, setScriptEditor] = useState<true | LeaderScriptDraft>()
+  const [filter, setFilter] = useState<DocumentFilter>('all')
+  const [scriptNotice, setScriptNotice] = useState<string>()
   const uploadBusy = uploads.some((item) => item.state === 'uploading')
 
   function openPreview(loc: KnowledgeLocation) {
@@ -130,7 +143,9 @@ export function KnowledgeWorkspace() {
   }
 
   function renderDocuments(visibility: KnowledgeDocument['visibility']) {
-    const documents = list.data?.documents.filter((item) => item.visibility === visibility)
+    const documents = list.data?.documents.filter((item) => item.visibility === visibility && (
+      filter === 'all' || filter === 'personal' || (filter === 'policy' ? item.category !== 'leader_script' : item.category === 'leader_script')
+    ))
     return (
       <WorkspaceSection title={visibility === 'personal' ? '个人资料' : '团队资料'}>
         {documents?.length === 0 && <p className="m-0 py-1 text-sm text-[var(--subtle)]">暂无{visibility === 'personal' ? '个人' : '可访问的团队'}资料。</p>}
@@ -142,7 +157,8 @@ export function KnowledgeWorkspace() {
                 <div>
                   <strong className="text-sm">{document.title}</strong>
                   <p className="m-0 text-xs text-[var(--subtle)]">
-                    {visibility === 'team' && document.reviewStatus ? reviewState[document.reviewStatus] : documentState[document.status]}
+                    {document.category === 'leader_script' ? 'Leader 经验话术'
+                      : visibility === 'team' && document.reviewStatus ? reviewState[document.reviewStatus] : documentState[document.status]}
                     {' · 版本 '}{document.version} · {document.passageCount} 段
                   </p>
                   {document.updatedAt && <p className="m-0 text-xs text-[var(--subtle)]">{displayPersonalDate(document.updatedAt)}</p>}
@@ -160,6 +176,9 @@ export function KnowledgeWorkspace() {
                 )}
                 {visibility === 'personal' && <button type="button" className="button-secondary personal-action" disabled={task.pending}
                   onClick={() => setRemoving(document)}>移除</button>}
+                {visibility === 'team' && document.category === 'leader_script' && role === 'leader' &&
+                  <button type="button" className="button-secondary personal-action" disabled={task.pending}
+                    onClick={() => setRemoving(document)}>撤回</button>}
               </div>
             </li>
           ))}
@@ -172,6 +191,18 @@ export function KnowledgeWorkspace() {
     if (task.pending) return
     setRemoving(undefined)
   }
+
+  function scriptsChanged(message?: string) {
+    drafts.reload()
+    if (message) {
+      setScriptNotice(message)
+      list.reload()
+      setSearchRevision((revision) => revision + 1)
+    }
+  }
+
+  const withdrawing = removing?.visibility === 'team'
+  const removalAction = withdrawing ? '撤回' : '移除'
 
   return (
     <>
@@ -186,6 +217,10 @@ export function KnowledgeWorkspace() {
         }} />
         <button type="button" className="button-primary personal-action" disabled={uploadBusy}
           onClick={() => uploadInput.current?.click()}><Upload size={16} aria-hidden="true" />上传资料</button>
+        {role && <button type="button" className="button-secondary personal-action" onClick={() => {
+          setScriptNotice(undefined)
+          setScriptEditor(true)
+        }}>沉淀话术</button>}
         <form className="flex min-w-[12rem] flex-1 gap-1.5" onSubmit={updateSearch}>
           <input className={personalInputClass} type="search" aria-label="搜索知识库" placeholder="搜索资料原文"
             maxLength={500} value={query} onChange={(event) => setQuery(event.target.value)} />
@@ -194,6 +229,7 @@ export function KnowledgeWorkspace() {
       </div>
       <WorkspaceStatus error={list.error} notice={list.loading ? '正在加载知识库…' : undefined} onRetry={list.reload} />
       <WorkspaceStatus error={!removing ? task.error : undefined} notice={task.notice} />
+      <WorkspaceStatus notice={scriptNotice} />
       {uploads.length > 0 && <WorkspaceSection title="上传队列">
         <ul className="m-0 grid list-none gap-2 p-0">
           {uploads.map((item) => <li key={item.id} className="flex flex-wrap items-center gap-2 text-sm [overflow-wrap:anywhere]">
@@ -204,20 +240,48 @@ export function KnowledgeWorkspace() {
         </ul>
       </WorkspaceSection>}
       {search && <KnowledgeSearchResults key={searchRevision} query={search} onOpen={openPreview} />}
-      {list.data && renderDocuments('personal')}
-      {list.data && renderDocuments('team')}
+      {role && <WorkspaceSection title="待确认话术草稿">
+        <WorkspaceStatus error={drafts.error} notice={drafts.loading ? '正在加载草稿…' : undefined} onRetry={drafts.reload} />
+        {drafts.data?.drafts.length === 0 && <p className="m-0 text-sm text-[var(--subtle)]">暂无待确认草稿。</p>}
+        {drafts.data?.drafts.length ? <ul className="m-0 grid list-none gap-2 p-0">
+          {drafts.data.drafts.map((draft) => <li key={draft.id} className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{draft.title}</span>
+            <button type="button" className="button-secondary personal-action" onClick={() => {
+              setScriptNotice(undefined)
+              setScriptEditor(draft)
+            }}>继续编辑</button>
+            <button type="button" className="button-secondary personal-action" disabled={task.pending}
+              onClick={() => void task.run(async () => {
+                await leaderScriptApi.discard(draft.id)
+                drafts.reload()
+              }, '话术草稿已丢弃。')}>丢弃</button>
+          </li>)}
+        </ul> : null}
+      </WorkspaceSection>}
+      {list.data && <>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="资料分类">
+          {(Object.keys(filters) as DocumentFilter[]).map((value) => <button key={value} type="button"
+            aria-pressed={filter === value} className={`${filter === value ? 'button-primary' : 'button-secondary'} personal-action`}
+            onClick={() => setFilter(value)}>{filters[value]}</button>)}
+        </div>
+        {filter !== 'policy' && renderDocuments('personal')}
+        {filter !== 'personal' && renderDocuments('team')}
+      </>}
+      {role && scriptEditor && <LeaderScriptDialog role={role} initialDraft={scriptEditor === true ? undefined : scriptEditor}
+        onChanged={scriptsChanged} onClose={() => setScriptEditor(undefined)} />}
       {location && <KnowledgePreview location={location} onClose={closePreview} />}
-      {removing && <WorkbenchDialog title="移除个人资料" onClose={closeRemoval}>
-        <p className="text-sm [overflow-wrap:anywhere]">移除「{removing.title}」后，它不再供对话检索和预览。</p>
+      {removing && <WorkbenchDialog title={withdrawing ? '撤回团队话术' : '移除个人资料'} onClose={closeRemoval}>
+        <p className="text-sm [overflow-wrap:anywhere]">{removalAction}「{removing.title}」后，它不再供对话检索和预览。</p>
         <WorkspaceStatus error={task.error} />
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className="button-secondary" onClick={closeRemoval} disabled={task.pending}>取消</button>
           <button type="button" className="button-primary" disabled={task.pending} onClick={() => void task.run(async () => {
-            await knowledgeApi.remove(removing.id)
+            if (withdrawing) await leaderScriptApi.withdraw(removing.id)
+            else await knowledgeApi.remove(removing.id)
             setRemoving(undefined)
             list.reload()
             setSearchRevision((revision) => revision + 1)
-          }, '资料已移除。')}>{task.pending ? '正在移除…' : '确认移除'}</button>
+          }, `资料已${removalAction}。`)}>{task.pending ? `正在${removalAction}…` : `确认${removalAction}`}</button>
         </div>
       </WorkbenchDialog>}
     </>

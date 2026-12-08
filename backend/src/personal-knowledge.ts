@@ -1,19 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { RequestError } from './contracts.js'
+import { RequestError, type KnowledgeCategory } from './contracts.js'
+import { writeTransaction } from './database.js'
 import type { KnowledgeStore } from './knowledge.js'
 import { notFound } from './workbench-store.js'
 
 export const documentLimit = 256 * 1024
 type Upload = { id: string; owner: string; name: string; bytes: Uint8Array; status: 'processing' | 'ready' | 'failed';
   updatedAt: string; error: string | null; passageCount: number }
-type TeamDocument = { id: string; title: string; name: string; version: string; source: string; passageCount: number;
-  reviewStatus: 'sample' | 'reviewed' }
+type PublishedDocument = { id: string; title: string; name: string; version: string; source: string; passageCount: number;
+  reviewStatus: 'sample' | 'reviewed'; category: KnowledgeCategory; visibility: 'personal' | 'team' }
 const uploadFields = 'id, owner, name, bytes, status, updated_at AS updatedAt, error, passage_count AS passageCount'
 
 function describe(upload: Omit<Upload, 'bytes' | 'owner'>) {
   const { id, name, status, updatedAt, error, passageCount } = upload
-  return { id, title: name, name, status, updatedAt, passageCount, visibility: 'personal' as const,
+  return { id, title: name, name, status, updatedAt, passageCount, visibility: 'personal' as const, category: 'policy' as const,
     version: '1', ...(error ? { error } : {}) }
 }
 
@@ -33,14 +34,16 @@ export class PersonalKnowledge {
       SELECT id, name, status, updated_at AS updatedAt, error, passage_count AS passageCount
       FROM personal_knowledge_uploads WHERE owner = ? ORDER BY updated_at DESC, id
     `).all(owner) as Omit<Upload, 'owner' | 'bytes'>[]
-    const team = (this.db.prepare(`
-      SELECT d.document_id AS id, d.title, d.title AS name, d.version, d.source, d.status AS reviewStatus,
+    const published = (this.db.prepare(`
+      SELECT d.document_id AS id, d.title, d.title AS name, d.version, d.source, d.status AS reviewStatus, d.category,
+        CASE WHEN d.owner_session IS NULL THEN 'team' ELSE 'personal' END AS visibility,
         COUNT(p.row_id) AS passageCount
       FROM knowledge_documents d LEFT JOIN knowledge_passages p ON p.document_id = d.document_id AND p.version = d.version
-      WHERE d.owner_session IS NULL AND d.active = 1 AND d.withdrawn = 0
-      GROUP BY d.document_id, d.version ORDER BY d.title
-    `).all() as TeamDocument[]).map((doc) => ({ ...doc, visibility: 'team' as const, status: 'ready' as const, updatedAt: '' }))
-    return [...personal.map(describe), ...team]
+      WHERE d.active = 1 AND d.withdrawn = 0
+        AND (d.owner_session IS NULL OR (d.category = 'leader_script' AND d.owner_session = ?))
+      GROUP BY d.document_id, d.version ORDER BY d.category = 'leader_script', d.title
+    `).all(owner) as PublishedDocument[]).map((doc) => ({ ...doc, status: 'ready' as const, updatedAt: '' }))
+    return [...personal.map(describe), ...published]
   }
 
   detail(owner: string, id: string) {
@@ -50,7 +53,11 @@ export class PersonalKnowledge {
     const passages = this.db.prepare(`
       SELECT passage_id AS passageId FROM knowledge_passages WHERE document_id = ? AND version = ? ORDER BY row_id
     `).all(id, String(document.version))
-    return { ...document, passages: passages.flatMap(({ passageId }) => {
+    const original = document.category === 'leader_script' ? this.db.prepare(`
+      SELECT markdown FROM knowledge_documents WHERE document_id = ? AND version = ? AND active = 1 AND withdrawn = 0
+        AND (owner_session IS NULL OR owner_session = ?)
+    `).get(id, document.version, owner) : undefined
+    return { ...document, ...(original ? { markdown: original.markdown as string } : {}), passages: passages.flatMap(({ passageId }) => {
       const passage = this.knowledge.preview(id, String(document.version), String(passageId), owner)
       return passage ? [passage] : []
     }) }
@@ -83,20 +90,21 @@ export class PersonalKnowledge {
   }
 
   remove(owner: string, id: string) {
-    this.owned(owner, id)
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
+    return writeTransaction(this.db, () => {
+      const script = this.db.prepare(`SELECT version FROM knowledge_documents WHERE document_id = ?
+        AND owner_session = ? AND category = 'leader_script' AND active = 1`).get(id, owner)
+      if (typeof script?.version === 'string') {
+        this.knowledge.withdraw(id, script.version)
+        return { ok: true }
+      }
+      this.owned(owner, id)
       this.db.prepare('DELETE FROM knowledge_search WHERE rowid IN (SELECT row_id FROM knowledge_passages WHERE document_id = ?)')
         .run(id)
       this.db.prepare('DELETE FROM knowledge_passages WHERE document_id = ?').run(id)
       this.db.prepare('DELETE FROM knowledge_documents WHERE document_id = ? AND owner_session = ?').run(id, owner)
       this.db.prepare('DELETE FROM personal_knowledge_uploads WHERE id = ? AND owner = ?').run(id, owner)
-      this.db.exec('COMMIT')
       return { ok: true }
-    } catch (error) {
-      this.db.exec('ROLLBACK')
-      throw error
-    }
+    })
   }
 
   private owned(owner: string, id: string): Upload {

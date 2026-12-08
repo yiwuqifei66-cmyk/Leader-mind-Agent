@@ -1,11 +1,12 @@
 import { post, request } from './workbenchApi'
-import type { CitationPreview } from './workbenchApi'
+import type { CitationPreview, KnowledgeCategory } from './workbenchApi'
 
 export interface KnowledgeDocument {
   id: string
   title: string
   name: string
   visibility: 'personal' | 'team'
+  category: KnowledgeCategory
   status: 'processing' | 'ready' | 'failed'
   reviewStatus?: 'sample' | 'reviewed'
   version: string | number
@@ -14,11 +15,27 @@ export interface KnowledgeDocument {
   error?: string
 }
 
-export type KnowledgePassage = Pick<CitationPreview, 'passageId' | 'section' | 'text'>
-export type KnowledgeDetail = KnowledgeDocument & { passages: KnowledgePassage[] }
+export type KnowledgePassage = Pick<CitationPreview, 'passageId' | 'section' | 'text' | 'category'>
+export type KnowledgeDetail = KnowledgeDocument & { passages: KnowledgePassage[]; markdown?: string }
 export type KnowledgeMatch = KnowledgePassage & Pick<CitationPreview, 'documentId' | 'version' | 'title'> & {
   visibility?: KnowledgeDocument['visibility']
   status?: KnowledgeDocument['reviewStatus']
+}
+
+export type ScriptVisibility = 'personal' | 'team'
+export type LeaderScriptInput = { rawText: string; scenarioHint?: string; conversationId?: string; messageId?: string }
+export type LeaderScriptFields = {
+  title: string
+  scenario: string
+  scope: NonNullable<CitationPreview['scope']>
+  scriptBody: string
+  boundaries: string
+}
+export type LeaderScriptDraft = LeaderScriptFields & {
+  id: string
+  status: 'draft' | 'published' | 'discarded'
+  targetVisibility: ScriptVisibility
+  publishedDocumentId: string | null
 }
 
 export interface MemorySettings {
@@ -56,6 +73,8 @@ export type MemoryJob = {
 }
 
 const knowledge = '/api/knowledge/documents'
+const scripts = '/api/knowledge/scripts'
+const drafts = `${scripts}/drafts`
 const memory = '/api/memory'
 const segment = encodeURIComponent
 
@@ -78,6 +97,15 @@ export const knowledgeApi = {
   ),
   retry: (id: string) => post<KnowledgeDocument>(`${knowledge}/${segment(id)}/retry`),
   remove: (id: string) => request<void>(`${knowledge}/${segment(id)}`, { method: 'DELETE' }),
+}
+
+export const leaderScriptApi = {
+  extract: (input: LeaderScriptInput) => post<LeaderScriptDraft>(`${scripts}/extract`, input),
+  list: (signal?: AbortSignal) => request<{ drafts: LeaderScriptDraft[] }>(drafts, { signal }),
+  edit: (id: string, fields: LeaderScriptFields) => patch<LeaderScriptDraft>(`${drafts}/${segment(id)}`, fields),
+  discard: (id: string) => request<{ ok: true }>(`${drafts}/${segment(id)}`, { method: 'DELETE' }),
+  publish: (id: string, visibility: ScriptVisibility) => post<LeaderScriptDraft>(`${drafts}/${segment(id)}/publish`, { visibility }),
+  withdraw: (documentId: string) => request<{ ok: true }>(`${scripts}/team/${segment(documentId)}`, { method: 'DELETE' }),
 }
 
 export const memoryApi = {

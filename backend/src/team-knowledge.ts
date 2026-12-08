@@ -46,7 +46,7 @@ function linkedPassage(citation: LinkedCitation): KnowledgePassage | null {
   return {
     documentId: idPrefix + id, version: version!, passageId: passageId!,
     title: citation.title, section: citation.locator, text: citation.text,
-    source: citation.source ?? citation.title, status: 'reviewed', scope: citation.scope, visibility: 'team',
+    source: citation.source ?? citation.title, status: 'reviewed', scope: citation.scope, visibility: 'team', category: 'policy',
   }
 }
 
@@ -84,6 +84,7 @@ export class TeamKnowledge {
       text: `${passage.section}\n${passage.text}`,
     }))
     return this.prefer(items, rankHint(query)).map(({ passage }) => passage)
+      .sort((left, right) => Number(left.category === 'leader_script') - Number(right.category === 'leader_script'))
   }
 
   search(query: string, conditions: SearchConditions = {}): KnowledgePassage[] {
@@ -108,7 +109,7 @@ export class TeamKnowledge {
       SELECT 1 FROM knowledge_passage_rules r JOIN knowledge_passages p ON p.row_id = r.passage_row_id
       WHERE p.document_id = ? AND p.version = ? AND p.passage_id = ? AND r.visibility = 'private'
     `).get(sourceId, version, passageId)
-    return privatePassage ? null : { ...entry, documentId, visibility: 'team' }
+    return privatePassage ? null : { ...entry, documentId, visibility: 'team', category: 'policy' }
   }
 
   isCurrent(documentId: string, version: string) {
@@ -127,7 +128,7 @@ export class TeamKnowledge {
     if (!first) return undefined
     return {
       id: first.documentId, title: first.title, name: first.title, version: first.version,
-      source: first.source, reviewStatus: first.status, visibility: 'team' as const,
+      source: first.source, reviewStatus: first.status, visibility: 'team' as const, category: 'policy' as const,
       status: 'ready' as const, updatedAt: '', passageCount: passages.length,
     }
   }
@@ -159,7 +160,7 @@ export class TeamKnowledge {
       const first = passages[0]
       if (!first) continue
       const { documentId, version, title, status, scope } = first
-      entries.push({ documentId, version, title, status, visibility: 'team',
+      entries.push({ documentId, version, title, status, visibility: 'team', category: 'policy',
         sections: passages.map(({ section }) => section), ...(scope ? { scope } : {}) })
     }
     return capKnowledgeCatalog(entries)

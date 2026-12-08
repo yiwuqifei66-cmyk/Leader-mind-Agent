@@ -27,18 +27,19 @@ import { ConversationHistory } from './ConversationHistory'
 import { formatReplyForCopy, pendingClarification } from './dialoguePresentation'
 import { ExchangeView } from './ExchangeView'
 import { KnowledgeWorkspace } from './KnowledgeWorkspace'
+import { LeaderScriptDialog } from './LeaderScriptDialog'
 import { MemoryWorkspace, RememberMessageDialog } from './MemoryWorkspace'
 import { ModelPicker } from './ModelPicker'
 import { PanelResizeHandle } from './PanelResizeHandle'
 import { PersonalCenter } from './PersonalCenter'
-import type { MemorySource } from './personalApi'
+import type { LeaderScriptInput, MemorySource } from './personalApi'
 import { ReferenceDrawer } from './ReferenceDrawer'
-import { FeedbackDialog, WorkbenchDialog } from './WorkbenchDialogs'
+import { FeedbackDialog } from './WorkbenchDialogs'
 import { useWorkbench } from './useWorkbench'
 import type { DisplayAnswer } from './useWorkbench'
 import { useStreamingText } from './useStreamingText'
 import { citationKey, sendFeedback } from './workbenchApi'
-import type { CitationReference } from './workbenchApi'
+import type { AccountUser, CitationReference } from './workbenchApi'
 import { applyWorkbenchTheme, referenceLimits, saveWorkbenchPreferences, sidebarLimits } from './workbenchPreferences'
 import type { SidebarLayout, WorkbenchPreferences } from './workbenchPreferences'
 
@@ -82,10 +83,11 @@ function revealSideColumn(viewport: HTMLDivElement | null, column: HTMLElement |
   }
 }
 
-export function App({ initialPreferences, accountId, accountName, onLogout }: {
+export function App({ initialPreferences, accountId, accountName, accountRole, onLogout }: {
   initialPreferences: WorkbenchPreferences
   accountId?: string
   accountName?: string
+  accountRole?: AccountUser['role']
   onLogout?: () => Promise<void>
 }) {
   const workbench = useWorkbench(accountId)
@@ -103,7 +105,7 @@ export function App({ initialPreferences, accountId, accountName, onLogout }: {
   const [attachmentPreview, setAttachmentPreview] = useState<{ file: File; url: string }>()
   const fileInput = useRef<HTMLInputElement>(null)
   const [actionDrafts, setActionDrafts] = useState<Record<string, string>>({})
-  const [candidate, setCandidate] = useState<ExperienceCandidate | null>(null)
+  const [candidate, setCandidate] = useState<LeaderScriptInput>()
   const [sendPulse, setSendPulse] = useState<{ left: number; top: number; key: number } | null>(null)
   const [showLatest, setShowLatest] = useState(false)
   const [referenceSelection, setReferenceSelection] = useState<{ citation: CitationReference; requestKey: number } | null>(null)
@@ -381,8 +383,9 @@ export function App({ initialPreferences, accountId, accountName, onLogout }: {
     composerRef.current?.focus({ preventScroll: true })
   }
 
-  function prepareCandidate(detail: ExperienceCandidate) {
-    setCandidate(detail)
+  function prepareCandidate(detail: ExperienceCandidate, messageId: string) {
+    setCandidate({ conversationId: detail.conversationId, messageId, scenarioHint: detail.situation.slice(0, 600),
+      rawText: [detail.conclusion.title, ...detail.conclusion.steps].join('\n\n').slice(0, 12_000) })
     window.dispatchEvent(new CustomEvent(experienceCandidateEvent, { detail }))
   }
 
@@ -499,7 +502,7 @@ export function App({ initialPreferences, accountId, accountName, onLogout }: {
           )}
           {page !== 'chat' && <main className="personal-workspace" ref={personalViewRef} tabIndex={-1} aria-labelledby="workspace-title">
             <div className="personal-workspace-content">
-              {page === 'knowledge' ? <KnowledgeWorkspace /> : <MemoryWorkspace conversations={workbench.memoryConversations}
+              {page === 'knowledge' ? <KnowledgeWorkspace role={accountRole} /> : <MemoryWorkspace conversations={workbench.memoryConversations}
                 selectedId={selectedMemory} onOpenSource={openMemorySource} onMemoryChanged={workbench.invalidateMemory} />}
             </div>
           </main>}
@@ -549,7 +552,7 @@ export function App({ initialPreferences, accountId, accountName, onLogout }: {
                       actionDraft={actionDrafts[draftKey]}
                       onDraftChange={(value) => setActionDrafts((current) => ({ ...current, [draftKey]: value }))}
                       onCopyDraft={(value) => void copyText(value, '行动草稿已复制')}
-                      onCandidate={prepareCandidate}
+                      onCandidate={accountRole && workbench.view === 'server' ? (detail) => prepareCandidate(detail, exchange.id) : undefined}
                       onFill={workbench.view === 'server' && exchange === activeClarification ? fillClarification : undefined}
                       onCopy={(answer) => void copyAnswer(exchange.id, answer)}
                       onOpenCitation={(citation, trigger) => openReferencePanel(trigger, citation)}
@@ -695,18 +698,8 @@ export function App({ initialPreferences, accountId, accountName, onLogout }: {
         setRemember(undefined)
         setToast({ message: '已记住，可在「我的记忆」里查看。' })
       }} />}
-      {candidate && (
-        <WorkbenchDialog title="候选经验 · 待提交" onClose={() => setCandidate(null)}>
-          <dl className="mb-3 grid gap-2 text-sm [overflow-wrap:anywhere]">
-            <div><dt className="font-semibold">处境</dt><dd className="m-0">{candidate.situation}</dd></div>
-            <div><dt className="font-semibold">结论</dt><dd className="m-0">{candidate.conclusion.title}</dd></div>
-            <div><dt className="font-semibold">原文引用</dt><dd className="m-0">{candidate.references.length} 条</dd></div>
-          </dl>
-          <button type="button" className="button-secondary" onClick={() => void copyText(JSON.stringify(candidate, null, 2), '候选经验已复制')}>
-            复制候选内容
-          </button>
-        </WorkbenchDialog>
-      )}
+      {candidate && accountRole && <LeaderScriptDialog role={accountRole} source={candidate} onClose={() => setCandidate(undefined)}
+        onChanged={(message) => { if (message) setToast({ message }) }} />}
       {personalCenterSection && (
         <PersonalCenter
           initialSection={personalCenterSection}

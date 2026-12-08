@@ -99,6 +99,8 @@ test('action drafts preserve checklist line structure and candidates require ver
   assert.match(createActionDraft(answer), /- \[ \] 第一行\n  补充条件/)
   assert.deepEqual(createExperienceCandidate(answer, '测试场景', 'conversation', 'run')?.references,
     [{ documentId: 'sample', version: '2.1', passageId: 'p1' }])
+  assert.deepEqual(createExperienceCandidate({ ...answer, conclusion: '先核对校区', steps: [...answer.steps, sampleNotice] },
+    '测试场景', 'conversation', 'run')?.conclusion, { title: '先核对校区', steps: answer.steps })
   assert.equal(createExperienceCandidate({ ...answer, citations: [] }, '测试场景', 'conversation'), undefined)
   assert.equal(createExperienceCandidate({ ...answer, kind: 'insufficient' }, '测试场景', 'conversation'), undefined)
 })

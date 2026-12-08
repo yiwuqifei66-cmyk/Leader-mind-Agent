@@ -11,6 +11,7 @@ import type { AgentAdapter, MemoryKind, Run, SearchConditions } from './contract
 import { RequestError } from './contracts.js'
 import { openDatabase } from './database.js'
 import { capKnowledgeCatalog, KnowledgeStore } from './knowledge.js'
+import { LeaderScripts } from './leader-scripts.js'
 import { ModelCatalog } from './model-catalog.js'
 import { documentLimit, PersonalKnowledge } from './personal-knowledge.js'
 import { PersonalMemory, type MemoryExtractor } from './personal-memory.js'
@@ -98,6 +99,7 @@ export interface AppOptions {
   memoryExtractor?: MemoryExtractor
   teamKnowledge?: TeamKnowledge
   accountLogin?: boolean
+  trustProxy?: boolean
 }
 
 export function createApp(options: AppOptions = {}) {
@@ -105,6 +107,7 @@ export function createApp(options: AppOptions = {}) {
     logger: options.logger ?? false,
     logController: new LogController({ disableRequestLogging: true }),
     bodyLimit: 64 * 1024,
+    trustProxy: options.trustProxy ?? (process.env.WORKBENCH_TRUST_PROXY === 'true'),
   })
   const db = options.db ?? openDatabase()
   const localKnowledge = new KnowledgeStore(db)
@@ -119,7 +122,8 @@ export function createApp(options: AppOptions = {}) {
     },
     catalog(owner) {
       const local = localKnowledge.catalog(owner)
-      return team ? capKnowledgeCatalog([...local, ...team.catalog()]) : local
+      return team ? capKnowledgeCatalog([...local.filter((entry) => entry.category !== 'leader_script'),
+        ...team.catalog(), ...local.filter((entry) => entry.category === 'leader_script')]) : local
     },
     readDocument(documentId, sectionQuery, owner) {
       return isLinkedKnowledgeId(documentId) ? team?.readDocument(documentId, sectionQuery) ?? []
@@ -139,16 +143,18 @@ export function createApp(options: AppOptions = {}) {
     },
   }
   const store = new WorkbenchStore(db)
-  const accounts = new AccountAuth(db)
   const authenticationRequired = options.accountLogin ?? false
+  const accounts = new AccountAuth(db, authenticationRequired ? process.env.WORKBENCH_LEADER_USERNAMES ?? '' : '')
+
+  function requireAccount(request: FastifyRequest) {
+    const session = authenticationRequired ? accounts.current(request.cookies[accountCookie]) : undefined
+    const expectedAccount = request.headers['x-workbench-account']
+    if (session && (expectedAccount === undefined || expectedAccount === session.user.id)) return session
+    throw new RequestError(401, 'AUTH_REQUIRED', '请先登录工作台。')
+  }
 
   function requireSession(request: FastifyRequest): string {
-    if (authenticationRequired) {
-      const session = accounts.current(request.cookies[accountCookie])
-      const expectedAccount = request.headers['x-workbench-account']
-      if (session && (expectedAccount === undefined || expectedAccount === session.user.id)) return session.ownerId
-      throw new RequestError(401, 'AUTH_REQUIRED', '请先登录工作台。')
-    }
+    if (authenticationRequired) return requireAccount(request).ownerId
     const owner = accounts.legacyOwner(request.cookies[legacyCookie])
     if (!owner) throw notFound()
     return owner
@@ -167,6 +173,7 @@ export function createApp(options: AppOptions = {}) {
   const models = options.models ?? new ModelCatalog(options.model
     ? [{ id: 'configured', label: '已配置模型', client: options.model }]
     : [])
+  const scripts = new LeaderScripts(db, localKnowledge, models.resolve().client)
   const memory = new PersonalMemory(db, options.memoryExtractor
     ?? ((input) => extractPersonalMemory({ ...input, model: models.resolve().client })))
   const runs = new RunService(store, knowledge, memory, {
@@ -413,7 +420,8 @@ export function createApp(options: AppOptions = {}) {
   })
 
   app.get('/api/knowledge/documents', (request) => ({
-    documents: [...personalKnowledge.list(requireSession(request)), ...(team?.list() ?? [])],
+    documents: [...personalKnowledge.list(requireSession(request)), ...(team?.list() ?? [])]
+      .sort((left, right) => Number(left.category === 'leader_script') - Number(right.category === 'leader_script')),
   }))
   app.post('/api/knowledge/documents', { bodyLimit: documentLimit }, (request, reply) => {
     const owner = requireSession(request)
@@ -438,6 +446,30 @@ export function createApp(options: AppOptions = {}) {
     const query = requiredText(objectField(request.query, 'q'), '检索词', 500)
     return { matches: knowledge.search(query, {}, owner) }
   })
+
+  app.post('/api/knowledge/scripts/extract', async (request, reply) => {
+    const actor = requireAccount(request)
+    const rawText = requiredText(objectField(request.body, 'rawText'), '原话', 12_000)
+    const hint = objectField(request.body, 'scenarioHint')
+    const conversation = objectField(request.body, 'conversationId')
+    const message = objectField(request.body, 'messageId')
+    const source = store.knowledgeSource(actor.ownerId, conversation === undefined ? undefined : uuid(conversation, '来源对话'),
+      message === undefined ? undefined : uuid(message, '来源消息'))
+    const draft = await scripts.extract(actor, { rawText, ...source,
+      ...(hint === undefined ? {} : { scenarioHint: requiredText(hint, '适用场景提示', 600) }) })
+    return reply.code(201).send(draft)
+  })
+  app.get('/api/knowledge/scripts/drafts', (request) => scripts.list(requireAccount(request)))
+  app.patch('/api/knowledge/scripts/drafts/:id', (request) => scripts.edit(requireAccount(request), routeId(request), request.body))
+  app.delete('/api/knowledge/scripts/drafts/:id', (request) => scripts.discard(requireAccount(request), routeId(request)))
+  app.post('/api/knowledge/scripts/drafts/:id/publish', (request) => {
+    const actor = requireAccount(request)
+    const visibility = objectField(request.body, 'visibility')
+    if (visibility !== 'personal' && visibility !== 'team') throw badInput('发布范围')
+    return scripts.publish(actor, routeId(request), visibility)
+  })
+  app.delete('/api/knowledge/scripts/team/:documentId', (request) => scripts.withdraw(requireAccount(request),
+    identifier(objectField(request.params, 'documentId'), '文档编号')))
 
   app.get('/api/memory/settings', (request) => memory.settings(requireSession(request)))
   app.patch('/api/memory/settings', (request) => {

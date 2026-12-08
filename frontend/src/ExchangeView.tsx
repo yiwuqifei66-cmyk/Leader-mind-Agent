@@ -20,7 +20,7 @@ interface ExchangeViewProps {
   actionDraft?: string
   onDraftChange: (value: string) => void
   onCopyDraft: (value: string) => void
-  onCandidate: (candidate: ExperienceCandidate) => void
+  onCandidate?: (candidate: ExperienceCandidate) => void
   onFill?: (text: string) => void
   onCopy: (answer: DisplayAnswer) => void
   onOpenCitation: (citation: CitationReference, trigger: HTMLButtonElement) => void
@@ -234,7 +234,7 @@ export function ExchangeView({
                 draft={completedAnswer.kind === 'answered' ? actionDraft ?? createActionDraft(completedAnswer) : undefined}
                 onDraftChange={onDraftChange}
                 onCopyDraft={onCopyDraft}
-                onCandidate={candidate ? () => onCandidate(candidate) : undefined}
+                onCandidate={candidate && onCandidate ? () => onCandidate(candidate) : undefined}
               />}
             </footer>
           )}

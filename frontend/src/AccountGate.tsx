@@ -3,12 +3,13 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { App } from './App'
 import { authenticationRequiredEvent, post, request, setRequestAccount } from './workbenchApi'
+import type { AccountUser } from './workbenchApi'
 import { readWorkbenchPreferences } from './workbenchPreferences'
 import './account.css'
 
 type AccountState = {
   authenticationRequired: boolean
-  user: { id: string; username: string } | null
+  user: AccountUser | null
   legacyAvailable: boolean
 }
 type Credentials = { username: string; password: string; claimLegacy?: boolean }
@@ -110,7 +111,7 @@ export function AccountGate() {
   if (state && (!state.authenticationRequired || state.user)) {
     const user = state.user
     return <App key={user?.id ?? 'anonymous'} initialPreferences={readWorkbenchPreferences(user?.id)}
-      accountId={user?.id} accountName={user?.username} onLogout={user ? logout : undefined} />
+      accountId={user?.id} accountName={user?.username} accountRole={user?.role} onLogout={user ? logout : undefined} />
   }
 
   return (

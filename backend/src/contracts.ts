@@ -3,6 +3,17 @@ export type ConversationMode = 'social' | 'general' | 'draft'
 export type AnswerDeliverable = { kind: 'checklist' | 'parent_message' | 'steps'; text: string }
 
 export type SearchConditions = { campus?: string; format?: 'online' | 'offline' }
+export type AccountRole = 'leader' | 'member'
+export type AccountUser = { id: string; username: string; role: AccountRole }
+export type KnowledgeCategory = 'policy' | 'leader_script'
+export type ScriptVisibility = 'personal' | 'team'
+export type LeaderScriptFields = {
+  title: string
+  scenario: string
+  scope: KnowledgeScope
+  scriptBody: string
+  boundaries: string
+}
 export type KnowledgeScope = {
   campus?: { kind: 'all' | 'unknown' } | { kind: 'specific'; names: string[] }
   format?: 'online' | 'offline' | 'any' | 'unknown'
@@ -18,6 +29,7 @@ export interface Citation extends PassageKey {
   title: string
   section: string
   status: string
+  category?: KnowledgeCategory
   highlights?: string[]
   visibility?: 'personal' | 'team'
 }

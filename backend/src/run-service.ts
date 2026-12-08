@@ -110,7 +110,10 @@ export class RunService {
   visibleRun(run: Run, owner: string): Run {
     if (!run.answer) return run
     const { usedMemories, ...answer } = run.answer
-    const citations = answer.citations.filter((cite) => this.knowledge.preview(cite.documentId, cite.version, cite.passageId, owner))
+    const citations = answer.citations.flatMap((cite) => {
+      const passage = this.knowledge.preview(cite.documentId, cite.version, cite.passageId, owner)
+      return passage ? [{ ...cite, category: passage.category ?? 'policy' as const }] : []
+    })
     const current = usedMemories?.filter((item) => this.memory.stillCurrent(owner, item))
     return { ...run, answer: { ...answer, citations, ...(current?.length ? { usedMemories: current } : {}) } }
   }
@@ -197,7 +200,7 @@ export class RunService {
         const { documentId, version, passageId, title, section, status } = passage
         const highlights = [...new Set((excerpts ?? []).filter(({ referenceId: id, quote }) => id === referenceId
           && typeof quote === 'string' && quote.trim() && passage.text.includes(quote)).map(({ quote }) => quote))]
-        citations.push({ documentId, version, passageId, title, section, status,
+        citations.push({ documentId, version, passageId, title, section, status, category: passage.category ?? 'policy',
           ...(passage.visibility ? { visibility: passage.visibility } : {}), ...(highlights.length ? { highlights } : {}) })
         verified.push(referenceId)
       }

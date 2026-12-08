@@ -171,7 +171,7 @@ test('moments writing requests use the catalog for an answer or a sourced clarif
   for (const { catalog } of calls) {
     assert.deepEqual(catalog, [{
       documentId: momentsId, version: '1', title: momentsTitle, sections: [momentsSection, '发布前复核'],
-      status: 'sample', visibility: 'team',
+      status: 'sample', visibility: 'team', category: 'policy',
     }])
     assert.ok(!JSON.stringify(catalog).includes(momentsText))
   }

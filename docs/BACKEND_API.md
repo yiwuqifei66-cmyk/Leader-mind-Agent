@@ -16,7 +16,7 @@
 
 | 方法与路径 | 请求及响应 |
 | --- | --- |
-| `GET /api/auth/me` | 返回 `{authenticationRequired,user,legacyAvailable}`，其中 `user` 为 `{id,username}` 或 `null`。 |
+| `GET /api/auth/me` | 返回 `{authenticationRequired,user,legacyAvailable}`，其中 `user` 为 `{id,username,role}` 或 `null`。 |
 | `POST /api/auth/register` | 传 `{username,password,claimLegacy?}`，成功返回 `201` 和当前账号状态。仅在明确选择且浏览器仍持有效匿名 Cookie 时关联旧资料。 |
 | `POST /api/auth/login` | 传 `{username,password}`，成功后返回当前账号状态并签发新会话。 |
 | `POST /api/auth/logout` | 撤销当前登录会话并清除 Cookie，返回退出后的账号状态。 |
@@ -29,10 +29,18 @@
 | `GET /api/runs/:id` | 返回当前 `Run` 快照。 |
 | `GET /api/runs/:id/events` | 打开该次运行的 SSE，事件见下文。 |
 | `POST /api/runs/:id/retry` | 重试对话中任意一条提问的最新失败运行。同一对话空闲时可受理。成功返回 `202`、原 `messageId` 与新 `runId`。同一运行上的重复重试返回已有结果。 |
-| `GET /api/knowledge/:id/preview?version=…&passageId=…` | 返回该片段的 `documentId`、`version`、`passageId`、`title`、`section`、`status`、`source`、`text`。路径中的 `id` 是资料 ID。 |
+| `GET /api/knowledge/:id/preview?version=…&passageId=…` | 返回该片段的 `documentId`、`version`、`passageId`、`title`、`section`、`status`、`category`、`source`、`text`。路径中的 `id` 是资料 ID。 |
 | `POST /api/messages/:id/feedback` | 路径中的 `id` 使用 `run.answer.id`。传 `{"reason":"…"}`，返回 `{"feedbackId":"…"}`。再次提交同一回答的反馈会更新内容。 |
 
-提交消息示例：
+注册与登录成功时返回同样的账号状态。角色为 `member` 或 `leader`。自助注册固定创建 `member`，角色以服务端账号记录为准。工作台启动时，`WORKBENCH_LEADER_USERNAMES` 中逗号分隔的小写用户名会绑定到已注册的账号，绑定账号登录和鉴权时的有效角色为 `leader`。请先注册并确认账号归属，再配置名单并重启。名单包含未注册账号时启动会报错，防止名单预先为可自助注册的用户名授予权限。名单不写入账号记录，移除名单项并重启后恢复数据库中设置的角色。
+
+也可以对服务使用的同一 `WORKBENCH_DB_PATH` 执行 `npm run account:set-role -- <username> <leader|member>` 修改已注册账号的持久角色。仍在名单中的账号继续使用名单角色。
+
+登录每分钟按来源 IP（12 次）和规范化用户名（8 次）计数，命中上限返回 `429 AUTH_RATE_LIMITED`。成功登录后清除该用户名计数。只有后端经可信反向代理访问、代理会覆盖客户端转发头时，才设置 `WORKBENCH_TRUST_PROXY=true` 启用 Fastify 的转发地址与协议识别。
+
+知识库和对话引用的 `category` 为 `policy` 或 `leader_script`。检索优先返回正式资料，经确认的 Leader 话术用于沟通参考。草稿、已撤回话术和其他账号的个人话术不会出现在可见检索结果中。团队话术的权限、草稿状态和接口见 [个人知识库与记忆联调](PERSONAL_WORKBENCH_API.md#leader-话术)。
+
+以下为提交消息示例。
 
 ```json
 {

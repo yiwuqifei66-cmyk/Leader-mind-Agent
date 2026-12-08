@@ -1,7 +1,7 @@
 import { RequestError } from '../contracts.js'
 import type { AgentInput, AgentResult, Clarification, SearchConditions, TracePhase } from '../contracts.js'
 import { isUsableKnowledgePassage, type KnowledgeCatalogEntry } from '../knowledge.js'
-import { noticesForReferences, personalNotice, sampleNotice, withoutTeamSampleMetadata } from './answer.js'
+import { leaderScriptNotice, noticesForReferences, personalNotice, sampleNotice, withoutTeamSampleMetadata } from './answer.js'
 import { invalidResult, sourceNotice } from './compose.js'
 import type { AgentContext } from './context.js'
 import { recentConversationHistory } from './dialogue.js'
@@ -65,6 +65,7 @@ const instructions = `只输出一个严格符合 JSON Schema 的纯 JSON 对象
 先查看 catalog 的标题和章节。目录只指路，近期历史只帮助理解上下文。只要涉及教务或运营事务（例如报名、凭证、排课、审核、试听、退费、开票、晨读、督导、带教、朋友圈），且 catalog 中有可能相关的文档，第一轮必须用 search_knowledge 或 read_document，禁止直接选择 conversation。写朋友圈文案也先查朋友圈运营资料，按原文要求补问或拟写。
 知道 documentId 时用 read_document，可选填 section 关键词。不确定资料位置时用 search_knowledge 填简短关键词，可用已知的 campus 和 format。查无结果时根据 toolHistory 换词、换章节或按目录读取。remainingToolCalls 为 0 时只能选择终止动作。
 有足够、适用的原文时用 answer，kind 填 answered，至少引用一个 observations 中的 referenceId。依据不足时 kind 填 insufficient。脱敏样例与个人资料仅供参考，不能据此确认正式制度、真实案件、预约、到账或办理状态。referenceIds 逐字复制 observations 中的 referenceId。
+category 为 leader_script 的原文是沟通经验。仅在沟通或拟写话术时参考其核心话术和使用边界。category 为 policy 的适用现行条款优先。遇到冲突时遵循正式条款。判断能否办理、审核要求和正式口径时须有正式条款支持。
 清单：问要核对什么、准备哪几项、哪两步或怎么办理时，deliverableKind 填 steps。title 用一句话结论，最多 30 字。paragraphs 写 2–6 项，每项 1–2 句，先写动作，再写核对要点，不加序号或项目符号，不把对话碎片拆成步骤。
 成稿：问朋友圈文案、短信/上课提醒、或对家长/学员的沟通回复时，deliverableKind 填 parent_message（此枚举代表所有可直接发送的成稿，不限于发给家长）。称呼和口吻必须严格匹配用户指定的发送对象：发给学员/学生时称呼「同学」或「学员」，不得写成「家长」或「孩子」；发给家长时称呼「家长」；发朋友圈不用私聊称呼。title 写简短标题，paragraphs 只写可直接复制发送的成品文案，不加编号、套话或写作建议。纯通用的问候或祝福写作，如「写一段亲切的开学问候」，直接用 conversation，conversationMode 填 draft，不附业务引用。
 判断：问能不能安排、能不能退费、差价怎么算时，deliverableKind 填 steps。title 直接给结论，paragraphs 只列 2–4 条关键条件和下一步动作。
@@ -153,7 +154,7 @@ function readReferences(value: unknown, observed: Map<string, SearchMatch>, requ
   return [...references]
 }
 
-const noticeTexts = [sampleNotice, personalNotice].map((notice) => notice.replace(/\p{P}+$/u, ''))
+const noticeTexts = [sampleNotice, personalNotice, leaderScriptNotice].map((notice) => notice.replace(/\p{P}+$/u, ''))
 
 function verifyVisibleText(parts: string[], fail = invalidResult): void {
   if (parts.some((part) => sourceNotice.test(part) || /\b(?:sampleNotice|personalNotice)\b/u.test(part)
@@ -161,8 +162,8 @@ function verifyVisibleText(parts: string[], fail = invalidResult): void {
 }
 
 function observe(hit: SearchMatch) {
-  const { referenceId, documentId, version, title, section, status, visibility, scope } = hit
-  return { referenceId, documentId, version, title, section, status, visibility, scope,
+  const { referenceId, documentId, version, title, section, status, visibility, scope, category } = hit
+  return { referenceId, documentId, version, title, section, status, visibility, scope, category,
     excerpt: withoutTeamSampleMetadata(hit).text.trim().slice(0, maxExcerptLength) }
 }
 

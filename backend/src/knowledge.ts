@@ -1,5 +1,6 @@
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
-import type { KnowledgeScope, SearchConditions } from './contracts.js';
+import type { KnowledgeCategory, KnowledgeScope, SearchConditions } from './contracts.js';
+import { writeTransaction } from './database.js';
 
 export type KnowledgePassage = {
   documentId: string;
@@ -10,16 +11,21 @@ export type KnowledgePassage = {
   source: string;
   status: "sample" | "reviewed";
   text: string;
+  category?: KnowledgeCategory;
   scope?: KnowledgeScope;
   visibility?: 'personal' | 'team';
 };
 
-export type KnowledgeCatalogEntry = Pick<KnowledgePassage, 'documentId' | 'version' | 'title' | 'status' | 'scope'> & {
+export type KnowledgeCatalogEntry = Pick<KnowledgePassage, 'documentId' | 'version' | 'title' | 'status' | 'scope' | 'category'> & {
   sections: string[];
   visibility: NonNullable<KnowledgePassage['visibility']>;
 };
 
-type DocumentMetadata = Pick<KnowledgePassage, "documentId" | "version" | "title" | "source" | "status" | "scope">;
+type DocumentMetadata = Pick<KnowledgePassage, "documentId" | "version" | "title" | "source" | "status" | "scope" | "category"> & {
+  createdBy?: string;
+  sourceConversationId?: string | null;
+  sourceMessageId?: string | null;
+};
 type Passage = Pick<KnowledgePassage, "passageId" | "section" | "text">;
 
 const catalogEntryLimit = 64;
@@ -64,6 +70,7 @@ const selectedPassage = `
   p.section,
   d.source,
   d.status,
+  d.category,
   p.text
 `;
 
@@ -133,7 +140,7 @@ function tokenize(text: string): string[] {
   return [...terms];
 }
 
-function decodeScope(raw: string): KnowledgeScope {
+export function decodeScope(raw: string): KnowledgeScope {
   try {
     const value = JSON.parse(raw) as KnowledgeScope;
     if (!value || typeof value !== 'object' || Array.isArray(value)
@@ -249,90 +256,95 @@ function toPassage(row: Record<string, SQLOutputValue>): KnowledgePassage {
     section: row.section as string,
     source: row.source as string,
     status: row.status as KnowledgePassage["status"],
+    category: row.category as KnowledgeCategory,
     text: row.text as string,
     ...(typeof row.scopeJson === 'string' ? { scope: decodeScope(row.scopeJson) } : {}),
-    ...(typeof row.ownerSession === 'string' ? { visibility: 'personal' as const } : {}),
+    ...(typeof row.ownerSession === 'string' ? { visibility: 'personal' as const }
+      : row.category === 'leader_script' ? { visibility: 'team' as const } : {}),
   };
 }
 
 export class KnowledgeStore {
   constructor(private readonly db: DatabaseSync) {
     db.exec(schema);
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const columns = db.prepare('PRAGMA table_info(knowledge_documents)').all();
-      if (!columns.some(({ name }) => name === 'scope_json')) {
-        db.exec('ALTER TABLE knowledge_documents ADD COLUMN scope_json TEXT');
+    writeTransaction(db, () => {
+      const columns = new Set(db.prepare('PRAGMA table_info(knowledge_documents)').all().map(({ name }) => name));
+      const additions = {
+        scope_json: 'TEXT',
+        owner_session: 'TEXT',
+        category: "TEXT NOT NULL DEFAULT 'policy' CHECK (category IN ('policy', 'leader_script'))",
+        created_by: 'TEXT',
+        source_conversation_id: 'TEXT',
+        source_message_id: 'TEXT',
+      };
+      for (const [name, definition] of Object.entries(additions)) {
+        if (!columns.has(name)) db.exec(`ALTER TABLE knowledge_documents ADD COLUMN ${name} ${definition}`);
       }
-      if (!columns.some(({ name }) => name === 'owner_session')) {
-        db.exec('ALTER TABLE knowledge_documents ADD COLUMN owner_session TEXT');
-      }
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
+    });
   }
 
   importMarkdown(raw: string, options: { seed?: boolean } = {}) {
     const { metadata, markdown, passages } = parseMarkdown(raw);
     if (metadata.documentId.startsWith('personal-')) throw new Error('个人资料编号由工作台分配。');
-    return this.publish(metadata, markdown, passages, null, options.seed);
+    if (metadata.documentId.startsWith('leader-script-')) throw new Error('Leader 话术编号由工作台分配。');
+    return writeTransaction(this.db, () => this.publish(metadata, markdown, passages, null, options.seed));
   }
 
   importPersonal(owner: string, documentId: string, title: string, raw: string) {
     const text = raw.replace(/^\uFEFF/u, '').replace(/\r\n?/gu, '\n');
-    return this.publish({ documentId, title, version: '1', source: '个人上传', status: 'sample' },
-      text, splitPassages(text.split('\n'), title), owner);
+    return writeTransaction(this.db, () => this.publish({ documentId, title, version: '1', source: '个人上传', status: 'sample' },
+      text, splitPassages(text.split('\n'), title), owner));
+  }
+
+  insertLeaderScript(metadata: Pick<DocumentMetadata, 'documentId' | 'title' | 'scope' | 'createdBy' | 'sourceConversationId' | 'sourceMessageId'>,
+    markdown: string, sections: { section: string; text: string }[], owner: string | null) {
+    if (!this.db.isTransaction) throw new Error('Leader script publication requires a write transaction.');
+    const passages = sections.filter(({ text }) => isUsableKnowledgePassage(text))
+      .map((section, index) => ({ ...section, passageId: `p${index + 1}` }));
+    return this.publish({ ...metadata, version: '1', source: 'Leader 经验话术', status: 'reviewed', category: 'leader_script' },
+      markdown, passages, owner);
   }
 
   private publish(metadata: DocumentMetadata, markdown: string, passages: Passage[], owner: string | null, seed = false) {
-    const { documentId, version, title, source, status, scope } = metadata;
-    this.db.exec("BEGIN IMMEDIATE");
-
-    try {
-      if (seed && this.db.prepare("SELECT 1 FROM knowledge_documents WHERE document_id = ?").get(documentId)) {
-        this.db.exec("COMMIT");
-        return { documentId, version, imported: false, passageCount: passages.length };
-      }
-      const existing = this.db.prepare(`
-        SELECT markdown, owner_session FROM knowledge_documents WHERE document_id = ? AND version = ?
-      `).get(documentId, version);
-
-      if (existing) {
-        if (existing.markdown !== markdown || existing.owner_session !== owner) {
-          throw new Error(`资料 ${documentId} 的版本 ${version} 已存在且内容不同。请使用新版本号。`);
-        }
-
-        this.db.exec("COMMIT");
-        return { documentId, version, imported: false, passageCount: passages.length };
-      }
-
-      this.db.prepare("UPDATE knowledge_documents SET active = 0 WHERE document_id = ? AND active = 1").run(documentId);
-      this.db.prepare(`
-        INSERT INTO knowledge_documents (document_id, version, title, source, status, markdown, active, scope_json, owner_session)
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
-      `).run(documentId, version, title, source, status, markdown, scope ? JSON.stringify(scope) : null, owner);
-
-      const insertPassage = this.db.prepare(`
-        INSERT INTO knowledge_passages (document_id, version, passage_id, section, text) VALUES (?, ?, ?, ?, ?)
-      `);
-      const insertIndex = this.db.prepare(`
-        INSERT INTO knowledge_search (rowid, title_terms, section_terms, passage_terms) VALUES (?, ?, ?, ?)
-      `);
-      const titleTerms = tokenize(title).join(" ");
-
-      for (const { passageId, section, text } of passages) {
-        const { lastInsertRowid } = insertPassage.run(documentId, version, passageId, section, text);
-        insertIndex.run(lastInsertRowid, titleTerms, tokenize(section).join(" "), tokenize(text).join(" "));
-      }
-
-      this.db.exec("COMMIT");
-      return { documentId, version, imported: true, passageCount: passages.length };
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
+    const { documentId, version, title, source, status, scope, category = 'policy',
+      createdBy, sourceConversationId, sourceMessageId } = metadata;
+    if (seed && this.db.prepare("SELECT 1 FROM knowledge_documents WHERE document_id = ?").get(documentId)) {
+      return { documentId, version, imported: false, passageCount: passages.length };
     }
+    const existing = this.db.prepare(`
+      SELECT markdown, owner_session FROM knowledge_documents WHERE document_id = ? AND version = ?
+    `).get(documentId, version);
+
+    if (existing) {
+      if (existing.markdown !== markdown || existing.owner_session !== owner) {
+        throw new Error(`资料 ${documentId} 的版本 ${version} 已存在且内容不同。请使用新版本号。`);
+      }
+
+      return { documentId, version, imported: false, passageCount: passages.length };
+    }
+
+    this.db.prepare("UPDATE knowledge_documents SET active = 0 WHERE document_id = ? AND active = 1").run(documentId);
+    this.db.prepare(`
+      INSERT INTO knowledge_documents (document_id, version, title, source, status, markdown, active, scope_json, owner_session,
+        category, created_by, source_conversation_id, source_message_id)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+    `).run(documentId, version, title, source, status, markdown, scope ? JSON.stringify(scope) : null, owner,
+      category, createdBy ?? null, sourceConversationId ?? null, sourceMessageId ?? null);
+
+    const insertPassage = this.db.prepare(`
+      INSERT INTO knowledge_passages (document_id, version, passage_id, section, text) VALUES (?, ?, ?, ?, ?)
+    `);
+    const insertIndex = this.db.prepare(`
+      INSERT INTO knowledge_search (rowid, title_terms, section_terms, passage_terms) VALUES (?, ?, ?, ?)
+    `);
+    const titleTerms = tokenize(title).join(" ");
+
+    for (const { passageId, section, text } of passages) {
+      const { lastInsertRowid } = insertPassage.run(documentId, version, passageId, section, text);
+      insertIndex.run(lastInsertRowid, titleTerms, tokenize(section).join(" "), tokenize(text).join(" "));
+    }
+
+    return { documentId, version, imported: true, passageCount: passages.length };
   }
 
   search(query: string, conditions: SearchConditions = {}, owner?: string): KnowledgePassage[] {
@@ -350,14 +362,14 @@ export class KnowledgeStore {
         AND (? IS NULL OR COALESCE(json_extract(d.scope_json, '$.campus.kind'), 'unknown') <> 'specific'
           OR EXISTS (SELECT 1 FROM json_each(d.scope_json, '$.campus.names') WHERE value = ?))
         AND (? IS NULL OR COALESCE(json_extract(d.scope_json, '$.format'), 'unknown') IN ('unknown', 'any', ?))
-      ORDER BY bm25(knowledge_search, 3.0, 2.0, 1.0), p.row_id
+      ORDER BY d.category = 'leader_script', bm25(knowledge_search, 3.0, 2.0, 1.0), p.row_id
       LIMIT 6
     `).all(match, owner ?? null, conditions.campus ?? null, conditions.campus ?? null, conditions.format ?? null, conditions.format ?? null).map(toPassage);
   }
 
   catalog(owner?: string): KnowledgeCatalogEntry[] {
     const rows = this.db.prepare(`
-      SELECT d.document_id AS documentId, d.version, d.title, d.status,
+      SELECT d.document_id AS documentId, d.version, d.title, d.status, d.category,
         d.scope_json AS scopeJson, d.owner_session AS ownerSession,
         (SELECT json_group_array(section) FROM (
           SELECT substr(p.section, 1, ?) AS section
@@ -368,7 +380,7 @@ export class KnowledgeStore {
         )) AS sectionsJson
       FROM knowledge_documents d
       WHERE d.active = 1 AND d.withdrawn = 0 AND (d.owner_session IS NULL OR d.owner_session = ?)
-      ORDER BY d.owner_session IS NULL, d.title, d.document_id
+      ORDER BY d.category = 'leader_script', d.owner_session IS NULL, d.title, d.document_id
       LIMIT ?
     `).all(catalogLabelLimit, catalogLabelLimit, catalogSectionsLimit, owner ?? null, catalogEntryLimit);
     return capKnowledgeCatalog(rows.map((row) => ({
@@ -377,6 +389,7 @@ export class KnowledgeStore {
       title: row.title as string,
       sections: JSON.parse(row.sectionsJson as string) as string[],
       status: row.status as KnowledgePassage['status'],
+      category: row.category as KnowledgeCategory,
       visibility: row.ownerSession === null ? 'team' : 'personal',
       ...(typeof row.scopeJson === 'string' ? { scope: decodeScope(row.scopeJson) } : {}),
     })));

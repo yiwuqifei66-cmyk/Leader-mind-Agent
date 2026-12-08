@@ -1,11 +1,15 @@
 import type { Citation } from "./demo";
 
+export type AccountUser = { id: string; username: string; role: "leader" | "member" };
+export type KnowledgeCategory = "policy" | "leader_script";
+
 export type ServerCitation = Omit<Citation, "excerpt"> & {
   documentId: string;
   version: string | number;
   passageId: string;
   highlights?: string[];
   visibility?: "personal" | "team";
+  category?: KnowledgeCategory;
 };
 
 export type CitationReference = Citation | ServerCitation;

@@ -31,8 +31,9 @@ export function createExperienceCandidate(
     return [{ documentId, version, passageId }]
   })
   if (references.length === 0) return undefined
+  const { steps } = replySections(answer)
   return {
     conversationId, runId, answerId: answer.id, situation,
-    conclusion: { title: answer.title, steps: [...answer.steps] }, references,
+    conclusion: { title: answer.conclusion ?? answer.title, steps }, references,
   }
 }
