@@ -30,10 +30,11 @@ test('one-source extraction retains exact user evidence for durable low-risk pre
   assert.equal(conflict.candidates[0]?.scope, '工作汇报')
 })
 
-test('model suggestions require an original complete user quote and stay pending for confirmation', async () => {
+test('model suggestions require an original complete user quote', async () => {
   const quote = '我长期负责晨读交接。'
-  const template = { text: '助手推断的任命', sourceId: 'known', quote, scope: '晨读交接', kind: 'fact', confidence: 'explicit' }
+  const template = { text: quote, sourceId: 'known', quote, scope: '晨读交接', kind: 'fact', confidence: 'inferred' }
   const model: ModelClient = { async generate(request) {
+    assert.equal(request.reasoningEffort, 'low')
     assert.match(request.input, /晨读交接/u)
     assert.doesNotMatch(request.input, /这次|密码/u)
     return { summary: '模型生成的无依据摘要', candidates: [
@@ -46,4 +47,20 @@ test('model suggestions require an original complete user quote and stay pending
   assert.deepEqual(result, { summary: quote, candidates: [{ ...template, text: quote, confidence: 'inferred' }] })
   await assert.rejects(extractPersonalMemory({ signal, messages: [{ id: 'known', text: quote }],
     model: { async generate() { return { summary: '无效' } } } }), { code: 'INVALID_MEMORY_EXTRACTION' })
+})
+
+test('extraction preserves verified wording and confidence in a mixed-validity batch', async () => {
+  const factQuote = '我长期负责晨读交接。'
+  const preferenceQuote = '我更喜欢把晨读交接写成两段。'
+  const fact = { text: '长期负责晨读交接', kind: 'fact', scope: '晨读交接', sourceId: 'role',
+    quote: factQuote, confidence: 'explicit' }
+  const preference = { text: '晨读交接分两段写', kind: 'preference', scope: '晨读交接', sourceId: 'format',
+    quote: preferenceQuote, confidence: 'inferred' }
+  const result = await extractPersonalMemory({ signal, messages: [
+    { id: 'role', text: factQuote }, { id: 'format', text: preferenceQuote },
+  ], model: { async generate() {
+    return { summary: '', candidates: [null, { ...fact, text: '' }, fact,
+      { ...fact, confidence: 'unknown' }, { ...fact, quote: '负责晨读交接' }, preference] }
+  } } })
+  assert.deepEqual(result, { summary: `${factQuote}\n${preferenceQuote}`, candidates: [fact, preference] })
 })

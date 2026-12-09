@@ -4,6 +4,27 @@ import type { AgentInput } from '../src/contracts.js'
 import { createAcademicAgent } from '../src/agent/index.js'
 import type { SearchMatch } from '../src/agent/retrieval.js'
 
+test('composition retains only memory changes that survive in the final answer', async () => {
+  const question = '项目开工要核对什么？'
+  const fact = '我长期负责开工复核。'
+  const memory: AgentInput['personalMemory'] = { version: 1, items: [
+    { id: 'background', text: fact, kind: 'fact', scope: '开工' },
+    { id: 'conclusion', text: '先讲结论', kind: 'preference', scope: '开工' },
+  ] }
+  const paragraph = '开工前核对交付物和负责人。'
+  const agent = createAcademicAgent({ search: () => [{ ...personal, documentId: 'linked-team.kickoff',
+    title: '项目开工模板', section: '开工核对', text: paragraph }],
+    chunkDelay: 0, model: { async generate(request) {
+      assert.equal(request.reasoningEffort, 'medium')
+      assert.match(request.input, /长期负责开工复核/u)
+      return { title: '结论 · 先核对交付要求', paragraphs: [paragraph] }
+    } } })
+  const result = await agent.generate({ runId: 'test-compose-memory', question, personalMemory: memory, history: [] },
+    () => {}, signal)
+  assert.equal(result.deliverable?.text, paragraph)
+  assert.deepEqual(result.usedMemoryIds, ['conclusion'])
+})
+
 const signal = new AbortController().signal
 const team: SearchMatch = {
   documentId: 'team-booking', version: '1', passageId: 'p1', referenceId: 'team-ref',

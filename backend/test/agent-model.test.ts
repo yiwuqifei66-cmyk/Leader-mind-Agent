@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createChatCompletionsModel, createConfiguredModel } from '../src/agent/model-client.js'
 import type { ModelRequest } from '../src/agent/model-client.js'
+import { createDeepSeekModel } from '../src/deepseek-model.js'
 
 const request: ModelRequest = {
   instructions: 'Return one structured answer.',
@@ -20,6 +21,21 @@ const apiKey = 'test-token-for-model'
 const syntheticResult = { title: 'Example answer' }
 const completion = () => Response.json({
   choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(syntheticResult) } }],
+})
+
+test('DeepSeek forwards each requested reasoning effort and defaults to medium', async () => {
+  const efforts: string[] = []
+  const model = createDeepSeekModel('deepseek-flash', apiKey, async (_url, init) => {
+    const payload = JSON.parse(String(init?.body))
+    efforts.push(payload.reasoning.effort)
+    return Response.json({ status: 'completed', output: [{ type: 'message', role: 'assistant', status: 'completed',
+      content: [{ type: 'output_text', text: JSON.stringify(syntheticResult) }] }] })
+  })
+  const signal = new AbortController().signal
+  for (const reasoningEffort of [undefined, 'none', 'low', 'medium'] as const) {
+    assert.deepEqual(await model.generate({ ...request, reasoningEffort }, signal), syntheticResult)
+  }
+  assert.deepEqual(efforts, ['medium', 'none', 'low', 'medium'])
 })
 
 test('model transport only activates with an explicit usable configuration', () => {

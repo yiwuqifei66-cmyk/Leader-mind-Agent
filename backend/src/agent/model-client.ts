@@ -2,6 +2,7 @@ export type ModelRequest = {
   instructions: string
   input: string
   schema: Record<string, unknown>
+  reasoningEffort?: 'none' | 'low' | 'medium'
   image?: { mediaType: string; bytes: Uint8Array }
 }
 

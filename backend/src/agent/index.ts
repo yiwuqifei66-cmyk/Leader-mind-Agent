@@ -10,7 +10,7 @@ import { isConditionReply, prepareContext, withClassifiedScene } from './context
 import { answerConversation, businessDraft, checklistTopic, isDraftRequest, previousTaskTurn, routeConversation } from './dialogue.js'
 import { runKnowledgeLoop, type Catalog, type ReadDocument } from './loop.js'
 import type { ModelClient } from './model-client.js'
-import { applyPersonalMemory } from './personal-memory.js'
+import { applyPersonalMemory, retainAppliedMemory } from './personal-memory.js'
 import { retrieveEvidence } from './retrieval.js'
 import type { EvidenceRanker, Search, SearchMatch } from './retrieval.js'
 import { classifyRoute, hasFixedBusinessPath } from './router.js'
@@ -106,9 +106,11 @@ export function createAcademicAgent(options: {
 
       if (model && !usedKnowledgeLoop && !(knowledgeLoopEnabled && fixedBusiness) && shouldComposeBusinessAnswer(result, context)) {
         result = await composeBusinessAnswer(result, context, input.history, model, signal)
-      } else if (result.kind !== 'conversation' && result.kind !== 'attachment_read') {
+        result = retainAppliedMemory(result, input.personalMemory)
+      }
+      if (result.kind !== 'conversation' && result.kind !== 'attachment_read') {
         result.conclusion = result.title
-        if (result.steps.length && (!result.deliverable || (usedKnowledgeLoop && result.deliverable.kind === 'steps'))) {
+        if (result.steps.length && !result.deliverable) {
           result.deliverable = { kind: 'steps', text: result.steps.join('\n') }
         }
       }

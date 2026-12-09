@@ -85,6 +85,36 @@ test('uploaded private knowledge is searchable, citable and removable only by it
   }
 })
 
+test('a short format reply retrieves memory scoped to the preceding trial topic', async (t) => {
+  const db = openDatabase(':memory:')
+  const inputs: AgentInput[] = []
+  const app = createApp({ db, agent: {
+    async generate(input) {
+      inputs.push(input)
+      return { kind: 'needs_more_info', title: '补充试听形式', steps: [], referenceIds: [],
+        followUp: '线上还是线下？' }
+    },
+  } })
+  t.after(async () => {
+    await app.close()
+    db.close()
+  })
+  const headers = await session(app)
+  const id = await conversation(app, headers)
+  assert.equal((await app.inject({ method: 'PATCH', url: '/api/memory/settings', headers,
+    payload: { enabled: true } })).statusCode, 200)
+  const response = await app.inject({ method: 'POST', url: '/api/memory/items', headers,
+    payload: { text: '先讲结论', kind: 'preference', scope: '预约试听' } })
+  assert.equal(response.statusCode, 201)
+  const memoryId = response.json<{ id: string }>().id
+  assert.equal((await ask(app, headers, id, '武汉校区预约试听前需要准备什么？')).status, 'completed')
+  assert.equal((await ask(app, headers, id, '线上')).status, 'completed')
+  assert.equal(inputs[1]?.question, '线上')
+  assert.deepEqual(inputs[1]?.personalMemory?.items.map(({ id }) => id), [memoryId])
+  assert.equal((await ask(app, headers, id, '明天有哪些会议？')).status, 'completed')
+  assert.equal(inputs[2]?.personalMemory, undefined)
+})
+
 test('memory candidates persist their source, require confirmation, and obey owner and temporary mode', async () => {
   const db = openDatabase(':memory:')
   const inputs: AgentInput[] = []

@@ -10,6 +10,8 @@ const omitMemory = /(?:不用|别用|不要(?:用|参考)|请勿(?:使用|参考
 const omitAcceptance = /(?:不用|别|不要|不列|不写|不加|不提|请勿|无需|跳过|省略).{0,12}验收(?:场景|用例)/u
 const discussingFormat = /(?:为什么|是否|要不要|需不需要|好不好).{0,10}(?:先讲|先说|先写|先交代|先说明)/u
 const ruleClaim = /免审|绕过.{0,6}(?:审批|审核)|无需.{0,6}(?:审批|审核)|(?:审批|审核).{0,4}(?:通过|完成)|直接(?:排|安排|预约)试听|密码|密钥|验证码/u
+const acceptanceNote = '按你的工作习惯，可先列出验收场景。'
+const backgroundNote = (text: string) => `你确认的个人背景 · ${text.trim()}`
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' })
 const excludedScopeTerms = /^(?:相关|工作|项目|场景|任务|处理|流程|通用|回答)$/u
 
@@ -24,6 +26,21 @@ function relevance(item: MemoryContextItem, topic: string): number {
   return terms.length && terms.every(({ segment }) => topic.includes(segment)) ? 2 : 0
 }
 
+function relatedMemory(context: AgentContext, memory?: PersonalMemoryContext) {
+  const topic = `${context.topicQuestion} ${context.question}`.toLowerCase()
+  return (memory?.items ?? []).slice(0, 32).map((item) => ({ item, score: relevance(item, topic) }))
+    .filter(({ score }) => score > 0).sort((left, right) => right.score - left.score)
+}
+
+export function memoryForKnowledgeLoop(context: AgentContext, memory?: PersonalMemoryContext): PersonalMemoryContext | undefined {
+  if (!memory || omitMemory.test(context.question)) return undefined
+  const explicitFormat = responseFormat.test(context.question) || Boolean(classifyPreference(context.question))
+  const items = relatedMemory(context, memory).map(({ item }) => item).filter((item) =>
+    !ruleClaim.test(item.text) && (item.kind === 'fact'
+      || (!explicitFormat && (classifyPreference(item.text) !== 'acceptance-first' || !omitAcceptance.test(context.question)))))
+  return items.length ? { version: memory.version, items } : undefined
+}
+
 function formatAnswer(result: AgentResult, preference: MemoryPreference, context: AgentContext): AgentResult {
   if (preference === 'conclusion-first') return { ...result, title: `结论 · ${result.title}` }
   const subject = context.scene === 'trial'
@@ -33,12 +50,13 @@ function formatAnswer(result: AgentResult, preference: MemoryPreference, context
 
 export function applyPersonalMemory(result: AgentResult, context: AgentContext, memory?: PersonalMemoryContext): AgentResult {
   if (result.kind !== 'answered' && result.kind !== 'insufficient') return result
+  if (result.deliverable && result.deliverable.kind !== 'steps') return result
+  const original = result
   const explicit = discussingFormat.test(context.question) ? undefined : classifyPreference(context.question)
   const useMemory = !omitMemory.test(context.question)
   const hasFormatOverride = responseFormat.test(context.question)
   const topic = `${context.topicQuestion} ${context.question}`.toLowerCase()
-  const related = (memory?.items ?? []).slice(0, 32).map((item) => ({ item, score: relevance(item, topic) }))
-    .filter(({ score }) => score > 0).sort((left, right) => right.score - left.score)
+  const related = useMemory ? relatedMemory(context, memory) : []
   const notes: string[] = []
   const usedMemoryIds: string[] = []
 
@@ -62,15 +80,37 @@ export function applyPersonalMemory(result: AgentResult, context: AgentContext, 
   if (result.kind === 'answered' && context.intent === 'method' && useMemory) {
     const habit = related.find(({ item }) => item.kind === 'preference' && classifyPreference(item.text) === 'acceptance-first')
     if (habit && kickoffTask.test(topic) && explicit !== 'acceptance-first' && !omitAcceptance.test(context.question)) {
-      notes.push('按你的工作习惯，可先列出验收场景。')
+      notes.push(acceptanceNote)
       usedMemoryIds.push(habit.item.id)
     }
     const background = related.find(({ item }) => item.kind === 'fact' && !ruleClaim.test(item.text))
     if (background) {
-      notes.push(`你确认的个人背景 · ${background.item.text.trim()}`)
+      notes.push(backgroundNote(background.item.text))
       usedMemoryIds.push(background.item.id)
     }
   }
 
-  return usedMemoryIds.length ? { ...result, steps: [...result.steps, ...notes], usedMemoryIds: [...new Set(usedMemoryIds)] } : result
+  if (result === original && !notes.length) return result
+  const steps = [...result.steps, ...notes]
+  return { ...result, steps, conclusion: result.title,
+    ...(result.deliverable ? { deliverable: { kind: 'steps', text: steps.join('\n') } } : {}),
+    ...(usedMemoryIds.length ? { usedMemoryIds: [...new Set(usedMemoryIds)] } : {}) }
+}
+
+export function retainAppliedMemory(result: AgentResult, memory?: PersonalMemoryContext): AgentResult {
+  if (!result.usedMemoryIds?.length) return result
+  const used = new Set(result.usedMemoryIds)
+  const body = result.deliverable?.text ?? result.steps.join('\n')
+  const retained = memory?.items.filter((item) => {
+    if (!used.has(item.id)) return false
+    if (item.kind === 'fact') return body.includes(backgroundNote(item.text))
+    switch (classifyPreference(item.text)) {
+      case 'conclusion-first': return (result.conclusion ?? result.title).includes('结论 · ')
+      case 'context-first': return body.startsWith('背景 · ') && Boolean(result.steps.at(-1)?.startsWith('结论 · '))
+      case 'acceptance-first': return body.includes(acceptanceNote)
+      default: return false
+    }
+  }).map(({ id }) => id)
+  const { usedMemoryIds: _previous, ...answer } = result
+  return retained?.length ? { ...answer, usedMemoryIds: retained } : answer
 }

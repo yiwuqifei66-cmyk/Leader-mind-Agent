@@ -54,7 +54,7 @@ export function createDeepSeekModel(model: DeepSeekModelId, apiKey: string, fetc
             model,
             instructions: request.instructions,
             input,
-            reasoning: { effort: 'medium' },
+            reasoning: { effort: request.reasoningEffort ?? 'medium' },
             stream: false,
             text: { format: { type: 'json_schema', name: request.image ? 'attachment_observations' : 'workbench_answer', schema: request.schema } },
           }),

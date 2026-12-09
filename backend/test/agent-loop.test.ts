@@ -5,7 +5,7 @@ import type { TestContext } from 'node:test'
 import { createAcademicAgent } from '../src/agent/index.js'
 import { ModelOutputError, type ModelClient } from '../src/agent/model-client.js'
 import { createApp } from '../src/app.js'
-import type { Run, Submission } from '../src/contracts.js'
+import type { MemoryContextItem, Run, RunTraceStep, Submission } from '../src/contracts.js'
 import { openDatabase } from '../src/database.js'
 import { KnowledgeStore, type KnowledgeCatalogEntry } from '../src/knowledge.js'
 
@@ -23,19 +23,23 @@ type LoopInput = {
   catalog: KnowledgeCatalogEntry[]
   observations: { referenceId: string; documentId: string; version: string; title: string; section: string; excerpt: string }[]
   remainingToolCalls: number
+  personalMemory?: { items: MemoryContextItem[] }
+  retryFeedback?: string
 }
 
 function modelFor(choose: (input: LoopInput, turn: number, signal: AbortSignal) => unknown) {
   const calls: LoopInput[] = []
+  const requests: Parameters<ModelClient['generate']>[0][] = []
   const model: ModelClient = {
     async generate(request, signal) {
       assert.ok(Array.isArray(request.schema.required) && request.schema.required.includes('action'))
       const input = JSON.parse(request.input) as LoopInput
       calls.push(input)
+      requests.push(request)
       return choose(input, calls.length, signal)
     },
   }
-  return { model, calls }
+  return { model, calls, requests }
 }
 
 function markdown(id: string, version: string, title: string, sections: string) {
@@ -81,6 +85,13 @@ function fixture(t: TestContext, model?: ModelClient) {
         const response = await app.inject({ url: runUrl, headers })
         assert.equal(response.statusCode, 200)
         return { run: response.json<Run>(), events: events.body }
+      },
+      async remember(item: Omit<MemoryContextItem, 'id'>) {
+        const settings = await app.inject({ method: 'PATCH', url: '/api/memory/settings', headers, payload: { enabled: true } })
+        assert.equal(settings.statusCode, 200)
+        const response = await app.inject({ method: 'POST', url: '/api/memory/items', headers, payload: item })
+        assert.equal(response.statusCode, 201)
+        return response.json<MemoryContextItem>().id
       },
       async upload(fileName: string, text: string) {
         const response = await app.inject({
@@ -178,7 +189,7 @@ test('moments writing requests use the catalog for an answer or a sourced clarif
 })
 
 test('a search miss leads to a document read, and a repeated hit retains the original reference', async (t) => {
-  const { model, calls } = modelFor(({ catalog, observations }, turn) => {
+  const { model, calls, requests } = modelFor(({ catalog, observations }, turn) => {
     switch (turn) {
       case 1: return { action: 'search_knowledge', query: 'quartzspaceship' }
       case 2:
@@ -197,10 +208,22 @@ test('a search miss leads to a document read, and a repeated hit retains the ori
   })
   const app = fixture(t, model)
   moments(app.knowledge)
-  const { run } = await (await app.session()).ask('怎样用课堂观察写社交平台内容？')
+  const { run, events } = await (await app.session()).ask('怎样用课堂观察写社交平台内容？')
   assert.equal(assertSeparated(run, sampleNotice).citations.length, 1)
   assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 2, 1, 0])
   assert.deepEqual(calls[3]?.observations, calls[2]?.observations)
+  assert.deepEqual(requests.map(({ reasoningEffort }) => reasoningEffort), ['low', 'low', 'medium', 'medium'])
+  const stablePrefixes = requests.map(({ input }) => input.split(',"observations":')[0])
+  assert.match(stablePrefixes[0]!, /^\{"catalog":/u)
+  assert.equal(new Set(stablePrefixes).size, 1)
+  assert.deepEqual(run.trace?.map(({ phase }) => phase), [
+    'retrieving', 'checking_scope', 'retrieving', 'checking_scope', 'retrieving', 'checking_scope', 'composing', 'verifying_citations',
+  ])
+  const traces = [...events.matchAll(/event: trace\r?\ndata: ([^\r\n]+)/gu)].map(([, data]) => JSON.parse(data!) as RunTraceStep)
+  const snapshot = JSON.parse(events.match(/event: snapshot\r?\ndata: ([^\r\n]+)/u)![1]!) as Run
+  assert.deepEqual([...(snapshot.trace ?? []), ...traces].map(({ stepIndex, phase }) => ({ stepIndex, phase })),
+    run.trace?.map(({ stepIndex, phase }) => ({ stepIndex, phase })))
+  assert.ok(traces.some(({ phase, stepIndex }) => phase === 'retrieving' && stepIndex > 1))
   assert.equal(app.references(run.id).length, 1)
 })
 
@@ -492,6 +515,9 @@ test('first-round decode failure retries once and allows a general greeting draf
   assert.equal(run.answer?.conversationMode, 'draft')
   assert.deepEqual(run.answer?.citations, [])
   assert.equal(run.text, draft)
+  assert.equal(calls[0]?.retryFeedback, undefined)
+  assert.match(calls[1]?.retryFeedback ?? '', /结构化 JSON/u)
+  assert.doesNotMatch(calls[1]?.retryFeedback ?? '', /DSML/u)
 })
 
 test('an attempted fourth tool call fails without performing it or streaming a reply', async (t) => {
@@ -628,6 +654,59 @@ test('review relation questions return a clean two-item checklist with a campus 
   assert.match(run.answer?.followUp ?? '', /校区/u)
   assert.equal(run.answer?.citations[0]?.documentId, 'team-consultation-review')
   assert.deepEqual(calls, [])
+})
+
+test('a malformed tool action retries with field feedback before spending a tool call', async (t) => {
+  const { model, calls } = modelFor(({ catalog, observations }, turn) => {
+    if (turn === 1) return { action: 'search_knowledge' }
+    if (turn === 2) return { action: 'read_document', documentId: catalog[0]!.documentId, section: momentsSection }
+    return { action: 'answer', kind: 'answered', title: '朋友圈发布建议',
+      paragraphs: [copyText], referenceIds: [observations[0]!.referenceId] }
+  })
+  const app = fixture(t, model)
+  moments(app.knowledge)
+  const { run } = await (await app.session()).ask('怎么准备朋友圈分享？')
+  assert.equal(run.status, 'completed')
+  assert.match(calls[1]?.retryFeedback ?? '', /工具参数/u)
+  assert.equal(calls[2]?.retryFeedback, undefined)
+  assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 3, 2])
+  assert.equal(app.references(run.id).length, 1)
+})
+
+test('loop memory reaches the model and labels only deterministic changes to the delivered text', async (t) => {
+  const { model, calls } = modelFor(({ question, catalog, observations }) => {
+    if (!observations.length) return { action: 'read_document', documentId: catalog[0]!.documentId, section: momentsSection }
+    return { action: 'answer', kind: 'answered', title: '朋友圈发布建议',
+      paragraphs: [copyText], referenceIds: [observations[0]!.referenceId],
+      deliverableKind: question.includes('文案') ? 'parent_message' : 'steps' }
+  })
+  const app = fixture(t, model)
+  moments(app.knowledge)
+  const session = await app.session()
+  const fact = '我长期负责核对课堂素材的使用范围。'
+  const preference = await session.remember({ text: '先讲结论', kind: 'preference', scope: '朋友圈' })
+  const background = await session.remember({ text: fact, kind: 'fact', scope: '朋友圈' })
+
+  const method = (await session.ask('怎么准备朋友圈分享？')).run
+  assert.equal(method.status, 'completed')
+  for (const call of calls) {
+    assert.deepEqual(new Set(call.personalMemory?.items.map(({ id }) => id)), new Set([preference, background]))
+  }
+  assert.match(method.answer?.conclusion ?? '', /^结论 · /u)
+  assert.ok(method.answer?.deliverable?.text.includes(fact))
+  assert.deepEqual(method.answer?.deliverable?.text, method.answer?.steps.join('\n'))
+  assert.deepEqual(new Set(method.answer?.usedMemories?.map(({ id }) => id)), new Set([preference, background]))
+
+  const draft = (await session.ask('写一条朋友圈文案')).run
+  assert.equal(draft.status, 'completed')
+  assert.equal(draft.answer?.deliverable?.kind, 'parent_message')
+  assert.equal(draft.answer?.deliverable?.text, copyText)
+  assert.equal(draft.answer?.usedMemories, undefined)
+
+  const optedOut = (await session.ask('怎么准备朋友圈分享？这次不用参考个人记忆。')).run
+  assert.equal(optedOut.status, 'completed')
+  assert.equal(calls.at(-1)?.personalMemory, undefined)
+  assert.equal(optedOut.answer?.usedMemories, undefined)
 })
 
 test('terminal model output error after observing passages retries once and succeeds', async (t) => {

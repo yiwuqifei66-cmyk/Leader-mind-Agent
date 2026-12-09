@@ -65,6 +65,7 @@ export async function composeBusinessAnswer(result: AgentResult, context: AgentC
     output = await model.generate({
       instructions,
       schema: composeSchema,
+      reasoningEffort: 'medium',
       input: JSON.stringify({
         question: context.question,
         topicQuestion: context.topicQuestion,

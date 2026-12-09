@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { prepareContext } from './agent/context.js'
 import { createAcademicAgent } from './agent/index.js'
 import type { EvidenceRanker, SearchMatch } from './agent/retrieval.js'
 import { RequestError } from './contracts.js'
@@ -177,16 +178,20 @@ export class RunService {
       })
       const { modelId, ...input } = this.store.agentInput(id)
       const { owner, temporary } = this.store.runOwner(id)
-      const personalMemory = temporary ? undefined : this.memory.context(owner, input.question)
+      let personalMemory: ReturnType<PersonalMemory['context']>
+      if (!temporary) {
+        const { question, topicQuestion } = prepareContext(input)
+        personalMemory = this.memory.context(owner, topicQuestion === question ? question : `${topicQuestion} ${question}`)
+      }
       const choice = this.models.resolve(modelId)
       const agent = this.agents.get(choice.id)
       if (!agent) throw new Error('Configured model has no Agent adapter')
-      const phases = new Set<TracePhase>()
+      let lastPhase: TracePhase | undefined
       const onPhase = (phase: TracePhase) => {
-        if (signal.aborted || phases.has(phase)) return
+        if (signal.aborted || phase === lastPhase) return
         const step = this.store.appendTrace(id, phase)
         if (!step) return
-        phases.add(phase)
+        lastPhase = phase
         this.emit(id, { type: 'trace', payload: { runId: id, ...step } })
       }
       const result = await Promise.race([aborted, agent.generate({ ...input, ...(personalMemory ? { personalMemory } : {}) }, (text) => {
