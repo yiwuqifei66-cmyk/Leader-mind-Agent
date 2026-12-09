@@ -47,7 +47,7 @@ function describeItem(item: Item, sources: Source[]) {
 export class PersonalMemory {
   private task?: Promise<void>
   private timer?: ReturnType<typeof setTimeout>
-  private controller?: AbortController
+  private active?: { job: Job; controller: AbortController }
   private stopped = false
 
   constructor(private readonly db: DatabaseSync, private readonly extract: MemoryExtractor = extractPersonalMemory) {
@@ -251,6 +251,17 @@ export class PersonalMemory {
     return describeJob({ ...row, status: 'queued', error: null })
   }
 
+  onConversationDeleted(owner: string, conversationId: string) {
+    // The caller runs this hook in the conversation's write transaction.
+    this.db.prepare(`DELETE FROM personal_memory_extractions WHERE job_id IN (
+      SELECT id FROM personal_memory_jobs WHERE owner = ? AND conversation_id = ? AND status <> 'completed')`)
+      .run(owner, conversationId)
+    this.db.prepare("DELETE FROM personal_memory_jobs WHERE owner = ? AND conversation_id = ? AND status <> 'completed'")
+      .run(owner, conversationId)
+    const active = this.active
+    if (active?.job.owner === owner && active.job.conversation_id === conversationId) active.controller.abort()
+  }
+
   recover() {
     this.db.prepare("UPDATE personal_memory_jobs SET status = 'queued' WHERE status = 'running'").run()
     this.kick()
@@ -259,7 +270,7 @@ export class PersonalMemory {
   async stop() {
     this.stopped = true
     clearTimeout(this.timer)
-    this.controller?.abort()
+    this.active?.controller.abort()
     await this.task
   }
 
@@ -284,7 +295,8 @@ export class PersonalMemory {
           ORDER BY available_at, created_at, id LIMIT 1) RETURNING *`).get(Date.now()) as Job | undefined
       if (!job) return
       const controller = new AbortController()
-      this.controller = controller
+      this.active = { job, controller }
+      let removeAbortListener = () => {}
       try {
         if (job.automatic && !this.settings(job.owner).autoExtract) {
           this.db.prepare("UPDATE personal_memory_jobs SET status = 'failed', error = ? WHERE id = ?")
@@ -295,7 +307,15 @@ export class PersonalMemory {
         let result = this.db.prepare('SELECT candidates_json FROM personal_memory_extractions WHERE job_id = ?').get(job.id)
         if (!result) {
           const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)])
-          const extraction = await this.extract({ messages: entries, signal })
+          const aborted = new Promise<never>((_resolve, reject) => {
+            const onAbort = () => reject(signal.reason)
+            signal.addEventListener('abort', onAbort, { once: true })
+            removeAbortListener = () => signal.removeEventListener('abort', onAbort)
+          })
+          const extraction = await Promise.race([aborted, Promise.resolve().then(() => {
+            signal.throwIfAborted()
+            return this.extract({ messages: entries, signal })
+          })])
           signal.throwIfAborted()
           const candidates = this.supported(extraction.candidates, entries)
           const serialized = JSON.stringify(candidates)
@@ -309,7 +329,8 @@ export class PersonalMemory {
         this.db.prepare('UPDATE personal_memory_jobs SET status = ?, error = ?, available_at = ? WHERE id = ?')
           .run(retry ? 'queued' : 'failed', retry ? null : '提炼失败，可以重试。', Date.now() + (this.stopped ? 0 : 1500 * job.attempts), job.id)
       } finally {
-        this.controller = undefined
+        removeAbortListener()
+        this.active = undefined
       }
     }
   }

@@ -25,6 +25,7 @@
 | `GET /api/conversations` | 返回 `conversations` 数组，每项包含 `id`、`title` 和 `updatedAt`。仅列出已有消息的对话。 |
 | `POST /api/conversations` | 传 `{"id":"<客户端生成的 UUID>"}`，返回对话详情，初始 `exchanges` 为空数组。 |
 | `GET /api/conversations/:id` | 返回对话详情。每个 `exchanges` 元素包含用户消息 `id`、`question`、可选的 `attachment` 和该消息最近一次的 `run`。 |
+| `DELETE /api/conversations/:id` | 删除当前账号的对话，返回 `200 {"deleted":true,"id":"<对话 UUID>"}`。对话不存在或属于其他账号时返回 `404 NOT_FOUND`。沿用工作台鉴权及同源校验。 |
 | `POST /api/conversations/:id/messages` | 传 `requestId`（UUID）、`question` 和可选的 `modelId`、`attachmentId`。有附件时可省略 `question`。成功返回 `202` 与 `messageId`、`runId`。重发时复用原发送编号、模型和附件。 |
 | `GET /api/runs/:id` | 返回当前 `Run` 快照。 |
 | `GET /api/runs/:id/events` | 打开该次运行的 SSE，事件见下文。 |
@@ -216,6 +217,8 @@ Agent 核对每个编号和完整原文后才发送文本，并汇总实际使�
 脱敏联调使用武汉校区的线上、线下两条资料。先取轨迹事件，再取正文增量，断开后以快照恢复并重复发送一个轨迹序号，预期正文完整且轨迹无重复。测试同一片段不同答复的高亮、回查旧版、撤回 `404` 及匿名会话隔离。历史缺少任一新增字段仍须可读。
 
 ## 会话附件
+
+删除对话会中止活跃运行、关闭对应 SSE 流，并在同一事务内清理运行、引用、反馈、消息与附件。附件配额随事务提交立即释放。未完成的记忆提炼任务会被清理，已有记忆沿用来源有效性校验，来源失效时进入待复核状态。已保存的话术草稿和知识资料继续保留。
 
 `POST /api/conversations/:id/attachments?fileName=…` 接收 `application/octet-stream` 文件字节，返回 `{attachmentId,name,mediaType,size}`。每条消息可选传一个 `attachmentId`，有附件时 `question` 可以省略或为空。带附件的历史消息增加 `attachment` 描述。同一发送编号重复提交时沿用原问题、附件和模型。重试复用原附件和模型。
 

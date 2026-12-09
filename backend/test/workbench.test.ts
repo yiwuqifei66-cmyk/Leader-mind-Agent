@@ -12,6 +12,7 @@ import { openDatabase } from '../src/database.js'
 import { createDeepSeekModel, deepSeekModelIds } from '../src/deepseek-model.js'
 import { KnowledgeStore } from '../src/knowledge.js'
 import { ModelCatalog } from '../src/model-catalog.js'
+import type { MemoryExtractor } from '../src/personal-memory.js'
 import { WorkbenchStore } from '../src/workbench-store.js'
 
 type App = ReturnType<typeof createApp>
@@ -347,6 +348,180 @@ async function waitForHeaders(response: ServerResponse) {
   for (let attempt = 0; attempt < 100 && !response.headersSent; attempt += 1) await delay(10)
   assert.equal(response.headersSent, true)
 }
+
+test('deletes an owned conversation with its retry chain, references, feedback and attachments', async (t) => {
+  const db = openDatabase(':memory:')
+  const app = createApp({ db, accountLogin: true, chunkDelay: 0, attachmentLimits: { ownerBytes: 8 } })
+  t.after(async () => { await app.close(); db.close() })
+  new KnowledgeStore(db).importMarkdown(sample(1))
+
+  async function register(username: string) {
+    const response = await app.inject({ method: 'POST', url: '/api/auth/register',
+      payload: { username, password: 'Synthetic!password-123' } })
+    assert.equal(response.statusCode, 201)
+    return String(response.headers['set-cookie']).split(';')[0]!
+  }
+
+  const cookie = await register('delete-owner')
+  const visitor = await register('delete-visitor')
+  const id = await newConversation(app, cookie)
+  const remainingId = await newConversation(app, cookie)
+  const url = `/api/conversations/${id}`
+  const first = (await submit(app, cookie, id)).json<Submission>()
+  const answer = (await untilFinished(app, cookie, first.runId)).answer
+  assert.ok(answer?.citations.length)
+  const feedback = await app.inject({ method: 'POST', url: `/api/messages/${answer.id}/feedback`, headers: { cookie },
+    payload: { reason: '测试反馈' } })
+  assert.equal(feedback.statusCode, 200)
+
+  const upload = (conversationId: string, bytes: string) => app.inject({ method: 'POST',
+    url: `/api/conversations/${conversationId}/attachments?fileName=test.txt`,
+    headers: { cookie, 'content-type': 'application/octet-stream' }, payload: Buffer.from(bytes) })
+  const attachment = await upload(id, '12345')
+  assert.equal(attachment.statusCode, 201)
+  const { attachmentId } = attachment.json()
+  assert.equal((await upload(id, '678')).statusCode, 201)
+  const blocked = await upload(remainingId, '1')
+  assert.equal(blocked.statusCode, 400)
+  assert.equal(blocked.json().error.code, 'ATTACHMENT_QUOTA_EXCEEDED')
+
+  const owner = String(db.prepare('SELECT session_id FROM conversations WHERE id = ?').get(id)?.session_id)
+  const store = new WorkbenchStore(db)
+  const second = store.submit(owner, id, randomUUID(), '读取附件', undefined, attachmentId).submission
+  store.fail(second.runId, { code: 'AGENT_FAILED', message: '模拟失败' })
+  const retry = await app.inject({ method: 'POST', url: `/api/runs/${second.runId}/retry`, headers: { cookie } })
+  assert.equal(retry.statusCode, 202)
+  const { runId: retryId } = retry.json<Submission>()
+  await untilFinished(app, cookie, retryId)
+  const remembered = await app.inject({ method: 'POST', url: '/api/memory/items', headers: { cookie },
+    payload: { messageId: first.messageId } })
+  assert.equal(remembered.statusCode, 201)
+  assert.equal(remembered.json().status, 'active')
+  const script = await app.inject({ method: 'POST', url: '/api/knowledge/scripts/extract', headers: { cookie },
+    payload: { messageId: first.messageId, rawText: '先核对交接时间，再把已确认的安排发给同事。' } })
+  assert.equal(script.statusCode, 201)
+  const scriptId = script.json().id
+  const published = await app.inject({ method: 'POST', url: `/api/knowledge/scripts/drafts/${scriptId}/publish`,
+    headers: { cookie }, payload: { visibility: 'personal' } })
+  assert.equal(published.statusCode, 200)
+
+  const forbidden = await app.inject({ method: 'DELETE', url, headers: { cookie: visitor } })
+  assert.equal(forbidden.statusCode, 404)
+  assert.equal(forbidden.json().error.code, 'NOT_FOUND')
+  const crossOrigin = await app.inject({ method: 'DELETE', url, headers: { cookie, origin: 'https://other.example' } })
+  assert.equal(crossOrigin.statusCode, 403)
+  const before = await app.inject({ url, headers: { cookie } })
+  assert.equal(before.json<Conversation>().exchanges.length, 2)
+  assert.equal(db.prepare('SELECT retry_of FROM runs WHERE id = ?').get(retryId)?.retry_of, second.runId)
+
+  db.exec(`CREATE TRIGGER conversation_delete_failure BEFORE DELETE ON conversations
+    BEGIN SELECT RAISE(ABORT, 'test deletion failure'); END;`)
+  assert.equal((await app.inject({ method: 'DELETE', url, headers: { cookie } })).statusCode, 500)
+  assert.deepEqual((await app.inject({ url, headers: { cookie } })).json(), before.json())
+  assert.ok(db.prepare('SELECT 1 FROM feedback WHERE answer_id = ?').get(answer.id))
+  assert.equal((await upload(remainingId, '1')).json().error.code, 'ATTACHMENT_QUOTA_EXCEEDED')
+  db.exec('DROP TRIGGER conversation_delete_failure')
+
+  const deletion = await app.inject({ method: 'DELETE', url, headers: { cookie } })
+  assert.equal(deletion.statusCode, 200)
+  assert.deepEqual(deletion.json(), { deleted: true, id })
+  assert.deepEqual((await app.inject({ url: '/api/conversations', headers: { cookie } })).json().conversations, [])
+  for (const path of [url, `${url}/attachments/${attachmentId}`, `/api/runs/${retryId}`, previewPath(answer.citations[0]!)]) {
+    assert.equal((await app.inject({ url: path, headers: { cookie } })).statusCode, 404)
+  }
+  const repeated = await app.inject({ method: 'DELETE', url, headers: { cookie } })
+  assert.equal(repeated.statusCode, 404)
+  assert.equal(repeated.json().error.code, 'NOT_FOUND')
+  for (const table of ['messages', 'runs', 'run_references', 'feedback', 'attachments']) {
+    assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count, 0, table)
+  }
+  const { items } = (await app.inject({ url: '/api/memory/items', headers: { cookie } })).json()
+  assert.equal(items.find((item: { id: string }) => item.id === remembered.json().id)?.status, 'suspended')
+  assert.equal(db.prepare('SELECT status FROM leader_script_drafts WHERE id = ?').get(scriptId)?.status, 'published')
+  const scriptDocument = `/api/knowledge/documents/${published.json().publishedDocumentId}`
+  assert.equal((await app.inject({ url: scriptDocument, headers: { cookie } })).json().category, 'leader_script')
+  assert.equal((await upload(remainingId, '12345678')).statusCode, 201)
+})
+
+test('deleting a running conversation closes every SSE subscriber and discards late output', { timeout: 8_000 }, async (t) => {
+  const db = openDatabase(':memory:')
+  const started = Promise.withResolvers<AbortSignal>()
+  const finish = Promise.withResolvers<void>()
+  const opened = [Promise.withResolvers<ServerResponse>(), Promise.withResolvers<ServerResponse>()]
+  let streamCount = 0
+  const app = createApp({ db, agent: {
+    async generate(_input, onDelta, signal) {
+      onDelta('未写入的回复')
+      started.resolve(signal)
+      await finish.promise
+      onDelta('删除后的迟到片段')
+      return { kind: 'insufficient', title: '迟到的答复', steps: [], referenceIds: [] }
+    },
+  } })
+  t.after(async () => { finish.resolve(); await app.close(); db.close() })
+  const warning = t.mock.method(app.log, 'warn', () => {})
+  app.addHook('onRequest', (request, reply, done) => {
+    if (request.url.endsWith('/events')) opened[streamCount++]?.resolve(reply.raw)
+    done()
+  })
+  const cookie = await newSession(app)
+  const id = await newConversation(app, cookie)
+  const { runId } = (await submit(app, cookie, id)).json<Submission>()
+  const signal = await started.promise
+  const streams = opened.map(() => app.inject({ url: `/api/runs/${runId}/events`, headers: { cookie } }))
+  await Promise.all(opened.map(async ({ promise }) => waitForHeaders(await promise)))
+  const deleted = await app.inject({ method: 'DELETE', url: `/api/conversations/${id}`, headers: { cookie } })
+  assert.equal(deleted.statusCode, 200)
+  assert.equal(signal.aborted, true)
+  for (const stream of await Promise.all(streams)) {
+    assert.equal(stream.statusCode, 200)
+    assert.deepEqual(readEvents(stream.body).map(({ event }) => event), ['snapshot'])
+  }
+  finish.resolve()
+  await delay(275)
+  assert.equal(warning.mock.callCount(), 0)
+  assert.equal((await app.inject({ url: `/api/runs/${runId}`, headers: { cookie } })).statusCode, 404)
+})
+
+test('deletion aborts the running memory job and clears queued work for the same conversation', { timeout: 8_000 }, async (t) => {
+  const db = openDatabase(':memory:')
+  const started = Promise.withResolvers<AbortSignal>()
+  const unrelatedStarted = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<Awaited<ReturnType<MemoryExtractor>>>()
+  const app = createApp({ db, chunkDelay: 0, memoryExtractor: async ({ messages, signal }) => {
+    if (messages[0]?.text === '独立提炼') {
+      unrelatedStarted.resolve()
+      return { summary: '', candidates: [] }
+    }
+    started.resolve(signal)
+    return finish.promise
+  } })
+  t.after(async () => { finish.resolve({ summary: '', candidates: [] }); await app.close(); db.close() })
+  const cookie = await newSession(app)
+  const id = await newConversation(app, cookie)
+  const enqueue = (payload: object) => app.inject({ method: 'POST', url: '/api/memory/jobs', headers: { cookie }, payload })
+  const first = (await submit(app, cookie, id)).json<Submission>()
+  await untilFinished(app, cookie, first.runId)
+  const running = await enqueue({ conversationId: id })
+  assert.equal(running.statusCode, 202)
+  const signal = await started.promise
+  const second = (await submit(app, cookie, id, randomUUID(), '以后每次先整理成清单。')).json<Submission>()
+  await untilFinished(app, cookie, second.runId)
+  const queued = await enqueue({ conversationId: id })
+  assert.equal(queued.statusCode, 202)
+  assert.notEqual(queued.json().id, running.json().id)
+  assert.equal(queued.json().status, 'queued')
+  const unrelated = await enqueue({ text: '独立提炼' })
+  assert.equal(unrelated.statusCode, 202)
+
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/conversations/${id}`, headers: { cookie } })).statusCode, 200)
+  assert.equal(signal.aborted, true)
+  await unrelatedStarted.promise
+  finish.resolve({ summary: '迟到的提炼', candidates: [] })
+  const { jobs } = (await app.inject({ url: '/api/memory/jobs', headers: { cookie } })).json()
+  assert.deepEqual(jobs.map((job: { id: string }) => job.id), [unrelated.json().id])
+  assert.equal(db.prepare('SELECT 1 FROM personal_memory_extractions WHERE job_id = ?').get(running.json().id), undefined)
+})
 
 test('SSE reconnect sends the stored text snapshot and never reruns the Agent', { timeout: 8_000 }, async () => {
   const firstDelta = Promise.withResolvers<void>()

@@ -58,3 +58,17 @@ export function saveLastModelConversation(id: string, accountId?: string) {
     // The active conversation remains available on this page.
   }
 }
+
+export function removeConversationModelPreference(id: string, accountId?: string) {
+  try {
+    window.localStorage.removeItem(modelPreferencePrefix(accountId) + id);
+  } catch {
+    // The in-memory preference is still removed.
+  }
+  try {
+    const key = lastModelKey(accountId);
+    if (window.sessionStorage.getItem(key) === id) window.sessionStorage.removeItem(key);
+  } catch {
+    // Session storage may be unavailable independently of local storage.
+  }
+}

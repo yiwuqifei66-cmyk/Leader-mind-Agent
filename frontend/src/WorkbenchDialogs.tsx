@@ -1,12 +1,14 @@
 import { X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, PointerEvent, ReactNode, RefObject } from "react";
+import { errorMessage } from "./workbenchApi";
 
 interface WorkbenchDialogProps {
   title: string;
   onClose: () => void;
   children: ReactNode;
   initialFocus?: RefObject<HTMLElement | null>;
+  busy?: boolean;
 }
 
 export function WorkbenchDialog({
@@ -14,6 +16,7 @@ export function WorkbenchDialog({
   onClose,
   children,
   initialFocus,
+  busy = false,
 }: WorkbenchDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -35,7 +38,7 @@ export function WorkbenchDialog({
   }, [initialFocus]);
 
   function closeFromBackdrop(event: PointerEvent<HTMLDialogElement>) {
-    if (event.button !== 0 || event.target !== event.currentTarget) return;
+    if (busy || event.button !== 0 || event.target !== event.currentTarget) return;
 
     const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
     if (
@@ -53,18 +56,60 @@ export function WorkbenchDialog({
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
-        onClose();
+        if (!busy) onClose();
       }}
       onPointerDown={closeFromBackdrop}
     >
       <header className="dialog-header">
         <h2 id={titleId}>{title}</h2>
-        <button type="button" className="button-secondary" aria-label="关闭对话框" onClick={onClose}>
+        <button type="button" className="button-secondary" aria-label="关闭对话框" onClick={onClose} disabled={busy}>
           <X size={18} aria-hidden="true" />
         </button>
       </header>
       {children}
     </dialog>
+  );
+}
+
+interface DeleteConversationDialogProps {
+  title: string;
+  onClose: () => void;
+  onDelete: () => Promise<void>;
+}
+
+export function DeleteConversationDialog({ title, onClose, onDelete }: DeleteConversationDialogProps) {
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState("");
+
+  async function confirmDeletion(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (deleting) return;
+    setDeleting(true);
+    setError("");
+    try {
+      await onDelete();
+      onClose();
+    } catch (failure) {
+      setError(errorMessage(failure));
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <WorkbenchDialog title="删除对话" onClose={onClose} initialFocus={cancelButton} busy={deleting}>
+      <form onSubmit={(event) => void confirmDeletion(event)}>
+        <p className="dialog-copy delete-conversation-copy">确定删除「{title}」吗？删除后该对话的记录与附件将无法恢复。</p>
+        {error && <p className="dialog-copy" role="alert">{error}</p>}
+        {deleting && <span className="sr-only" role="status">正在删除对话</span>}
+        <div className="dialog-actions">
+          <button ref={cancelButton} type="button" className="button-secondary" disabled={deleting} onClick={onClose}>取消</button>
+          <button type="submit" className="button-secondary delete-conversation-confirm" disabled={deleting}>
+            {deleting ? "正在删除" : "确认删除"}
+          </button>
+        </div>
+      </form>
+    </WorkbenchDialog>
   );
 }
 

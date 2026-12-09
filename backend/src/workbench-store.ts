@@ -143,6 +143,27 @@ export class WorkbenchStore {
       }))
   }
 
+  requireConversation(sessionId: string, id: string): void {
+    if (!this.db.prepare('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?').get(id, sessionId)) {
+      throw notFound()
+    }
+  }
+
+  deleteConversation(sessionId: string, id: string, cleanupMemory?: () => void): void {
+    this.transaction(() => {
+      this.requireConversation(sessionId, id)
+      this.db.prepare(`DELETE FROM feedback WHERE answer_id IN (
+        SELECT answer_id FROM runs WHERE conversation_id = ? AND answer_id IS NOT NULL)`).run(id)
+      this.db.prepare('DELETE FROM run_references WHERE run_id IN (SELECT id FROM runs WHERE conversation_id = ?)').run(id)
+      this.db.prepare('UPDATE runs SET retry_of = NULL WHERE conversation_id = ?').run(id)
+      this.db.prepare('DELETE FROM runs WHERE conversation_id = ?').run(id)
+      this.db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(id)
+      this.db.prepare('DELETE FROM attachments WHERE conversation_id = ?').run(id)
+      this.db.prepare('DELETE FROM conversations WHERE id = ? AND session_id = ?').run(id, sessionId)
+      cleanupMemory?.()
+    })
+  }
+
   createConversation(sessionId: string, id: string, temporary?: boolean): Conversation {
     const existing = this.db.prepare('SELECT temporary FROM conversations WHERE id = ? AND session_id = ?')
       .get(id, sessionId)
@@ -290,6 +311,12 @@ export class WorkbenchStore {
 
   hasActiveRun(id: string): boolean {
     return Boolean(this.db.prepare(`SELECT 1 FROM runs WHERE id = ? AND status = 'running'`).get(id))
+  }
+
+  activeRunId(conversationId: string): string | undefined {
+    const row = this.db.prepare("SELECT id FROM runs WHERE conversation_id = ? AND status = 'running'")
+      .get(conversationId) as { id: string } | undefined
+    return row?.id
   }
 
   runOwner(id: string, activeOnly = false) {

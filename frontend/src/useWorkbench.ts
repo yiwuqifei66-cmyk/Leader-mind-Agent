@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   readConversationModelPreferences,
   readLastModelConversation,
+  removeConversationModelPreference,
   saveConversationModelPreference,
   saveLastModelConversation,
 } from "./conversationModelPreferences";
@@ -11,6 +12,7 @@ import type { Exchange } from "./demo";
 import { readLegacyHistory } from "./legacyHistory";
 import {
   createConversation,
+  deleteConversation as deleteRemoteConversation,
   ensureSession,
   errorMessage,
   getConversation,
@@ -103,6 +105,12 @@ function sendFailure(error: unknown): SendFailure {
 
 function draftSelection(temporary = false): Selection {
   return { kind: "server", id: crypto.randomUUID(), temporary };
+}
+
+function withoutConversation<T>(entries: Record<string, T>, id: string): Record<string, T> {
+  const remaining = { ...entries };
+  delete remaining[id];
+  return remaining;
 }
 
 function localDisplay({ id, question, answer }: Exchange): DisplayExchange {
@@ -199,10 +207,16 @@ export function useWorkbench(accountId?: string) {
   const [pendingSends, setPendingSends] = useState<Record<string, PendingSend | undefined>>({});
   const [retryStates, setRetryStates] = useState<Record<string, RetryState | undefined>>({});
   const [practice, setPractice] = useState<Exchange[]>([]);
-  const [interruptedRun, setInterruptedRun] = useState<string | null>(null);
+  const [interruptedRun, setInterruptedRun] = useState<{ conversationId: string; runId: string } | null>(null);
   const [streamAttempt, setStreamAttempt] = useState(0);
   const automaticInitialSelection = useRef(true);
   const pendingOperations = useRef(new Set<string>());
+  const deletingConversations = useRef(new Set<string>());
+  const deletedConversations = useRef(new Set<string>());
+  const activeStream = useRef<{ conversationId: string; close: () => void } | null>(null);
+  const latestSelection = useRef(selection);
+
+  useLayoutEffect(() => { latestSelection.current = selection; }, [selection]);
 
   const serverId = selection.kind === "server" ? selection.id : undefined;
   const currentDetail = serverId ? details[serverId] : undefined;
@@ -228,13 +242,14 @@ export function useWorkbench(accountId?: string) {
     let current = true;
     void ensureSession().then(getConversations).then(({ conversations }) => {
       if (!current) return;
-      setHistory(conversations);
+      const remaining = conversations.filter(({ id }) => !deletedConversations.current.has(id));
+      setHistory(remaining);
       setConnection("ready");
       if (automaticInitialSelection.current) {
         const lastId = readLastModelConversation(accountId);
         const canRestore = lastId && (latestModelPreferences.current.get(lastId)?.draft
-          || conversations.some(({ id }) => id === lastId));
-        const initialId = canRestore ? lastId : conversations[0]?.id;
+          || remaining.some(({ id }) => id === lastId));
+        const initialId = canRestore ? lastId : remaining[0]?.id;
         if (initialId) setSelection({ kind: "server", id: initialId });
       }
       automaticInitialSelection.current = false;
@@ -267,11 +282,11 @@ export function useWorkbench(accountId?: string) {
     if (!serverId || !needsDetail || connection !== "ready") return;
     let current = true;
     void getConversation(serverId).then((conversation) => {
-      if (!current) return;
+      if (!current || deletedConversations.current.has(serverId)) return;
       setDetails((value) => ({ ...value, [serverId]: restoreConversation(conversation) }));
       setDetailLoad(null);
     }).catch((error: unknown) => {
-      if (current) setDetailLoad({ id: serverId, error: errorMessage(error) });
+      if (current && !deletedConversations.current.has(serverId)) setDetailLoad({ id: serverId, error: errorMessage(error) });
     });
     return () => { current = false; };
   }, [serverId, needsDetail, connection, detailAttempt]);
@@ -327,7 +342,7 @@ export function useWorkbench(accountId?: string) {
     function recover() {
       if (cancelled) return;
       connected = false;
-      setInterruptedRun(runId);
+      setInterruptedRun({ conversationId, runId });
       failures += 1;
       if (failures > 3) return;
       timeout = window.setTimeout(() => {
@@ -339,11 +354,18 @@ export function useWorkbench(accountId?: string) {
       }, failures * 700);
     }
 
-    connect();
-    return () => {
+    function close() {
       cancelled = true;
       closeStream?.();
       window.clearTimeout(timeout);
+    }
+
+    const subscription = { conversationId, close };
+    activeStream.current = subscription;
+    connect();
+    return () => {
+      close();
+      if (activeStream.current === subscription) activeStream.current = null;
     };
   }, [serverId, runningRunId, replyStream, streamAttempt]);
 
@@ -378,6 +400,32 @@ export function useWorkbench(accountId?: string) {
     setSelection({ kind, id });
   }
 
+  async function deleteConversation(id: string): Promise<boolean> {
+    deletingConversations.current.add(id);
+    try {
+      await deleteRemoteConversation(id);
+      deletedConversations.current.add(id);
+      if (activeStream.current?.conversationId === id) activeStream.current.close();
+      setHistory((current) => current.filter((entry) => entry.id !== id));
+      setDetails((current) => withoutConversation(current, id));
+      setPendingSends((current) => withoutConversation(current, id));
+      setRetryStates((current) => withoutConversation(current, id));
+      setDetailLoad((current) => current?.id === id ? null : current);
+      setInterruptedRun((current) => current?.conversationId === id ? null : current);
+      const preferences = new Map(latestModelPreferences.current);
+      preferences.delete(id);
+      latestModelPreferences.current = preferences;
+      setModelPreferences(preferences);
+      removeConversationModelPreference(id, accountId);
+      const active = latestSelection.current;
+      if (active.kind !== "server" || active.id !== id) return false;
+      newConversation();
+      return true;
+    } finally {
+      deletingConversations.current.delete(id);
+    }
+  }
+
   function rememberModelPreference(id: string, preference: ConversationModelPreference) {
     const updated = new Map(latestModelPreferences.current);
     updated.set(id, preference);
@@ -396,11 +444,13 @@ export function useWorkbench(accountId?: string) {
     setPendingSends((value) => ({ ...value, [id]: { ...submission, error: undefined, modelUnavailable: undefined } }));
     try {
       const conversation = details[id] ?? await createConversation(id, submission.temporary);
+      if (deletedConversations.current.has(id)) return;
       if (submission.temporary && conversation.temporary !== true) {
         throw new Error("后端尚未确认临时对话，消息没有发送。请重新开始临时对话。");
       }
       if (submission.file && !submission.attachment) {
         const attachment = await uploadAttachment(id, submission.file);
+        if (deletedConversations.current.has(id)) return;
         submission = { ...submission, attachment, file: undefined };
         setPendingSends((value) => ({ ...value, [id]: { ...submission, error: undefined, modelUnavailable: undefined } }));
       }
@@ -408,6 +458,7 @@ export function useWorkbench(accountId?: string) {
         submission.attachment?.attachmentId);
       // Reload the canonical transcript because another tab can write to this conversation.
       const synced = await getConversation(id, AbortSignal.timeout(1250)).catch(() => undefined);
+      if (deletedConversations.current.has(id)) return;
       const fallbackTitle = conversation.exchanges.length === 0
         ? Array.from((submission.question || submission.attachment?.name || "新对话").replace(/\s+/gu, " ")).slice(0, 60).join("")
         : conversation.title;
@@ -432,12 +483,13 @@ export function useWorkbench(accountId?: string) {
       const preference = latestModelPreferences.current.get(id);
       if (preference?.draft) rememberModelPreference(id, { ...preference, draft: false });
     } catch (error) {
+      if (deletedConversations.current.has(id)) return;
       const failure = sendFailure(error);
       setPendingSends((value) => ({ ...value, [id]: { ...submission, ...failure } }));
       if (failure.modelUnavailable) reloadModels();
       if (error instanceof WorkbenchRequestError && error.code === "RUN_ACTIVE") {
         const synced = await getConversation(id, AbortSignal.timeout(1250)).catch(() => undefined);
-        if (synced) setDetails((value) => ({ ...value, [id]: restoreConversation(synced) }));
+        if (synced && !deletedConversations.current.has(id)) setDetails((value) => ({ ...value, [id]: restoreConversation(synced) }));
       }
     } finally {
       pendingOperations.current.delete(id);
@@ -462,13 +514,14 @@ export function useWorkbench(accountId?: string) {
     }
 
     if (!serverId || connection !== "ready" || !selectedModel || runningRunId || needsDetail
-      || currentSend || pendingOperations.current.has(serverId)) return false;
+      || currentSend || pendingOperations.current.has(serverId) || deletingConversations.current.has(serverId)) return false;
     void submitRemote(serverId, { requestId: crypto.randomUUID(), question, modelId: selectedModel.id, file, temporary });
     return true;
   }
 
   async function retryExchange(id: string) {
-    if (!serverId || connection !== "ready" || pendingOperations.current.has(serverId)) return;
+    if (!serverId || connection !== "ready" || pendingOperations.current.has(serverId)
+      || deletingConversations.current.has(serverId)) return;
 
     if (currentSend?.requestId === id && currentSend.error && !currentSend.modelUnavailable) {
       await submitRemote(serverId, currentSend);
@@ -484,10 +537,12 @@ export function useWorkbench(accountId?: string) {
     setRetryStates((value) => ({ ...value, [serverId]: { messageId: id } }));
     try {
       const { messageId, runId } = await retryRun(exchange.run.id);
+      if (deletedConversations.current.has(serverId)) return;
       setDetails((value) => updateRun(value, serverId, exchange.run.id, () =>
         acknowledgedRun(serverId, messageId, runId, exchange.run.modelId)));
       setRetryStates((value) => ({ ...value, [serverId]: undefined }));
     } catch (error) {
+      if (deletedConversations.current.has(serverId)) return;
       const failure = sendFailure(error);
       if (failure.modelUnavailable) {
         setRetryStates((value) => ({ ...value, [serverId]: { messageId: id, ...failure } }));
@@ -496,6 +551,7 @@ export function useWorkbench(accountId?: string) {
       }
       // The server may have accepted a retry before its response disconnected.
       const latest = await getConversation(serverId, AbortSignal.timeout(1250)).catch(() => undefined);
+      if (deletedConversations.current.has(serverId)) return;
       const latestExchange = latest?.exchanges.find((item) => item.id === id);
       if (latest && latestExchange && latestExchange.run.id !== exchange.run.id) {
         setDetails((value) => ({ ...value, [serverId]: restoreConversation(latest) }));
@@ -549,7 +605,7 @@ export function useWorkbench(accountId?: string) {
 
   function resendExchange(id: string) {
     if (!serverId || connection !== "ready" || !selectedModel || runningRunId
-      || pendingOperations.current.has(serverId)) return false;
+      || pendingOperations.current.has(serverId) || deletingConversations.current.has(serverId)) return false;
     const exchange = exchanges.at(-1);
     if (!exchange || exchange.id !== id || !exchange.needsAnotherModel || !exchange.canResend) return false;
     void submitRemote(serverId, { requestId: crypto.randomUUID(), question: exchange.question, modelId: selectedModel.id,
@@ -582,11 +638,11 @@ export function useWorkbench(accountId?: string) {
     ? legacyHistory.find((entry) => entry.id === selection.id) : undefined;
   const pendingHistory = Object.entries(pendingSends).flatMap(([id, pending]) =>
     pending && !history.some((entry) => entry.id === id)
-      ? [{ id, temporary: pending.temporary, title: pending.question || pending.attachment?.name || pending.file?.name || "新对话" }]
+      ? [{ id, localOnly: true, temporary: pending.temporary, title: pending.question || pending.attachment?.name || pending.file?.name || "新对话" }]
       : []);
   const drafts = Array.from(modelPreferences).flatMap(([id, preference]) =>
     preference.draft && !pendingSends[id] && !history.some((entry) => entry.id === id)
-      ? [{ id, title: "未发送的对话", temporary: preference.temporary }] : []);
+      ? [{ id, localOnly: true, title: "未发送的对话", temporary: preference.temporary }] : []);
 
   return {
     activeId: selection.id,
@@ -608,7 +664,7 @@ export function useWorkbench(accountId?: string) {
     detailError: detailLoad?.id === serverId ? detailLoad?.error : undefined,
     isSending: Boolean(runningRunId || (currentSend && !currentSend.error) || (currentRetry && !currentRetry.error)),
     hasUnacceptedQuestion: Boolean(currentSend?.error),
-    streamInterrupted: Boolean(runningRunId && interruptedRun === runningRunId),
+    streamInterrupted: Boolean(runningRunId && interruptedRun?.runId === runningRunId),
     reconnect,
     reloadModels,
     selectModel,
@@ -616,6 +672,7 @@ export function useWorkbench(accountId?: string) {
     resumeStream: () => setStreamAttempt((attempt) => attempt + 1),
     newConversation,
     selectConversation,
+    deleteConversation,
     sendQuestion,
     retryExchange,
     resendExchange,

@@ -34,7 +34,7 @@ import { PanelResizeHandle } from './PanelResizeHandle'
 import { PersonalCenter } from './PersonalCenter'
 import type { LeaderScriptInput, MemorySource } from './personalApi'
 import { ReferenceDrawer } from './ReferenceDrawer'
-import { FeedbackDialog } from './WorkbenchDialogs'
+import { DeleteConversationDialog, FeedbackDialog } from './WorkbenchDialogs'
 import { useWorkbench } from './useWorkbench'
 import type { DisplayAnswer } from './useWorkbench'
 import { citationKey, imageAttachmentName, sendFeedback } from './workbenchApi'
@@ -108,9 +108,11 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
   const [showLatest, setShowLatest] = useState(false)
   const [referenceSelection, setReferenceSelection] = useState<{ citation: CitationReference; requestKey: number } | null>(null)
   const [feedbackMessageId, setFeedbackMessageId] = useState<string | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null)
   const [toast, setToast] = useState<{ message: string; copiedId?: string } | null>(null)
   const workspaceScrollRef = useRef<HTMLDivElement>(null)
   const sidebarRef = useRef<HTMLElement>(null)
+  const newConversationRef = useRef<HTMLButtonElement>(null)
   const revealSidebarOnOpen = useRef(false)
   const chatViewRef = useRef<HTMLElement>(null)
   const personalViewRef = useRef<HTMLElement>(null)
@@ -301,6 +303,22 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
     resetChatView()
   }
 
+  async function confirmDeleteConversation(id: string) {
+    const clearedActive = await workbench.deleteConversation(id)
+    setSourceJump((current) => current?.conversationId === id ? undefined : current)
+    setActionDrafts((current) => Object.fromEntries(Object.entries(current)
+      .filter(([key]) => !key.startsWith(`[${JSON.stringify(id)},`))))
+    if (clearedActive) {
+      updateSidebarLayout({ referenceOpen: false })
+      resetChatView()
+    }
+    setToast({ message: '对话已删除' })
+    window.requestAnimationFrame(() => {
+      const target = clearedActive && page === 'chat' ? composerRef.current : newConversationRef.current
+      target?.focus({ preventScroll: true })
+    })
+  }
+
   function openWorkspacePage(next: Exclude<WorkspacePage, 'chat'>, memoryId?: string) {
     revealSidebarOnOpen.current = false
     referenceTriggerRef.current = null
@@ -454,7 +472,7 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
           <aside id={conversationSidebarId} ref={sidebarRef} className="sidebar" aria-label="工作台导航" hidden={!sidebarOpen}>
             <div className="brand"><BrandMark /><span>Leader 智能体</span></div>
             <div className="sidebar-commands">
-              <button className="new-conversation" type="button" onClick={() => startConversation()}>
+              <button ref={newConversationRef} className="new-conversation" type="button" onClick={() => startConversation()}>
                 <Plus size={24} aria-hidden="true" /> <span>新建对话</span>
               </button>
               <nav className="sidebar-tools" aria-label="个人工作台">
@@ -472,6 +490,7 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
               activeId={page === 'chat' ? workbench.activeId : ''}
               activeKind={workbench.view}
               onOpen={openConversation}
+              onDelete={setDeleteTarget}
             />
             <footer className="sidebar-footer">
               <button
@@ -715,6 +734,8 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
         />
       )}
       {feedbackMessageId && <FeedbackDialog onClose={() => setFeedbackMessageId(null)} onSubmit={submitFeedback} />}
+      {deleteTarget && <DeleteConversationDialog title={deleteTarget.title} onClose={() => setDeleteTarget(null)}
+        onDelete={() => confirmDeleteConversation(deleteTarget.id)} />}
     </div>
   )
 }

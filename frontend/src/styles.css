@@ -261,6 +261,57 @@ button > svg { flex: none; }
   color: var(--accent-strong);
   font-weight: 740;
 }
+.history-row { position: relative; }
+.history-row-with-actions .history-entry { padding-inline-end: 48px; }
+.history-more {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--subtle-on-wash);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.history-row:is(:hover, :focus-within, :has([aria-current="true"])) .history-more,
+.history-more[aria-expanded="true"] { opacity: 1; }
+.history-more:is(:hover, [aria-expanded="true"]) { background: var(--accent-selected); color: var(--ink); }
+.history-more:focus-visible { outline-offset: -2px; }
+.history-menu {
+  width: max-content;
+  max-width: 100%;
+  margin: 2px 0 0 auto;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  box-shadow: var(--shadow-soft);
+}
+.history-menu button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--warning);
+  font-size: 14px;
+}
+.history-menu button:hover { background: var(--wash); }
+@media (hover: none) {
+  .history-more { opacity: 1; }
+  .history-menu button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .history-more { transition: none; }
+}
 .history-empty { margin: 0; padding: 3px 10px; color: var(--subtle); font-size: 14px; }
 .history-legacy { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 .history-legacy h3 { margin: 0; padding: 0 10px; color: var(--subtle); font-size: 13px; }
@@ -1076,6 +1127,9 @@ button > svg { flex: none; }
 .dialog-field textarea[aria-invalid="true"] { border-color: var(--warning); }
 .dialog-copy[role="alert"] { color: var(--warning); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 18px; }
+.delete-conversation-copy { margin-top: 12px; overflow-wrap: anywhere; }
+.button-secondary.delete-conversation-confirm { border-color: var(--warning); color: var(--warning); }
+.button-secondary.delete-conversation-confirm:hover:enabled { background: color-mix(in srgb, var(--warning) 10%, var(--paper)); }
 .personal-profile {
   display: grid;
   gap: 13px;

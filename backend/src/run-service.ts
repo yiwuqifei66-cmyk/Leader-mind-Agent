@@ -13,10 +13,12 @@ type RunEvent =
   | { type: 'delta'; payload: { sequence: number; text: string } }
   | { type: 'trace'; payload: RunTraceStep & { runId: string } }
   | { type: 'final' | 'failed'; payload: Run }
+  | { type: 'closed'; payload?: never }
 
 type Listener = (event: RunEvent) => void
 type PendingText = { text: string; count: number; sequence: number }
 const flushInterval = 250
+const conversationDeleted = new RequestError(404, 'NOT_FOUND', '对话已删除。')
 
 const answerKinds = new Set(['answered', 'needs_more_info', 'insufficient', 'needs_verification', 'attachment_read', 'conversation'])
 const conversationModes = new Set(['social', 'general', 'draft'])
@@ -145,6 +147,15 @@ export class RunService {
     void task.catch((error: unknown) => this.onError(error, runId))
   }
 
+  cancelConversation(conversationId: string): void {
+    const id = this.store.activeRunId(conversationId)
+    if (!id) return
+    this.active.get(id)?.controller.abort(conversationDeleted)
+    this.pendingText.delete(id)
+    this.emit(id, { type: 'closed' })
+    this.listeners.delete(id)
+  }
+
   async stop(): Promise<void> {
     const active = [...this.active.values()]
     for (const { controller } of active) {
@@ -213,6 +224,7 @@ export class RunService {
         }, flushInterval)
         this.emit(id, { type: 'delta', payload: { sequence: pending.sequence, text } })
       }, signal, onPhase)])
+      signal.throwIfAborted()
       validateResult(result)
 
       const { kind, title, steps, conclusion, deliverable, notices, followUp, referenceIds,
@@ -250,6 +262,7 @@ export class RunService {
       flush()
       this.emit(id, { type: 'final', payload: this.store.complete(id, answer, verified) })
     } catch (error) {
+      if (!this.store.hasActiveRun(id)) return
       this.onError(error, id)
       try {
         flush()

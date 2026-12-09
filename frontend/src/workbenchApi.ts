@@ -180,6 +180,10 @@ export function getConversation(id: string, signal?: AbortSignal) {
   return request<ConversationDetail>(`/api/conversations/${encodeURIComponent(id)}`, { signal });
 }
 
+export function deleteConversation(id: string) {
+  return request<{ deleted: true; id: string }>(`/api/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 export function attachmentUrl(conversationId: string, attachmentId: string) {
   return `/api/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}`;
 }

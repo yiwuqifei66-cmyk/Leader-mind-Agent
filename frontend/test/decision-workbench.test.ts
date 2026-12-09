@@ -9,13 +9,41 @@ import { formatReplyForCopy, pendingClarification } from '../src/dialoguePresent
 import { availableReplyModels, canResendWithModel, createReplyStream, updateRun } from '../src/useWorkbench.ts'
 import type { DisplayAnswer, DisplayExchange } from '../src/useWorkbench.ts'
 import { streamingBacklogStart } from '../src/useStreamingText.ts'
-import { mergeRunTrace, subscribeRun } from '../src/workbenchApi.ts'
+import { deleteConversation, mergeRunTrace, subscribeRun } from '../src/workbenchApi.ts'
 import type { Run, RunTraceStep } from '../src/workbenchApi.ts'
 
 const { ExchangeView } = await tsImport('../src/ExchangeView.tsx', {
   parentURL: import.meta.url,
   tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
 }) as typeof import('../src/ExchangeView.tsx')
+
+const { ConversationHistory } = await tsImport('../src/ConversationHistory.tsx', {
+  parentURL: import.meta.url,
+  tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
+}) as typeof import('../src/ConversationHistory.tsx')
+
+test('only persisted server conversations have a separate more-actions button', () => {
+  const markup = renderToStaticMarkup(createElement(ConversationHistory, {
+    conversations: [{ id: 'server', title: '服务端对话' }, { id: 'draft', title: '本机草稿', localOnly: true }],
+    legacyHistory: [{ id: 'legacy', title: '旧版对话' }],
+    activeId: 'server', activeKind: 'server', onOpen: () => {}, onDelete: () => {},
+  }))
+  assert.equal([...markup.matchAll(/class="history-more"/g)].length, 1)
+  assert.match(markup, /aria-current="true"[^>]*><span>服务端对话<\/span><\/button><button[^>]+aria-label="更多操作：服务端对话"[^>]+aria-expanded="false"/)
+  assert.match(markup, /旧版浏览器记录.*旧版对话/)
+  assert.doesNotMatch(markup, /更多操作：(本机草稿|旧版对话)/)
+})
+
+test('deleting a conversation uses the same-origin DELETE client and parses its JSON result', async (context) => {
+  const deleted = { deleted: true, id: 'example/id' }
+  const fetchMock = context.mock.method(globalThis, 'fetch', async () => Response.json(deleted))
+  assert.deepEqual(await deleteConversation(deleted.id), deleted)
+  assert.equal(fetchMock.mock.callCount(), 1)
+  const [path, init] = fetchMock.mock.calls[0]!.arguments as unknown as [string, RequestInit]
+  assert.equal(path, '/api/conversations/example%2Fid')
+  assert.equal(init.method, 'DELETE')
+  assert.equal(init.credentials, 'same-origin')
+})
 
 const sampleNotice = '以上依据含脱敏演示资料，办理时以教务确认的现行口径为准。'
 

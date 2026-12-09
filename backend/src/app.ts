@@ -319,6 +319,14 @@ export function createApp(options: AppOptions = {}) {
       ...exchange, run: runs.visibleRun(exchange.run, owner),
     })) }
   })
+  app.delete('/api/conversations/:id', (request) => {
+    const owner = requireSession(request)
+    const id = routeId(request)
+    store.requireConversation(owner, id)
+    runs.cancelConversation(id)
+    store.deleteConversation(owner, id, () => memory.onConversationDeleted(owner, id))
+    return { deleted: true, id }
+  })
   app.post('/api/conversations/:id/attachments', { bodyLimit: imageLimit }, (request, reply) => {
     const session = requireSession(request)
     const id = routeId(request)
@@ -393,6 +401,10 @@ export function createApp(options: AppOptions = {}) {
       if ((token && !accounts.current(token)) || !output.write(': keep-alive\n\n')) close()
     }, 15_000)
     const unsubscribe = runs.subscribe(run.id, ({ type, payload }) => {
+      if (type === 'closed') {
+        close()
+        return
+      }
       if (type === 'trace') {
         if (!output.write(`event: trace\ndata: ${JSON.stringify(payload)}\n\n`)) close()
         return
