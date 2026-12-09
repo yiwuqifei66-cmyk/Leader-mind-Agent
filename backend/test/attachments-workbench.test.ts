@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
-import { createApp } from '../src/app.js'
+import { createApp, type AppOptions } from '../src/app.js'
 import { openDatabase } from '../src/database.js'
 import { KnowledgeStore } from '../src/knowledge.js'
 import type { AttachmentInfo, Conversation, Run, Submission } from '../src/contracts.js'
@@ -21,11 +21,11 @@ function rule(id: string, format: string, text: string, version = '1', campus = 
   ].join('\n')
 }
 
-async function setup(t: TestContext, model?: ModelClient) {
+async function setup(t: TestContext, model?: ModelClient, attachmentLimits?: AppOptions['attachmentLimits']) {
   const db = openDatabase(':memory:')
   const knowledge = new KnowledgeStore(db)
   knowledge.importMarkdown(readFileSync(new URL('../fixtures/knowledge/consultation-review.v1.md', import.meta.url), 'utf8'))
-  const app = createApp({ db, model, chunkDelay: 0 })
+  const app = createApp({ db, model, chunkDelay: 0, attachmentLimits })
   t.after(async () => { await app.close(); db.close() })
   async function session() {
     const response = await app.inject({ method: 'POST', url: '/api/workbench/session' })
@@ -56,6 +56,72 @@ async function setup(t: TestContext, model?: ModelClient) {
   }
   return { app, db, knowledge, headers, session, conversation, upload, submit, read, ask }
 }
+
+test('attachment byte quota spans conversations and counts bound and unexpired uploads per owner', async (t) => {
+  const s = await setup(t, undefined, { ownerBytes: 8 })
+  const first = (await s.upload('bound.txt', Buffer.from('12345'))).json<AttachmentInfo>()
+  await s.ask('读取附件', first.attachmentId)
+  const pending = await s.upload('pending.txt', Buffer.from('123'))
+  assert.equal(pending.statusCode, 201)
+
+  const uploadElsewhere = async (headers: typeof s.headers, bytes: string) => {
+    const id = randomUUID()
+    const created = await s.app.inject({ method: 'POST', url: '/api/conversations', headers, payload: { id } })
+    assert.equal(created.statusCode, 200)
+    return s.app.inject({ method: 'POST', url: `/api/conversations/${id}/attachments?fileName=quota.txt`,
+      headers: { ...headers, ...typed() }, payload: Buffer.from(bytes) })
+  }
+  const blocked = await uploadElsewhere(s.headers, '1')
+  assert.equal(blocked.statusCode, 400)
+  assert.equal(blocked.json().error.code, 'ATTACHMENT_QUOTA_EXCEEDED')
+  assert.match(blocked.json().error.message, /总容量/u)
+  assert.equal((await uploadElsewhere(await s.session(), '12345678')).statusCode, 201)
+
+  s.db.prepare('UPDATE attachments SET expires_at = 0 WHERE id = ?').run(pending.json<AttachmentInfo>().attachmentId)
+  assert.equal((await uploadElsewhere(s.headers, '123')).statusCode, 201)
+  assert.equal((await uploadElsewhere(s.headers, '1')).statusCode, 400)
+})
+
+test('attachment count quota includes bound uploads and reuses slots when unbound uploads expire', async (t) => {
+  const s = await setup(t, undefined, { conversationCount: 2 })
+  const first = (await s.upload('first.txt', Buffer.from('1'))).json<AttachmentInfo>()
+  await s.ask('读取附件', first.attachmentId)
+  const second = await s.upload('second.txt', Buffer.from('2'))
+  assert.equal(second.statusCode, 201)
+  const third = await s.upload('third.txt', Buffer.from('3'))
+  assert.equal(third.statusCode, 400)
+  assert.equal(third.json().error.code, 'ATTACHMENT_QUOTA_EXCEEDED')
+  assert.match(third.json().error.message, /最多可上传 2 个/u)
+
+  s.db.prepare('UPDATE attachments SET expires_at = 0 WHERE id = ?').run(second.json<AttachmentInfo>().attachmentId)
+  assert.equal((await s.upload('third.txt', Buffer.from('3'))).statusCode, 201)
+})
+
+test('image headers accept valid PNG, JPEG and WebP and reject empty or truncated image data', async (t) => {
+  const s = await setup(t)
+  const jpeg = Buffer.from(
+    '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/' +
+    '2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/' +
+    '8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AL+AD//Z',
+    'base64',
+  )
+  const webp = Buffer.from('UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vz0AAA=', 'base64')
+  const shortWebp = Buffer.from(webp.subarray(0, 20))
+  shortWebp.writeUInt32LE(shortWebp.length - 8, 4)
+  const images = [
+    ['image.png', png, Buffer.concat([png.subarray(0, 33), png.subarray(-12)])],
+    ['image.jpg', jpeg, Buffer.concat([jpeg.subarray(0, 20), jpeg.subarray(-2)])],
+    ['image.webp', webp, shortWebp],
+  ] as const
+  for (const [name, valid, truncated] of images) {
+    assert.equal((await s.upload(name, valid)).statusCode, 201, name)
+    for (const bytes of [Buffer.alloc(0), truncated]) {
+      const response = await s.upload(name, bytes)
+      assert.equal(response.statusCode, 400, name)
+      assert.equal(response.json().error.code, 'INVALID_ATTACHMENT')
+    }
+  }
+})
 
 test('scoped SQLite rules survive the retrieval limit, follow corrections and preserve versioned highlights', async (t) => {
   const s = await setup(t)

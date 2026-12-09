@@ -227,6 +227,18 @@ test('opted-in extraction only scans idle non-temporary conversations and publis
     assert.equal(items[0].text, '先讲结论')
     assert.equal(items[0].status, 'active')
     assert.equal(items[0].sources[0].conversationId, old)
+
+    await conversation(app, a)
+    assert.equal((await app.inject({ url: '/api/memory/jobs', headers: a })).json().jobs.length, 1)
+    await ask(app, a, old, '新补充的消息。')
+    db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', old)
+    await conversation(app, a)
+    assert.equal((await app.inject({ url: '/api/memory/jobs', headers: a })).json().jobs.length, 2)
+
+    db.prepare('UPDATE conversations SET temporary = 1 WHERE id = ?').run(old)
+    const after = (await app.inject({ url: '/api/memory/items', headers: a })).json().items
+    assert.equal(after[0].status, 'suspended')
+    assert.deepEqual(after[0].sources, [])
   } finally {
     await app.close()
     db.close()

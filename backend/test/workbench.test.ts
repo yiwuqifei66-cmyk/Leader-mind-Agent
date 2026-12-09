@@ -413,6 +413,105 @@ test('SSE reconnect sends the stored text snapshot and never reruns the Agent', 
   }
 })
 
+test('conversation reads the latest retries and attachment metadata in four queries', (t) => {
+  const db = openDatabase(':memory:')
+  t.after(() => db.close())
+  const store = new WorkbenchStore(db)
+  const owner = randomUUID()
+  const id = randomUUID()
+  store.createSession(owner)
+  store.createConversation(owner, id)
+  const firstFile = store.saveAttachment(owner, id, 'first.txt', 'text/plain', Buffer.from('first'))
+  const secondFile = store.saveAttachment(owner, id, 'second.txt', 'text/plain', Buffer.from('second'))
+  const unbound = store.saveAttachment(owner, id, 'unbound.txt', 'text/plain', Buffer.from('unbound'))
+  const model = { resolve: () => 'example-model' }
+  const first = store.submit(owner, id, randomUUID(), 'first', model, firstFile.attachmentId).submission
+  store.append(first.runId, 'partial')
+  store.fail(first.runId, { code: 'AGENT_FAILED', message: 'failed' })
+  const retry = store.retry(owner, first.runId).submission
+  store.append(retry.runId, 'retry text')
+  store.complete(retry.runId, { id: randomUUID(), kind: 'insufficient', title: '待补', steps: [], citations: [] }, [])
+  const second = store.submit(owner, id, randomUUID(), 'second', undefined, secondFile.attachmentId).submission
+  store.fail(second.runId, { code: 'AGENT_FAILED', message: 'failed' })
+  const third = store.submit(owner, id, randomUUID(), 'third').submission
+  const expected = [
+    { id: first.messageId, question: 'first', run: store.ownedRun(owner, retry.runId), attachment: firstFile },
+    { id: second.messageId, question: 'second', run: store.ownedRun(owner, second.runId), attachment: secondFile },
+    { id: third.messageId, question: 'third', run: store.ownedRun(owner, third.runId) },
+  ]
+  const prepare = t.mock.method(db, 'prepare')
+  const conversation = store.conversation(owner, id)
+  assert.deepEqual(conversation.exchanges, expected)
+  assert.equal(prepare.mock.callCount(), 4)
+  assert.ok(!JSON.stringify(conversation).includes(unbound.attachmentId))
+})
+
+test('run text writes once per interval and once at completion while retaining delta sequence', async (t) => {
+  const db = openDatabase(':memory:')
+  const sent = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const write = Promise.withResolvers<void>()
+  const app = createApp({ db, agent: { async generate(_input, onDelta) {
+    for (let chunk = 0; chunk < 50; chunk += 1) onDelta('甲')
+    sent.resolve()
+    await finish.promise
+    for (let chunk = 0; chunk < 50; chunk += 1) onDelta('乙')
+    return { kind: 'insufficient', title: '待补', steps: [], referenceIds: [] }
+  } } })
+  t.after(async () => { finish.resolve(); await app.close(); db.close() })
+  const append = WorkbenchStore.prototype.append
+  const writes = t.mock.method(WorkbenchStore.prototype, 'append', function (this: WorkbenchStore, ...args: Parameters<typeof append>) {
+    const sequence = append.apply(this, args)
+    write.resolve()
+    return sequence
+  })
+  const cookie = await newSession(app)
+  const conversationId = await newConversation(app, cookie)
+  const { runId } = (await submit(app, cookie, conversationId)).json<Submission>()
+  await sent.promise
+  const running = await getRun(app, cookie, runId)
+  assert.equal(running.text, '甲'.repeat(50))
+  assert.equal(running.sequence, 50)
+  await write.promise
+  assert.equal(writes.mock.callCount(), 1)
+  finish.resolve()
+  const final = await untilFinished(app, cookie, runId)
+  assert.equal(writes.mock.callCount(), 2)
+  assert.equal(final.sequence, 101)
+  const persisted = db.prepare('SELECT text, sequence FROM runs WHERE id = ?').get(runId)
+  assert.equal(persisted?.text, '甲'.repeat(50) + '乙'.repeat(50))
+  assert.equal(persisted?.sequence, final.sequence)
+  assert.equal(final.text, persisted?.text)
+})
+
+for (const ending of ['failure', 'shutdown']) {
+  test(`pending run text persists on ${ending}`, async (t) => {
+    const db = openDatabase(':memory:')
+    const sent = Promise.withResolvers<void>()
+    const end = Promise.withResolvers<void>()
+    const app = createApp({ db, agent: { async generate(_input, onDelta) {
+      onDelta('未刷盘')
+      onDelta('也应保留')
+      sent.resolve()
+      await end.promise
+      throw new Error('test failure')
+    } } })
+    t.after(async () => { end.resolve(); await app.close(); db.close() })
+    const cookie = await newSession(app)
+    const { runId } = (await submit(app, cookie, await newConversation(app, cookie))).json<Submission>()
+    await sent.promise
+    if (ending === 'shutdown') await app.close()
+    else {
+      end.resolve()
+      await untilFinished(app, cookie, runId)
+    }
+    const row = db.prepare('SELECT status, text, sequence FROM runs WHERE id = ?').get(runId)
+    assert.equal(row?.status, 'failed')
+    assert.equal(row?.text, '未刷盘也应保留')
+    assert.equal(row?.sequence, 3)
+  })
+}
+
 test('a reopened database preserves history and an interrupted run can be retried', async (testCase) => {
   const directory = mkdtempSync(join(tmpdir(), 'leader-workbench-'))
   const path = join(directory, 'test.sqlite')

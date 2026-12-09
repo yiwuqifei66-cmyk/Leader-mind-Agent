@@ -124,7 +124,7 @@ export function createAcademicAgent(options: {
       const characters = Array.from(visibleText)
       const chunkSize = Math.max(8, Math.ceil(characters.length / 100))
       for (let index = 0; index < characters.length; index += chunkSize) {
-        await delay(options.chunkDelay ?? 24, undefined, { signal })
+        if (options.chunkDelay) await delay(options.chunkDelay, undefined, { signal })
         onDelta(characters.slice(index, index + chunkSize).join(''))
       }
       return result

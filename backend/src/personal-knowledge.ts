@@ -10,7 +10,20 @@ type Upload = { id: string; owner: string; name: string; bytes: Uint8Array; stat
   updatedAt: string; error: string | null; passageCount: number }
 type PublishedDocument = { id: string; title: string; name: string; version: string; source: string; passageCount: number;
   reviewStatus: 'sample' | 'reviewed'; category: KnowledgeCategory; visibility: 'personal' | 'team' }
-const uploadFields = 'id, owner, name, bytes, status, updated_at AS updatedAt, error, passage_count AS passageCount'
+const uploadSummaryFields = 'id, name, status, updated_at AS updatedAt, error, passage_count AS passageCount'
+const uploadFields = `${uploadSummaryFields}, owner, bytes`
+const publishedDocuments = `
+  SELECT d.document_id AS id, d.title, d.title AS name, d.version, d.source, d.status AS reviewStatus, d.category,
+    CASE WHEN d.owner_session IS NULL THEN 'team' ELSE 'personal' END AS visibility,
+    COUNT(p.row_id) AS passageCount
+  FROM knowledge_documents d LEFT JOIN knowledge_passages p ON p.document_id = d.document_id AND p.version = d.version
+  WHERE d.active = 1 AND d.withdrawn = 0
+    AND (d.owner_session IS NULL OR (d.category = 'leader_script' AND d.owner_session = ?))
+`
+
+function describePublished(doc: PublishedDocument) {
+  return { ...doc, status: 'ready' as const, updatedAt: '' }
+}
 
 function describe(upload: Omit<Upload, 'bytes' | 'owner'>) {
   const { id, name, status, updatedAt, error, passageCount } = upload
@@ -31,23 +44,22 @@ export class PersonalKnowledge {
 
   list(owner: string) {
     const personal = this.db.prepare(`
-      SELECT id, name, status, updated_at AS updatedAt, error, passage_count AS passageCount
+      SELECT ${uploadSummaryFields}
       FROM personal_knowledge_uploads WHERE owner = ? ORDER BY updated_at DESC, id
     `).all(owner) as Omit<Upload, 'owner' | 'bytes'>[]
     const published = (this.db.prepare(`
-      SELECT d.document_id AS id, d.title, d.title AS name, d.version, d.source, d.status AS reviewStatus, d.category,
-        CASE WHEN d.owner_session IS NULL THEN 'team' ELSE 'personal' END AS visibility,
-        COUNT(p.row_id) AS passageCount
-      FROM knowledge_documents d LEFT JOIN knowledge_passages p ON p.document_id = d.document_id AND p.version = d.version
-      WHERE d.active = 1 AND d.withdrawn = 0
-        AND (d.owner_session IS NULL OR (d.category = 'leader_script' AND d.owner_session = ?))
-      GROUP BY d.document_id, d.version ORDER BY d.category = 'leader_script', d.title
-    `).all(owner) as PublishedDocument[]).map((doc) => ({ ...doc, status: 'ready' as const, updatedAt: '' }))
+      ${publishedDocuments} GROUP BY d.document_id, d.version ORDER BY d.category = 'leader_script', d.title
+    `).all(owner) as PublishedDocument[]).map(describePublished)
     return [...personal.map(describe), ...published]
   }
 
   detail(owner: string, id: string) {
-    const document = this.list(owner).find((item) => item.id === id)
+    const upload = this.db.prepare(`SELECT ${uploadSummaryFields} FROM personal_knowledge_uploads WHERE id = ? AND owner = ?`)
+      .get(id, owner) as Omit<Upload, 'owner' | 'bytes'> | undefined
+    const published = upload ? undefined : this.db.prepare(`${publishedDocuments} AND d.document_id = ?
+      GROUP BY d.document_id, d.version ORDER BY d.category = 'leader_script', d.title LIMIT 1`)
+      .get(owner, id) as PublishedDocument | undefined
+    const document = upload ? describe(upload) : published && describePublished(published)
     if (!document) throw notFound()
     if (document.status !== 'ready') return { ...document, passages: [] }
     const passages = this.db.prepare(`

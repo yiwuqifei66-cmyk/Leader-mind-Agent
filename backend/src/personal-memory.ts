@@ -62,6 +62,7 @@ export class PersonalMemory {
         created_at TEXT NOT NULL, epoch INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
         available_at INTEGER NOT NULL, error TEXT, UNIQUE(owner, source_key)
       );
+      CREATE INDEX IF NOT EXISTS personal_memory_jobs_conversation ON personal_memory_jobs(owner, conversation_id);
       CREATE TABLE IF NOT EXISTS personal_memory_extractions (
         job_id TEXT PRIMARY KEY REFERENCES personal_memory_jobs(id), summary TEXT NOT NULL, candidates_json TEXT NOT NULL
       );
@@ -100,7 +101,8 @@ export class PersonalMemory {
   list(owner: string) {
     const items = this.db.prepare(`SELECT * FROM personal_memory_items WHERE owner = ? AND status <> 'deleted'
       ORDER BY version DESC, id LIMIT 500`).all(owner) as Item[]
-    return { version: this.state(owner).version, items: items.map((item) => describeItem(item, this.validSources(owner, item))) }
+    const sources = this.validSourcesByItem(owner, items)
+    return { version: this.state(owner).version, items: items.map((item) => describeItem(item, sources.get(item.id)!)) }
   }
 
   remember(owner: string, values: { text?: string; messageId?: string; kind: MemoryKind; scope: string }) {
@@ -166,10 +168,13 @@ export class PersonalMemory {
       .map(({ id, scope }) => ({ id, rank: scopeRank(scope, query) })).filter(({ rank }) => rank)
       .sort((a, b) => b.rank - a.rank)
     const selected: MemoryContextItem[] = []
-    const lookup = this.db.prepare("SELECT * FROM personal_memory_items WHERE owner = ? AND id = ? AND status = 'active'")
+    const rows = this.db.prepare(`SELECT * FROM personal_memory_items WHERE owner = ? AND status = 'active'
+      AND id IN (SELECT value FROM json_each(?))`).all(owner, JSON.stringify(entries.map(({ id }) => id))) as Item[]
+    const items = new Map(rows.map((item) => [item.id, item]))
+    const sources = this.validSourcesByItem(owner, rows)
     for (const { id } of entries) {
-      const item = lookup.get(owner, id) as Item | undefined
-      if (!item || !this.validSources(owner, item).length) continue
+      const item = items.get(id)
+      if (!item || !sources.get(id)?.length) continue
       selected.push({ id, text: item.text, kind: item.kind, scope: item.scope })
       if (selected.length === 5) break
     }
@@ -226,6 +231,12 @@ export class PersonalMemory {
       AND updated_at <= ? AND EXISTS (SELECT 1 FROM messages WHERE conversation_id = c.id AND question <> '')
       AND EXISTS (SELECT 1 FROM runs WHERE conversation_id = c.id AND status = 'completed')
       AND NOT EXISTS (SELECT 1 FROM runs WHERE conversation_id = c.id AND status = 'running')
+      AND NOT EXISTS (
+        SELECT 1 FROM personal_memory_jobs j WHERE j.owner = c.session_id AND j.conversation_id = c.id
+          AND json_extract(j.input_json, '$[#-1].id') = (
+            SELECT id FROM messages WHERE conversation_id = c.id AND question <> '' ORDER BY rowid DESC LIMIT 1
+          )
+      )
       ORDER BY updated_at DESC LIMIT 3`).all(owner, excludedId, cutoff)
     for (const row of rows) this.enqueue(owner, { conversationId: String(row.id) }, true)
   }
@@ -362,6 +373,33 @@ export class PersonalMemory {
       sources_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, owner, key, text, kind, scope, status, version, new Date().toISOString(), JSON.stringify([source]))
     return id
+  }
+
+  private validSourcesByItem(owner: string, items: Item[]): Map<string, Source[]> {
+    const sources = new Map(items.map((item) => [item.id, JSON.parse(item.sources_json) as Source[]]))
+    const messageIds = new Set<string>()
+    for (const entries of sources.values()) {
+      for (const source of entries) {
+        if (source.kind === 'message' && source.messageId) messageIds.add(source.messageId)
+      }
+    }
+    if (!messageIds.size) {
+      for (const [id, entries] of sources) sources.set(id, entries.filter((source) => source.kind !== 'message'))
+      return sources
+    }
+    const rows = this.db.prepare(`SELECT m.id, m.conversation_id AS conversationId, m.question AS text
+      FROM messages m JOIN conversations c ON c.id = m.conversation_id
+      WHERE c.session_id = ? AND c.temporary = 0 AND m.id IN (SELECT value FROM json_each(?))`)
+      .all(owner, JSON.stringify([...messageIds])) as (Utterance & { conversationId: string })[]
+    const messages = new Map(rows.map((row) => [row.id, row]))
+    for (const [id, entries] of sources) {
+      sources.set(id, entries.filter((source) => {
+        if (source.kind !== 'message') return true
+        const message = messages.get(source.messageId ?? '')
+        return message?.conversationId === source.conversationId && Boolean(message?.text.includes(source.quote))
+      }))
+    }
+    return sources
   }
 
   private validSources(owner: string, item: Item): Source[] {

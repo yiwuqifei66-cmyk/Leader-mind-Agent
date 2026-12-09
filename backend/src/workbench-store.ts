@@ -19,6 +19,8 @@ const runWithModel = 'SELECT runs.*, messages.model_id FROM runs JOIN messages O
 const attachmentFields = 'attachments.id AS attachmentId, name, media_type AS mediaType, length(bytes) AS size'
 const attachmentLifetime = 24 * 60 * 60 * 1000
 
+export type AttachmentLimits = { ownerBytes?: number; conversationCount?: number }
+
 export function notFound(): RequestError {
   return new RequestError(404, 'NOT_FOUND', '找不到这条记录。')
 }
@@ -39,7 +41,7 @@ function toRun(row: Row): Run {
 }
 
 export class WorkbenchStore {
-  constructor(private readonly db: DatabaseSync) {
+  constructor(private readonly db: DatabaseSync, private readonly attachmentLimits: AttachmentLimits = {}) {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY NOT NULL
@@ -60,6 +62,8 @@ export class WorkbenchStore {
         bytes BLOB NOT NULL,
         expires_at INTEGER
       );
+      CREATE INDEX IF NOT EXISTS attachments_expires_at ON attachments(expires_at);
+      CREATE INDEX IF NOT EXISTS attachments_conversation ON attachments(conversation_id);
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY NOT NULL,
         conversation_id TEXT NOT NULL REFERENCES conversations(id),
@@ -81,6 +85,7 @@ export class WorkbenchStore {
         error TEXT
       );
       CREATE INDEX IF NOT EXISTS runs_message ON runs(message_id);
+      CREATE INDEX IF NOT EXISTS runs_conversation_message ON runs(conversation_id, message_id);
       CREATE UNIQUE INDEX IF NOT EXISTS runs_active_conversation
         ON runs(conversation_id) WHERE status = 'running';
       CREATE TABLE IF NOT EXISTS run_references (
@@ -154,10 +159,23 @@ export class WorkbenchStore {
       if (!this.db.prepare('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?').get(conversationId, sessionId)) {
         throw notFound()
       }
-      this.removeExpiredAttachments()
+      const now = Date.now()
+      this.removeExpiredAttachments(now)
+      const { count } = this.db.prepare('SELECT COUNT(*) AS count FROM attachments WHERE conversation_id = ?')
+        .get(conversationId) as { count: number }
+      const conversationLimit = this.attachmentLimits.conversationCount ?? 30
+      if (count >= conversationLimit) {
+        throw new RequestError(400, 'ATTACHMENT_QUOTA_EXCEEDED', `每段对话最多可上传 ${conversationLimit} 个附件。请在新对话中上传。`)
+      }
+      const { size } = this.db.prepare(`SELECT COALESCE(SUM(length(bytes)), 0) AS size FROM attachments
+        JOIN conversations ON conversations.id = attachments.conversation_id WHERE conversations.session_id = ?`)
+        .get(sessionId) as { size: number }
+      if (size + bytes.byteLength > (this.attachmentLimits.ownerBytes ?? 100 * 1024 * 1024)) {
+        throw new RequestError(400, 'ATTACHMENT_QUOTA_EXCEEDED', '附件总容量已达上限。请改用更小的文件，或等未提交的附件过期后再上传。')
+      }
       const attachmentId = randomUUID()
       this.db.prepare(`INSERT INTO attachments (id, conversation_id, name, media_type, bytes, expires_at)
-        VALUES (?, ?, ?, ?, ?, ?)`).run(attachmentId, conversationId, name, mediaType, bytes, Date.now() + attachmentLifetime)
+        VALUES (?, ?, ?, ?, ?, ?)`).run(attachmentId, conversationId, name, mediaType, bytes, now + attachmentLifetime)
       return { attachmentId, name, mediaType, size: bytes.byteLength }
     })
   }
@@ -171,8 +189,8 @@ export class WorkbenchStore {
     return attachment
   }
 
-  private removeExpiredAttachments(): void {
-    this.db.prepare('DELETE FROM attachments WHERE expires_at <= ?').run(Date.now())
+  private removeExpiredAttachments(now = Date.now()): void {
+    this.db.prepare('DELETE FROM attachments WHERE expires_at <= ?').run(now)
   }
 
   knowledgeSource(sessionId: string, conversationId?: string, messageId?: string): { conversationId?: string; messageId?: string } {
@@ -196,11 +214,23 @@ export class WorkbenchStore {
     if (!summary) throw notFound()
     const messages = this.db.prepare(`SELECT id, question, rowid, attachment_id FROM messages
       WHERE conversation_id = ? ORDER BY rowid`).all(id) as MessageRow[]
+    const latest = new Map<string, Run>()
+    const attachments = new Map<string, AttachmentInfo>()
+    if (messages.length) {
+      const rows = this.db.prepare(`${runWithModel} WHERE runs.rowid IN (
+        SELECT MAX(rowid) FROM runs WHERE conversation_id = ? GROUP BY message_id
+      )`).all(id) as Row[]
+      for (const row of rows) latest.set(row.message_id, toRun(row))
+
+      const files = this.db.prepare(`SELECT messages.id AS messageId, ${attachmentFields} FROM messages
+        JOIN attachments ON attachments.id = messages.attachment_id WHERE messages.conversation_id = ?`)
+        .all(id) as (AttachmentInfo & { messageId: string })[]
+      for (const { messageId, ...file } of files) attachments.set(messageId, file)
+    }
     const { temporary, ...head } = summary
     return { ...head, ...(temporary ? { temporary: true } : {}), exchanges: messages.map((message) => ({
-      id: message.id, question: message.question, run: this.latestRun(message.id),
-      ...(message.attachment_id ? { attachment: this.db.prepare(`SELECT ${attachmentFields} FROM attachments WHERE id = ?`)
-        .get(message.attachment_id) as AttachmentInfo } : {}),
+      id: message.id, question: message.question, run: latest.get(message.id)!,
+      ...(message.attachment_id ? { attachment: attachments.get(message.id) } : {}),
     })) }
   }
 
@@ -290,9 +320,9 @@ export class WorkbenchStore {
     }
   }
 
-  append(id: string, text: string): number | undefined {
-    const row = this.db.prepare(`UPDATE runs SET sequence = sequence + 1, text = text || ?
-      WHERE id = ? AND status = 'running' RETURNING sequence`).get(text, id) as { sequence: number } | undefined
+  append(id: string, text: string, deltaCount = 1): number | undefined {
+    const row = this.db.prepare(`UPDATE runs SET sequence = sequence + ?, text = text || ?
+      WHERE id = ? AND status = 'running' RETURNING sequence`).get(deltaCount, text, id) as { sequence: number } | undefined
     return row?.sequence
   }
 

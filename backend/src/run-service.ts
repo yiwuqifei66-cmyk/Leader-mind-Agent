@@ -14,6 +14,8 @@ type RunEvent =
   | { type: 'final' | 'failed'; payload: Run }
 
 type Listener = (event: RunEvent) => void
+type PendingText = { text: string; count: number; sequence: number }
+const flushInterval = 250
 
 const answerKinds = new Set(['answered', 'needs_more_info', 'insufficient', 'needs_verification', 'attachment_read', 'conversation'])
 const conversationModes = new Set(['social', 'general', 'draft'])
@@ -44,6 +46,7 @@ function validateResult(result: AgentResult): void {
 
 export class RunService {
   private readonly listeners = new Map<string, Set<Listener>>()
+  private readonly pendingText = new Map<string, PendingText>()
   private readonly active = new Map<string, { controller: AbortController; task: Promise<void> }>()
   private readonly agents: Map<string, AgentAdapter>
   private readonly models: ModelCatalog
@@ -107,8 +110,14 @@ export class RunService {
     })
   }
 
+  withPendingText(run: Run): Run {
+    const pending = this.pendingText.get(run.id)
+    return run.status === 'running' && pending?.count
+      ? { ...run, text: run.text + pending.text, sequence: pending.sequence } : run
+  }
+
   visibleRun(run: Run, owner: string): Run {
-    if (!run.answer) return run
+    if (!run.answer) return this.withPendingText(run)
     const { usedMemories, ...answer } = run.answer
     const citations = answer.citations.flatMap((cite) => {
       const passage = this.knowledge.preview(cite.documentId, cite.version, cite.passageId, owner)
@@ -148,6 +157,17 @@ export class RunService {
     const timeout = setTimeout(() => controller.abort(new RequestError(504, 'AGENT_TIMEOUT', '回复超时，请重试。')), 45_000)
     let removeAbortListener = () => {}
     let length = 0
+    let flushTimer: ReturnType<typeof setTimeout> | undefined
+    const pending: PendingText = { text: '', count: 0, sequence: 0 }
+    this.pendingText.set(id, pending)
+    const flush = () => {
+      if (flushTimer) clearTimeout(flushTimer)
+      flushTimer = undefined
+      if (!pending.count) return
+      this.store.append(id, pending.text, pending.count)
+      pending.text = ''
+      pending.count = 0
+    }
     try {
       signal.throwIfAborted()
       const aborted = new Promise<never>((_resolve, reject) => {
@@ -170,14 +190,23 @@ export class RunService {
         this.emit(id, { type: 'trace', payload: { runId: id, ...step } })
       }
       const result = await Promise.race([aborted, agent.generate({ ...input, ...(personalMemory ? { personalMemory } : {}) }, (text) => {
-        if (signal.aborted || !text) return
+        if (signal.aborted || !text || !this.pendingText.has(id)) return
         length += text.length
         if (length > 32_000) {
           controller.abort(new Error('Agent response exceeded limit'))
           return
         }
-        const sequence = this.store.append(id, text)
-        if (sequence !== undefined) this.emit(id, { type: 'delta', payload: { sequence, text } })
+        pending.text += text
+        pending.count += 1
+        pending.sequence += 1
+        flushTimer ??= setTimeout(() => {
+          try {
+            flush()
+          } catch (error) {
+            controller.abort(error)
+          }
+        }, flushInterval)
+        this.emit(id, { type: 'delta', payload: { sequence: pending.sequence, text } })
       }, signal, onPhase)])
       validateResult(result)
 
@@ -213,14 +242,22 @@ export class RunService {
         ...(notices ? { notices } : {}), ...(conversationMode ? { conversationMode } : {}),
         ...(kind === 'needs_more_info' && clarifications?.length ? { clarifications } : {}),
         ...(attachmentEvidence ? { attachmentEvidence } : {}), ...(usedMemories?.length ? { usedMemories } : {}), citations }
+      flush()
       this.emit(id, { type: 'final', payload: this.store.complete(id, answer, verified) })
     } catch (error) {
       this.onError(error, id)
+      try {
+        flush()
+      } catch (flushError) {
+        this.onError(flushError, id)
+      }
       const failure = error instanceof RequestError ? { code: error.code, message: error.message }
         : { code: 'AGENT_FAILED', message: '回复生成失败，请重试。' }
       this.emit(id, { type: 'failed', payload: this.store.fail(id, failure) })
     } finally {
       clearTimeout(timeout)
+      if (flushTimer) clearTimeout(flushTimer)
+      this.pendingText.delete(id)
       removeAbortListener()
     }
   }

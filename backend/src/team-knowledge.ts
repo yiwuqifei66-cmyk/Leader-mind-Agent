@@ -66,6 +66,8 @@ export const isLinkedKnowledgeId = (id: string) => id.startsWith(idPrefix)
 export class TeamKnowledge {
   private readonly service: LinkedService
   private readonly samples: LinkedStore
+  private readonly catalogEntries: KnowledgeCatalogEntry[]
+  private readonly documents: NonNullable<ReturnType<TeamKnowledge['document']>>[]
 
   constructor(
     private readonly db: DatabaseSync,
@@ -76,6 +78,12 @@ export class TeamKnowledge {
     this.service = new library.KnowledgeService(db)
     this.samples = new library.KnowledgeStore(db)
     db.exec('PRAGMA query_only = ON')
+    const groups = [...this.currentDocuments()]
+    this.documents = groups.flatMap((passages) => {
+      const document = this.document(passages)
+      return document ? [document] : []
+    })
+    this.catalogEntries = this.buildCatalog(groups)
   }
 
   rank<T extends KnowledgePassage>(passages: readonly T[], query: string): T[] {
@@ -151,12 +159,16 @@ export class TeamKnowledge {
   }
 
   list() {
-    return Array.from(this.currentDocuments(), (passages) => this.document(passages)).filter((document) => document !== undefined)
+    return this.documents.map((document) => ({ ...document }))
   }
 
   catalog(): KnowledgeCatalogEntry[] {
+    return structuredClone(this.catalogEntries)
+  }
+
+  private buildCatalog(groups: KnowledgePassage[][]): KnowledgeCatalogEntry[] {
     const entries: KnowledgeCatalogEntry[] = []
-    for (const passages of this.currentDocuments()) {
+    for (const passages of groups) {
       const first = passages[0]
       if (!first) continue
       const { documentId, version, title, status, scope } = first

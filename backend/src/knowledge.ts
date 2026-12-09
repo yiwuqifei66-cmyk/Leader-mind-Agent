@@ -280,6 +280,7 @@ export class KnowledgeStore {
       for (const [name, definition] of Object.entries(additions)) {
         if (!columns.has(name)) db.exec(`ALTER TABLE knowledge_documents ADD COLUMN ${name} ${definition}`);
       }
+      db.exec('CREATE INDEX IF NOT EXISTS knowledge_documents_owner_active ON knowledge_documents(owner_session, active, withdrawn)');
     });
   }
 

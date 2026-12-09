@@ -2,7 +2,71 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { KnowledgeStore } from "../src/knowledge.js";
+import { KnowledgeStore, type KnowledgePassage } from "../src/knowledge.js";
+import { TeamKnowledge } from "../src/team-knowledge.js";
+
+test("team snapshot computes directory metadata once and preserves preview and visibility", (t) => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE knowledge_documents (document_id, version, title, status, withdrawn, sample_active, active, published);
+    CREATE TABLE knowledge_passages (row_id INTEGER PRIMARY KEY, document_id, version, passage_id);
+    CREATE TABLE knowledge_passage_rules (passage_row_id, visibility);
+    INSERT INTO knowledge_documents VALUES
+      ('handbook', '1', 'Handbook', 'sample', 0, 1, 0, 0),
+      ('handbook', '2', 'Handbook', 'reviewed', 0, 0, 1, 1),
+      ('withdrawn', '1', 'Withdrawn', 'sample', 1, 1, 0, 0);
+    INSERT INTO knowledge_passages VALUES
+      (1, 'handbook', '1', 'p1'), (2, 'handbook', '1', 'p2'), (3, 'withdrawn', '1', 'p1'),
+      (4, 'handbook', '2', 'p1'), (5, 'handbook', '2', 'p2');
+    INSERT INTO knowledge_passage_rules VALUES (2, 'private'), (5, 'private');
+  `);
+  let previews = 0;
+  const reviewed = { citationId: "document:handbook:2:p1", title: "Handbook", locator: "Current guidance",
+    text: "Current guidance about reviewing consultation forms.", visibility: "public" as const };
+  function sample(documentId: string, version: string, passageId: string): KnowledgePassage {
+    return { documentId, version, passageId, title: "Handbook", section: "Sample guidance",
+      status: version === "2" ? "reviewed" : "sample", source: "Test",
+      text: "Sample guidance about reviewing consultation forms." };
+  }
+  const team = new TeamKnowledge(db, {
+    KnowledgeService: class {
+      retrieve() { return { documents: [reviewed] }; }
+      preview(_viewer: unknown, citationId: string) {
+        return citationId === reviewed.citationId ? { status: "ok" as const, detail: reviewed }
+          : { status: "forbidden" as const };
+      }
+    },
+    KnowledgeStore: class {
+      searchSamples() { return [sample("handbook", "1", "p1"), sample("handbook", "1", "p2")]; }
+      preview(documentId: string, version: string, passageId: string) {
+        previews += 1;
+        return sample(documentId, version, passageId);
+      }
+      isCurrent(documentId: string, version: string) { return documentId === "handbook" && version === "2"; }
+    },
+  }, (items) => [...items], () => {});
+  t.after(() => team.close());
+
+  const catalog = team.catalog();
+  const list = team.list();
+  assert.equal(previews, 2);
+  assert.equal(db.prepare("PRAGMA query_only").get()?.query_only, 1);
+  assert.throws(() => db.exec("DELETE FROM knowledge_documents"), /readonly/u);
+  assert.deepEqual(catalog.map(({ documentId, version, sections }) => ({ documentId, version, sections })),
+    [{ documentId: "linked-team.handbook", version: "2", sections: ["Current guidance"] }]);
+  assert.equal(list[0]?.passageCount, 1);
+  catalog[0]?.sections.push("caller edit");
+  assert.deepEqual(team.catalog()[0]?.sections, ["Current guidance"]);
+  assert.deepEqual(team.list(), list);
+  assert.equal(previews, 2);
+  assert.equal(team.detail("linked-team.handbook")?.passages[0]?.text, reviewed.text);
+  assert.equal(team.detail("linked-team.handbook", "1")?.passageCount, 1);
+  assert.equal(team.detail("linked-team.withdrawn"), undefined);
+  assert.equal(team.isCurrentPassage("linked-team.withdrawn", "1", "p1"), false);
+  assert.equal(team.isCurrentPassage("linked-team.handbook", "2", "p2"), false);
+  assert.deepEqual(team.search("consultation").map(({ version, passageId }) => [version, passageId]),
+    [["2", "p1"], ["1", "p1"]]);
+});
 
 const question = "学员来咨询，预约试听前要核对什么？";
 

@@ -17,7 +17,7 @@ import { documentLimit, PersonalKnowledge } from './personal-knowledge.js'
 import { PersonalMemory, type MemoryExtractor } from './personal-memory.js'
 import { RunService } from './run-service.js'
 import { isLinkedKnowledgeId, type TeamKnowledge } from './team-knowledge.js'
-import { notFound, WorkbenchStore } from './workbench-store.js'
+import { notFound, WorkbenchStore, type AttachmentLimits } from './workbench-store.js'
 
 const validUuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
 const validIdentifier = /^[a-z\d][a-z\d._-]{0,79}$/i
@@ -95,6 +95,7 @@ export interface AppOptions {
   models?: ModelCatalog
   agentToken?: string
   chunkDelay?: number
+  attachmentLimits?: AttachmentLimits
   logger?: boolean
   memoryExtractor?: MemoryExtractor
   teamKnowledge?: TeamKnowledge
@@ -142,7 +143,7 @@ export function createApp(options: AppOptions = {}) {
         : localKnowledge.isCurrent(documentId, version)
     },
   }
-  const store = new WorkbenchStore(db)
+  const store = new WorkbenchStore(db, options.attachmentLimits)
   const authenticationRequired = options.accountLogin ?? false
   const accounts = new AccountAuth(db, authenticationRequired ? process.env.WORKBENCH_LEADER_USERNAMES ?? '' : '')
 
@@ -307,7 +308,9 @@ export function createApp(options: AppOptions = {}) {
     const temporary = optionalBoolean(objectField(request.body, 'temporary'), '临时对话标记')
     const conversation = store.createConversation(owner, id, temporary)
     if (!conversation.temporary && !conversation.exchanges.length) memory.enqueueRecent(owner, id)
-    return conversation
+    return { ...conversation, exchanges: conversation.exchanges.map((exchange) => ({
+      ...exchange, run: runs.withPendingText(exchange.run),
+    })) }
   })
   app.get('/api/conversations/:id', (request) => {
     const owner = requireSession(request)
