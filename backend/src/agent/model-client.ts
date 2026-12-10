@@ -3,6 +3,7 @@ export type ModelRequest = {
   input: string
   schema: Record<string, unknown>
   reasoningEffort?: 'none' | 'low' | 'medium'
+  onThinking?: (delta: string) => void
   image?: { mediaType: string; bytes: Uint8Array }
 }
 

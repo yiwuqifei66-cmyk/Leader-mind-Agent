@@ -682,6 +682,29 @@ button > svg { flex: none; }
 .answer-interruption { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 10px var(--reply-padding); }
 .answer-interruption p { margin: 0; color: var(--warning); font-size: .875rem; }
 .answer-interruption .button-secondary { min-height: 38px; font-size: .875rem; }
+.answer-thinking {
+  margin: 0 var(--reply-padding) 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--wash);
+  color: var(--subtle);
+  font-size: .8125rem;
+}
+.answer-thinking summary { cursor: pointer; padding-block: 3px; }
+.answer-thinking p { margin: 6px 0 0; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer-playback-actions { display: flex; justify-content: flex-end; }
+.answer-skip {
+  min-height: 32px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--subtle);
+  font-size: .75rem;
+  cursor: pointer;
+}
+.answer-skip:hover { background: var(--wash); }
 .streaming-answer { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer-error, .workbench-notice { display: grid; justify-items: start; gap: 8px; font-size: 15px; }
 .answer-error p, .workbench-notice p { margin: 0; }

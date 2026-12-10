@@ -8,7 +8,7 @@ import { createActionDraft, createExperienceCandidate } from '../src/actionDraft
 import { formatReplyForCopy, pendingClarification } from '../src/dialoguePresentation.ts'
 import { availableReplyModels, canResendWithModel, createReplyStream, updateRun } from '../src/useWorkbench.ts'
 import type { DisplayAnswer, DisplayExchange } from '../src/useWorkbench.ts'
-import { streamingBacklogStart } from '../src/useStreamingText.ts'
+import { advanceStreamingPosition, streamingCharacterInterval, streamingPosition } from '../src/useStreamingText.ts'
 import { deleteConversation, mergeRunTrace, subscribeRun } from '../src/workbenchApi.ts'
 import type { Run, RunTraceStep } from '../src/workbenchApi.ts'
 
@@ -104,11 +104,66 @@ test('reply stream ignores stale frames and preserves progress when restored', (
   assert.deepEqual(updates, ['首段🙂续写', '恢复正文🙂', '恢复正文🙂结束'])
 })
 
-test('streaming backlog keeps at most twelve Unicode code points without splitting emoji', () => {
-  const tail = '🙂'.repeat(12)
-  assert.equal(streamingBacklogStart(''), 0)
-  assert.equal(streamingBacklogStart('短答🙂'), 0)
-  assert.equal(streamingBacklogStart('已显示🙂' + tail), '已显示🙂'.length)
+test('playback keeps all queued text and advances through Unicode code points', () => {
+  const text = '短答🙂' + '后'.repeat(250)
+  assert.equal(streamingPosition('', 0, 0, false), 0)
+  assert.equal(streamingPosition(text, 0, 0, false), 0)
+  assert.equal(streamingPosition(text, 0, '短答🙂'.length, false), '短答🙂'.length)
+  assert.equal(advanceStreamingPosition(text, 0, 3), '短答🙂'.length)
+  assert.equal(advanceStreamingPosition('甲\ud83d', 0, 2), 1)
+  assert.equal(advanceStreamingPosition('甲🙂', 1, 1), 3)
+  assert.equal(streamingPosition('甲🙂', 0, 2, false), 3)
+  assert.equal(streamingPosition(text, 1, 0, true), text.length)
+  assert.equal(streamingCharacterInterval(50), 25)
+  assert.equal(streamingCharacterInterval(250) * 250, 5_000)
+})
+
+test('thinking snapshot and delta cursors advance independently of the answer', () => {
+  const stream = createReplyStream(1, '正文', '首段', 1)
+  stream.appendThinking(2, '思考')
+  stream.appendThinking(2, '重复')
+  stream.append(2, '续写')
+  stream.restore(1, '旧正文', '首段思考与恢复内容', 3)
+  stream.restore(2, '正文续写', '旧思考', 2)
+  stream.appendThinking(3, '重复恢复')
+  stream.appendThinking(4, '继续')
+  assert.deepEqual(stream.getSnapshot(), {
+    sequence: 2, text: '正文续写', restoredLength: '正文'.length,
+    thinkingSequence: 4, thinking: '首段思考与恢复内容继续',
+  })
+})
+
+test('live final keeps playback available while history renders the full card and folds thinking', (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const media = { matches: false }
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { matchMedia: () => media } })
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'window', descriptor)
+    else Reflect.deleteProperty(globalThis, 'window')
+  })
+  const deliverable = { kind: 'checklist' as const, text: '确认校区\n确认时段🙂' }
+  const answer: DisplayAnswer = { title: '预约核对', kind: 'answered', steps: [], deliverable,
+    notices: [sampleNotice], citations: [] }
+  const thinking = '正在查看资料'
+  const text = answer.title + '\n\n' + deliverable.text
+  const replyStream = createReplyStream(1, answer.title, thinking, 1)
+  const live: DisplayExchange = { id: 'live', question: '怎么核对？', status: 'completed', text,
+    answer, thinking, replyStream, isLiveCompletion: true }
+  const initial = renderExchange({ ...live, answer: undefined, status: 'running', text: '',
+    replyStream: createReplyStream(0, '', thinking, 1) })
+  assert.match(initial, /<details class="answer-thinking" open=""/u)
+  const pending = renderExchange(live)
+  assert.match(pending, /streaming-answer">预约核对/u)
+  assert.match(pending, /立即显示全部/u)
+  assert.doesNotMatch(pending, /确认时段|复制清单/u)
+  const historic = renderExchange({ ...live, isLiveCompletion: false })
+  assert.match(historic, /<details class="answer-thinking"><summary>已思考/u)
+  assert.match(historic, /确认时段🙂.*复制清单/su)
+  assert.doesNotMatch(historic, /立即显示全部/u)
+  assert.doesNotMatch(renderExchange({ ...live, isLiveCompletion: false, thinking: undefined }), /answer-thinking/u)
+  assert.equal(formatReplyForCopy(answer), deliverable.text)
+  media.matches = true
+  assert.match(renderExchange(live), /确认时段🙂.*复制清单/su)
 })
 
 test('trace events keep the text stream open until a final reply', (context) => {
@@ -137,14 +192,19 @@ test('trace events keep the text stream open until a final reply', (context) => 
 
   let text = ''
   let terminal = false
+  let liveFinal = false
+  let thinking = ''
   let steps: RunTraceStep[] = []
-  const disconnect = subscribeRun('test-run', () => { terminal = true }, ({ text: delta }) => { text += delta },
-    () => assert.fail('Trace must not disconnect the stream'), (step) => { steps = mergeRunTrace(steps, [step]) })
+  const disconnect = subscribeRun('test-run', (_run, isFinal) => { terminal = true; liveFinal = isFinal }, ({ text: delta }) => { text += delta },
+    () => assert.fail('Trace must not disconnect the stream'), (step) => { steps = mergeRunTrace(steps, [step]) },
+    ({ text: delta }) => { thinking += delta })
   context.after(disconnect)
   const stream = TestEventSource.current
 
   stream.send('trace', { ...retrieval, runId: 'other-run' })
   stream.send('trace', { ...retrieval, runId: 'test-run' })
+  stream.send('thinking', { sequence: 1, text: '查阅依据' })
+  assert.equal(thinking, '查阅依据')
   stream.send('delta', { sequence: 1, text: '第一部分。' })
   stream.send('trace', { ...retrieval, runId: 'test-run' })
   stream.send('trace', { ...composing, at: 'invalid', runId: 'test-run' })
@@ -157,7 +217,13 @@ test('trace events keep the text stream open until a final reply', (context) => 
 
   stream.send('final', { id: 'test-run', sequence: 3, status: 'completed', text })
   assert.equal(terminal, true)
+  assert.equal(liveFinal, true)
   assert.equal(stream.closed, true)
+  const closeHistory = subscribeRun('test-run', (_run, isFinal) => { liveFinal = isFinal },
+    () => {}, () => {}, () => {})
+  context.after(closeHistory)
+  TestEventSource.current.send('snapshot', { id: 'test-run', sequence: 3, status: 'completed', text })
+  assert.equal(liveFinal, false)
 })
 
 test('action drafts preserve checklist line structure and candidates require versioned references', () => {
@@ -217,12 +283,12 @@ test('structured replies display the exact deliverable and keep notices with sou
   }
 })
 
-test('legacy copies retain their format while action drafts omit stored source notices', () => {
+test('legacy copies retain their numbering and omit stored source notices', () => {
   const personalNotice = '以上含个人资料，仅供工作准备参考。'
   const answer: DisplayAnswer = {
     kind: 'answered', title: '历史核对事项', steps: ['核对事项', sampleNotice, personalNotice], citations: [],
   }
-  assert.equal(formatReplyForCopy(answer), [answer.title, '1. 核对事项', `2. ${sampleNotice}`, `3. ${personalNotice}`].join('\n'))
+  assert.equal(formatReplyForCopy(answer), [answer.title, '1. 核对事项'].join('\n'))
   assert.doesNotMatch(createActionDraft(answer), /脱敏演示资料|个人资料/u)
   const markup = renderExchange({ id: 'legacy', question: '旧问题', status: 'completed', answer })
   assert.ok(markup.indexOf('核对事项</span>') < markup.indexOf('<footer'))

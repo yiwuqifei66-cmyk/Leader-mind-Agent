@@ -1,20 +1,34 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 const motionPreference = "(prefers-reduced-motion: reduce)";
-const maximumBacklog = 12;
-const millisecondsPerCharacter = 7;
 
-export function streamingBacklogStart(text: string) {
-  let position = text.length;
-  for (let count = 0; count < maximumBacklog && position > 0; count += 1) {
-    position -= 1;
-    if (position > 0 && (text.codePointAt(position - 1) ?? 0) > 0xffff) position -= 1;
-  }
-  return position;
+export function streamingCharacterInterval(characterCount: number) {
+  return Math.min(25, 5_000 / Math.max(1, characterCount));
 }
 
-export function useStreamingText(text: string, restoredLength: number, animate: boolean) {
-  const [position, setPosition] = useState(0);
+export function streamingPosition(text: string, position: number, restoredLength: number, immediate: boolean) {
+  if (immediate) return text.length;
+  const cursor = Math.min(text.length, Math.max(position, restoredLength));
+  if (cursor > 0 && /[\uD800-\uDBFF]/.test(text.charAt(cursor - 1))) {
+    return (text.codePointAt(cursor - 1) ?? 0) > 0xffff ? cursor + 1 : cursor - 1;
+  }
+  return cursor;
+}
+
+export function advanceStreamingPosition(text: string, position: number, characters: number) {
+  let next = position;
+  while (characters > 0 && next < text.length) {
+    const point = text.codePointAt(next) ?? 0;
+    if (point >= 0xd800 && point <= 0xdbff && next === text.length - 1) break;
+    next += point > 0xffff ? 2 : 1;
+    characters -= 1;
+  }
+  return next;
+}
+
+export function useStreamingText(text: string, restoredLength: number, animate: boolean, streamId: string) {
+  const [playback, setPlayback] = useState({ streamId, position: 0, skipped: false });
+  const clock = useRef<{ streamId: string; at: number } | null>(null);
   const [reducedMotion, setReducedMotion] = useState(
     () => typeof window === "undefined" || (window.matchMedia?.(motionPreference).matches ?? false),
   );
@@ -28,35 +42,41 @@ export function useStreamingText(text: string, restoredLength: number, animate: 
     return () => media.removeEventListener("change", update);
   }, []);
 
-  const immediate = !animate || reducedMotion;
-  let visible = immediate ? text.length : Math.min(text.length, Math.max(position, restoredLength, streamingBacklogStart(text)));
-  // A newly appended low surrogate can complete the character at the cursor.
-  if (visible > 0 && (text.codePointAt(visible - 1) ?? 0) > 0xffff) visible += 1;
+  const current = playback.streamId === streamId ? playback : undefined;
+  const immediate = !animate || reducedMotion || Boolean(current?.skipped);
+  const visible = streamingPosition(text, current?.position ?? 0, restoredLength, immediate);
+  const interval = useMemo(() => streamingCharacterInterval(Array.from(text).length), [text]);
+  const playableEnd = streamingPosition(text, text.length, 0, false);
+  const isStreaming = !immediate && visible < playableEnd;
 
   useEffect(() => {
-    if (visible === text.length) {
-      if (position !== visible) setPosition(visible);
+    if (!isStreaming) {
+      clock.current = null;
+      if (animate && reducedMotion && !current?.skipped && text) {
+        setPlayback({ streamId, position: visible, skipped: true });
+      }
       return;
     }
 
-    const startedAt = window.performance.now();
+    if (clock.current?.streamId !== streamId) clock.current = { streamId, at: window.performance.now() };
+    const timer = clock.current;
     let frame = window.requestAnimationFrame(advance);
     function advance(now: number) {
-      let remaining = Math.floor((now - startedAt) / millisecondsPerCharacter);
-      if (remaining < 1) {
+      const count = Math.floor((now - timer.at) / interval);
+      if (count < 1) {
         frame = window.requestAnimationFrame(advance);
         return;
       }
-
-      let next = visible;
-      while (remaining > 0 && next < text.length) {
-        next += (text.codePointAt(next) ?? 0) > 0xffff ? 2 : 1;
-        remaining -= 1;
-      }
-      setPosition(next);
+      const next = advanceStreamingPosition(text, visible, count);
+      timer.at = next === playableEnd ? now : timer.at + count * interval;
+      setPlayback({ streamId, position: next, skipped: false });
     }
     return () => window.cancelAnimationFrame(frame);
-  }, [position, text, visible]);
+  }, [animate, current?.skipped, interval, isStreaming, playableEnd, reducedMotion, streamId, text, visible]);
 
-  return text.slice(0, visible);
+  return {
+    visibleText: text.slice(0, visible),
+    isStreaming,
+    skipToEnd: () => setPlayback({ streamId, position: text.length, skipped: true }),
+  };
 }

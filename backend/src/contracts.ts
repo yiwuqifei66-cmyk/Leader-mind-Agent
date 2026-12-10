@@ -78,9 +78,36 @@ export interface AgentResult {
   usedMemoryIds?: string[]
 }
 
+const answerKinds = new Set(['answered', 'needs_more_info', 'insufficient', 'needs_verification', 'attachment_read', 'conversation'])
+const conversationModes = new Set(['social', 'general', 'draft'])
+const deliverableKinds = new Set(['checklist', 'parent_message', 'steps'])
+
+export function validateResult(result: AgentResult): void {
+  if (!result || !answerKinds.has(result.kind) || typeof result.title !== 'string' || !result.title.trim()
+    || !Array.isArray(result.steps) || !result.steps.every((step) => typeof step === 'string')
+    || (result.followUp !== undefined && typeof result.followUp !== 'string')
+    || !Array.isArray(result.referenceIds) || !result.referenceIds.every((id) => typeof id === 'string')) {
+    throw new Error('Invalid agent result')
+  }
+  const { kind, conversationMode, steps, conclusion, deliverable, notices, referenceIds,
+    attachmentEvidence, usedMemoryIds, followUp, clarifications, excerpts } = result
+  if ((conclusion !== undefined && (typeof conclusion !== 'string' || !conclusion.trim()))
+    || (deliverable !== undefined && (!deliverable || !deliverableKinds.has(deliverable.kind)
+      || typeof deliverable.text !== 'string' || !deliverable.text.trim()))
+    || (notices !== undefined && (!Array.isArray(notices)
+      || !notices.every((notice) => typeof notice === 'string' && notice.trim())))) {
+    throw new Error('Invalid structured answer')
+  }
+  if ((conversationMode !== undefined && (kind !== 'conversation' || !conversationModes.has(conversationMode)))
+    || (kind === 'conversation' && (!(steps.length && steps.every((step) => step.trim()))
+      || referenceIds.length || attachmentEvidence || usedMemoryIds?.length || followUp || clarifications?.length || excerpts?.length))) {
+    throw new Error('Invalid conversation result')
+  }
+}
+
 export interface AgentAdapter {
   generate(input: AgentInput, onDelta: (text: string) => void, signal: AbortSignal,
-    onPhase?: (phase: TracePhase) => void): Promise<AgentResult>
+    onPhase?: (phase: TracePhase) => void, onThinking?: (text: string) => void): Promise<AgentResult>
 }
 
 export type Answer = Omit<AgentResult, 'referenceIds' | 'excerpts' | 'usedMemoryIds'> & {
@@ -99,6 +126,8 @@ export interface Run {
   status: 'running' | 'completed' | 'failed'
   sequence: number
   text: string
+  thinking?: string
+  thinkingSequence?: number
   modelId?: string
   trace?: RunTraceStep[]
   answer?: Answer

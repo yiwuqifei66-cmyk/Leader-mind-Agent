@@ -36,6 +36,7 @@ function modelFor(choose: (input: LoopInput, turn: number, signal: AbortSignal) 
       const input = JSON.parse(request.input) as LoopInput
       calls.push(input)
       requests.push(request)
+      if (request.reasoningEffort === 'medium') request.onThinking?.('正在对照已读资料。\n')
       return choose(input, calls.length, signal)
     },
   }
@@ -212,7 +213,10 @@ test('a search miss leads to a document read, and a repeated hit retains the ori
   assert.equal(assertSeparated(run, sampleNotice).citations.length, 1)
   assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 2, 1, 0])
   assert.deepEqual(calls[3]?.observations, calls[2]?.observations)
-  assert.deepEqual(requests.map(({ reasoningEffort }) => reasoningEffort), ['low', 'low', 'medium', 'medium'])
+  assert.deepEqual(requests.map(({ reasoningEffort }) => reasoningEffort), ['none', 'none', 'medium', 'medium'])
+  assert.match(run.thinking ?? '', /\[检索资料\] quartzspaceship\n\[可用片段\] 0 段/u)
+  assert.match(run.thinking ?? '', /\[读取文档\] teaching-moments\n\[可用片段\] 1 段\n正在对照已读资料。/u)
+  assert.doesNotMatch(run.text, /正在对照已读资料|可用片段/u)
   const stablePrefixes = requests.map(({ input }) => input.split(',"observations":')[0])
   assert.match(stablePrefixes[0]!, /^\{"catalog":/u)
   assert.equal(new Set(stablePrefixes).size, 1)

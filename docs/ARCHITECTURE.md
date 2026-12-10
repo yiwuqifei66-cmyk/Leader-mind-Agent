@@ -31,7 +31,7 @@
 
 ## 3. 核心请求主链路
 - **问答主链路**：
-  `前端 App / useWorkbench` → `POST /api/conversations/:id/messages`（鉴权 + CSRF + 入库创建 Run） → `RunService.execute()`（拉取历史与主题相关个人记忆） → `createAcademicAgent()`（附件读取 → 上下文抽取 → 固定业务确定性链路 **或** 最多 3 轮 `runKnowledgeLoop`） → 引用二次核验 + 记忆归因校验 → 节流刷盘并推送 SSE (`trace` / `delta` / `final` / `failed`) → `ExchangeView` 渲染与 `ReferenceDrawer` 原文预览
+  `前端 App / useWorkbench` → `POST /api/conversations/:id/messages`（鉴权 + CSRF + 入库创建 Run） → `RunService.execute()`（拉取历史与主题相关个人记忆） → `createAcademicAgent()`（附件读取 → 上下文抽取 → 固定业务确定性链路 **或** 最多 3 轮 `runKnowledgeLoop`，规划轮 `reasoningEffort: 'none'`、终结轮 `'medium'`；DeepSeek Responses API 开启 `stream: true` 实时推送思考增量） → 引用二次核验 + 记忆归因校验 → 250ms 节流刷盘（含 `runs.thinking`，上限 8,000 字符）并推送 SSE (`trace` / `thinking` / `delta` / `final` / `failed`) → `ExchangeView` 折叠思考区 + 平滑打字机渲染与 `ReferenceDrawer` 原文预览
 - **话术沉淀主链路**：
   `知识库粘贴 / 对话候选经验` → `POST /api/knowledge/scripts/extract`（模型/本地模板提炼私有草稿） → `PATCH /api/knowledge/scripts/drafts/:id` → `POST /api/knowledge/scripts/drafts/:id/publish`（`personal` 全员 / `team` 仅 `leader`） → 渲染标准 Markdown 写入 `knowledge_documents (category='leader_script')` + FTS5 索引
 - **删除对话主链路**：

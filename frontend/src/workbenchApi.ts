@@ -88,6 +88,8 @@ export type Run = {
   status: "running" | "completed" | "failed";
   sequence: number;
   text: string;
+  thinking?: string;
+  thinkingSequence?: number;
   modelId?: string;
   trace?: RunTraceStep[];
   answer?: RunAnswer;
@@ -228,10 +230,11 @@ export function errorMessage(error: unknown): string {
 
 export function subscribeRun(
   id: string,
-  onUpdate: (run: Run) => void,
+  onUpdate: (run: Run, isFinal: boolean) => void,
   onDelta: (delta: Delta) => void,
   onDisconnect: () => void,
   onTrace: (step: RunTraceStep) => void,
+  onThinking?: (delta: Delta) => void,
 ): () => void {
   const events = new EventSource(`/api/runs/${encodeURIComponent(id)}/events`);
   let closed = false;
@@ -252,7 +255,7 @@ export function subscribeRun(
     try {
       const run = JSON.parse(event.data) as Run;
       if (run.status !== "running") close();
-      onUpdate(run);
+      onUpdate(run, event.type === "final");
     } catch {
       disconnect();
     }
@@ -269,14 +272,19 @@ export function subscribeRun(
       onTrace({ stepIndex: payload.stepIndex, phase: payload.phase, at: payload.at });
     }
   });
-  events.addEventListener("delta", (event: MessageEvent<string>) => {
-    if (closed) return;
-    try {
-      onDelta(JSON.parse(event.data) as Delta);
-    } catch {
-      disconnect();
-    }
-  });
+  function listenForDelta(type: "delta" | "thinking", onText: (delta: Delta) => void) {
+    events.addEventListener(type, (event: MessageEvent<string>) => {
+      if (closed) return;
+      try {
+        const delta = JSON.parse(event.data) as Delta;
+        if (Number.isSafeInteger(delta.sequence) && typeof delta.text === "string") onText(delta);
+      } catch {
+        disconnect();
+      }
+    });
+  }
+  listenForDelta("delta", onDelta);
+  if (onThinking) listenForDelta("thinking", onThinking);
   events.onerror = disconnect;
 
   return close;

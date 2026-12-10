@@ -1,4 +1,4 @@
-import { ModelOutputError, type ModelClient } from './agent/model-client.js'
+import { ModelOutputError, type ModelClient, type ModelRequest } from './agent/model-client.js'
 
 export const deepSeekModelIds = ['deepseek-flash', 'deepseek-v4-pro'] as const
 type DeepSeekModelId = typeof deepSeekModelIds[number]
@@ -10,27 +10,112 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
+function decodeCompletedOutput(output: unknown[]): unknown {
+  const parts: string[] = []
+  for (const rawItem of output) {
+    const item = object(rawItem)
+    if (item?.type !== 'message' || item.role !== 'assistant') continue
+    if (item.status !== 'completed' || !Array.isArray(item.content)) throw new Error()
+    for (const rawPart of item.content) {
+      const part = object(rawPart)
+      if (part?.type !== 'output_text' || typeof part.text !== 'string') throw new Error()
+      parts.push(part.text)
+    }
+  }
+  return JSON.parse(parts.join('')) as unknown
+}
+
 async function outputJson(response: Response, signal: AbortSignal): Promise<unknown> {
   try {
     const result = object(await response.json())
     if (result?.status !== 'completed' || !Array.isArray(result.output)) throw new Error()
-    const parts: string[] = []
-    for (const rawItem of result.output) {
-      const item = object(rawItem)
-      if (item?.type !== 'message' || item.role !== 'assistant') continue
-      if (item.status !== 'completed' || !Array.isArray(item.content)) throw new Error()
-      for (const rawPart of item.content) {
-        const part = object(rawPart)
-        if (part?.type !== 'output_text' || typeof part.text !== 'string') throw new Error()
-        parts.push(part.text)
-      }
-    }
-    const output: unknown = JSON.parse(parts.join(''))
+    const output = decodeCompletedOutput(result.output)
     signal.throwIfAborted()
     return output
   } catch {
     signal.throwIfAborted()
     throw new ModelOutputError('DeepSeek 未返回完整有效的结构化内容。')
+  }
+}
+
+async function outputEvents(response: Response, request: ModelRequest, signal: AbortSignal): Promise<unknown> {
+  const reader = response.body?.getReader()
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const output: string[] = []
+  let pending = ''
+  let eventType = ''
+  let data: string[] = []
+  let completedOutput: unknown[] | undefined
+
+  function readLine(line: string): void {
+    if (line.startsWith('event:')) eventType = line.slice(6).replace(/^ /, '')
+    else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
+    if (line) return
+
+    const name = eventType
+    const payload = data.join('\n')
+    eventType = ''
+    data = []
+    if (!payload || payload === '[DONE]') return
+    signal.throwIfAborted()
+    const event = object(JSON.parse(payload))
+    if (!event) throw new Error()
+    switch (event.type ?? name) {
+      case 'response.reasoning_text.delta':
+      case 'response.reasoning_summary_text.delta':
+        if (typeof event.delta === 'string' && event.delta) request.onThinking?.(event.delta)
+        break
+      case 'response.output_text.delta':
+        if (typeof event.delta !== 'string') throw new Error()
+        output.push(event.delta)
+        break
+      case 'response.completed': {
+        const result = object(event.response)
+        if (result?.status !== 'completed' || !Array.isArray(result.output)) throw new Error()
+        completedOutput = result.output
+        break
+      }
+      case 'response.failed':
+      case 'response.incomplete':
+      case 'error':
+        throw new Error()
+    }
+  }
+
+  const cancel = () => { void reader?.cancel().catch(() => undefined) }
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    signal.throwIfAborted()
+    if (!reader) throw new Error()
+    while (!completedOutput) {
+      const { value, done } = await reader.read()
+      signal.throwIfAborted()
+      pending += decoder.decode(value, { stream: !done })
+      const endings = /\r\n|[\r\n]/g
+      let start = 0
+      for (const ending of pending.matchAll(endings)) {
+        if (!done && ending[0] === '\r' && ending.index === pending.length - 1) break
+        readLine(pending.slice(start, ending.index))
+        start = ending.index + ending[0].length
+        if (completedOutput) break
+      }
+      pending = pending.slice(start)
+      if (done) {
+        if (!completedOutput && pending) readLine(pending)
+        if (!completedOutput) readLine('')
+        break
+      }
+    }
+    signal.throwIfAborted()
+    if (!completedOutput) throw new Error()
+    return output.length ? JSON.parse(output.join('')) as unknown : decodeCompletedOutput(completedOutput)
+  } catch {
+    signal.throwIfAborted()
+    throw new ModelOutputError('DeepSeek 未返回完整有效的结构化内容。')
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    cancel()
+    reader?.releaseLock()
   }
 }
 
@@ -49,13 +134,13 @@ export function createDeepSeekModel(model: DeepSeekModelId, apiKey: string, fetc
       try {
         response = await fetchImpl(endpoint, {
           method: 'POST',
-          headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json', accept: 'application/json' },
+          headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json', accept: 'text/event-stream, application/json' },
           body: JSON.stringify({
             model,
             instructions: request.instructions,
             input,
             reasoning: { effort: request.reasoningEffort ?? 'medium' },
-            stream: false,
+            stream: true,
             text: { format: { type: 'json_schema', name: request.image ? 'attachment_observations' : 'workbench_answer', schema: request.schema } },
           }),
           signal,
@@ -71,7 +156,9 @@ export function createDeepSeekModel(model: DeepSeekModelId, apiKey: string, fetc
         signal.throwIfAborted()
         throw new Error(`DeepSeek 请求失败（HTTP ${response.status}）。`)
       }
-      return outputJson(response, signal)
+      const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
+      return contentType.includes('application/json') && !contentType.includes('text/event-stream')
+        ? outputJson(response, signal) : outputEvents(response, request, signal)
     },
   }
 }

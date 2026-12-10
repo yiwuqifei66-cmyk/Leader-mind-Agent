@@ -68,6 +68,8 @@ export type DisplayExchange = {
   status: "running" | "completed" | "failed";
   answer?: DisplayAnswer;
   text?: string;
+  thinking?: string;
+  isLiveCompletion?: boolean;
   runId?: string;
   trace?: Run["trace"];
   replyStream?: ReplyStream;
@@ -85,7 +87,7 @@ type PendingSend = { requestId: string; question: string; modelId: string; file?
 type RetryState = { messageId: string } & SendFailure;
 type Connection = "connecting" | "ready" | "offline";
 type DetailLoad = { id: string; error?: string };
-type VisibleRun = Run & { replyStream?: ReplyStream };
+type VisibleRun = Run & { replyStream?: ReplyStream; completedIn?: Selection };
 type VisibleConversation = ConversationSummary & {
   exchanges: { id: string; question: string; run: VisibleRun; attachment?: AttachmentInfo }[];
 };
@@ -147,8 +149,11 @@ export function updateRun(
 
 type ReplyStream = ReturnType<typeof createReplyStream>;
 
-export function createReplyStream(sequence: number, text: string) {
-  let snapshot = { sequence, text, restoredLength: text.length };
+type ReplySnapshot = Pick<Run, "sequence" | "text" | "thinking" | "thinkingSequence"> & { restoredLength: number };
+
+export function createReplyStream(sequence: number, text: string, thinking?: string, thinkingSequence?: number) {
+  let snapshot: ReplySnapshot = { sequence, text, restoredLength: text.length,
+    ...(thinking ? { thinking, thinkingSequence: thinkingSequence ?? 0 } : {}) };
   const listeners = new Set<() => void>();
 
   function update(next: typeof snapshot) {
@@ -165,8 +170,19 @@ export function createReplyStream(sequence: number, text: string) {
     append(sequence: number, text: string) {
       if (sequence > snapshot.sequence) update({ ...snapshot, sequence, text: snapshot.text + text });
     },
-    restore(sequence: number, text: string) {
-      if (sequence >= snapshot.sequence) update({ sequence, text, restoredLength: text.length });
+    appendThinking(sequence: number, text: string) {
+      if (sequence > (snapshot.thinkingSequence ?? 0)) {
+        update({ ...snapshot, thinkingSequence: sequence, thinking: (snapshot.thinking ?? "") + text });
+      }
+    },
+    restore(sequence: number, text: string, thinking?: string, thinkingSequence = 0) {
+      const bodyAdvanced = sequence > snapshot.sequence;
+      const thinkingAdvanced = Boolean(thinking && thinkingSequence > (snapshot.thinkingSequence ?? 0));
+      if (bodyAdvanced || thinkingAdvanced) update({
+        ...snapshot,
+        ...(bodyAdvanced ? { sequence, text, restoredLength: text.length } : {}),
+        ...(thinkingAdvanced ? { thinking, thinkingSequence } : {}),
+      });
     },
   };
 }
@@ -174,7 +190,7 @@ export function createReplyStream(sequence: number, text: string) {
 function restoreRun(run: Run): VisibleRun {
   const trace = mergeRunTrace([], run.trace);
   return run.status === "running"
-    ? { ...run, trace, replyStream: createReplyStream(run.sequence, run.text) }
+    ? { ...run, trace, replyStream: createReplyStream(run.sequence, run.text, run.thinking, run.thinkingSequence) }
     : { ...run, trace };
 }
 
@@ -309,16 +325,20 @@ export function useWorkbench(accountId?: string) {
       setInterruptedRun(null);
     }
 
-    function applySnapshot(incoming: Run) {
+    function applySnapshot(incoming: Run, isFinal = false) {
       if (cancelled || incoming.id !== runId || incoming.conversationId !== conversationId) return;
       confirmConnection();
       const current = incoming.sequence >= stream.getSnapshot().sequence;
-      const nextStream = incoming.status === "running" ? stream : undefined;
-      if (current) nextStream?.restore(incoming.sequence, incoming.text);
+      const liveCompletion = isFinal && incoming.status === "completed";
+      if (incoming.status === "running") {
+        stream.restore(incoming.sequence, incoming.text, incoming.thinking, incoming.thinkingSequence);
+      }
+      const nextStream = incoming.status === "running" || liveCompletion ? stream : undefined;
       setDetails((value) => updateRun(value, conversationId, runId, (run) => {
         const trace = mergeRunTrace(run.trace, incoming.trace);
         return current
-          ? { ...incoming, trace, replyStream: nextStream, modelId: incoming.modelId ?? run.modelId }
+          ? { ...incoming, trace, replyStream: nextStream, completedIn: liveCompletion ? selection : undefined,
+            modelId: incoming.modelId ?? run.modelId }
           : { ...run, trace };
       }));
     }
@@ -333,6 +353,10 @@ export function useWorkbench(accountId?: string) {
           if (!cancelled) setDetails((value) => updateRun(value, conversationId, runId, (run) => ({
             ...run, trace: mergeRunTrace(run.trace, [step]),
           })));
+        }, ({ sequence, text }) => {
+          if (cancelled) return;
+          confirmConnection();
+          stream.appendThinking(sequence, text);
         });
       } catch {
         recover();
@@ -367,7 +391,7 @@ export function useWorkbench(accountId?: string) {
       close();
       if (activeStream.current === subscription) activeStream.current = null;
     };
-  }, [serverId, runningRunId, replyStream, streamAttempt]);
+  }, [serverId, runningRunId, replyStream, selection, streamAttempt]);
 
   function reconnect() {
     setConnection("connecting");
@@ -397,7 +421,7 @@ export function useWorkbench(accountId?: string) {
   function selectConversation(id: string, kind: "server" | "legacy") {
     automaticInitialSelection.current = false;
     setDetailLoad(null);
-    setSelection({ kind, id });
+    setSelection((current) => current.kind === kind && current.id === id ? current : { kind, id });
   }
 
   async function deleteConversation(id: string): Promise<boolean> {
@@ -577,9 +601,11 @@ export function useWorkbench(accountId?: string) {
       status: run.status,
       answer: run.answer,
       text: run.text,
+      thinking: run.thinking,
+      isLiveCompletion: run.completedIn === selection,
       runId: run.id,
       trace: run.trace,
-      replyStream: run.replyStream,
+      replyStream: run.status === "running" || run.completedIn === selection ? run.replyStream : undefined,
       error: run.status === "failed" && modelUnavailable ? removedModelMessage : retry?.error ?? run.error?.message,
       retryable: canRecover && !modelUnavailable,
       retrying: Boolean(retry && !retry.error),

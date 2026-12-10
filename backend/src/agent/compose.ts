@@ -58,7 +58,7 @@ export function shouldComposeBusinessAnswer(result: AgentResult, context: AgentC
 }
 
 export async function composeBusinessAnswer(result: AgentResult, context: AgentContext, history: AgentInput['history'],
-  model: ModelClient, signal: AbortSignal): Promise<AgentResult> {
+  model: ModelClient, signal: AbortSignal, onThinking?: (text: string) => void): Promise<AgentResult> {
   signal.throwIfAborted()
   let output: unknown
   try {
@@ -66,6 +66,7 @@ export async function composeBusinessAnswer(result: AgentResult, context: AgentC
       instructions,
       schema: composeSchema,
       reasoningEffort: 'medium',
+      onThinking,
       input: JSON.stringify({
         question: context.question,
         topicQuestion: context.topicQuestion,

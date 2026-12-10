@@ -388,7 +388,8 @@ export function createApp(options: AppOptions = {}) {
     })
     output.flushHeaders()
     function write(type: string, payload: Run | { sequence: number; text: string }): boolean {
-      return output.write(`id: ${payload.sequence}\nevent: ${type}\ndata: ${JSON.stringify(payload)}\n\n`)
+      const id = type === 'thinking' ? '' : `id: ${payload.sequence}\n`
+      return output.write(`${id}event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`)
     }
     const ready = write('snapshot', run)
     if (run.status !== 'running' || !ready) {
@@ -409,7 +410,7 @@ export function createApp(options: AppOptions = {}) {
         if (!output.write(`event: trace\ndata: ${JSON.stringify(payload)}\n\n`)) close()
         return
       }
-      if (!write(type, payload) || type !== 'delta') close()
+      if (!write(type, payload) || type === 'final' || type === 'failed') close()
     })
     function close() {
       clearInterval(keepAlive)

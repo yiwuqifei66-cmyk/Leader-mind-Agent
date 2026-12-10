@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { RequestError } from '../contracts.js'
+import { RequestError, validateResult } from '../contracts.js'
 import type { AgentAdapter, AgentResult } from '../contracts.js'
 import { generateAnswer, generateGuidedAnswer, isTeamKnowledgeId, verificationAnswer } from './answer.js'
 import { appointmentChangeClarifications } from './appointment-change.js'
@@ -21,7 +21,7 @@ export function createAcademicAgent(options: {
   verifyReferences?: (runId: string, referenceIds: readonly string[], signal: AbortSignal) => boolean | Promise<boolean>
 }): AgentAdapter {
   return {
-    async generate(input, onDelta, signal, onPhase) {
+    async generate(input, onDelta, signal, onPhase, onThinking) {
       signal.throwIfAborted()
       if (!options.model && input.question === '模拟故障') {
         await delay(options.chunkDelay === 0 ? 0 : 250, undefined, { signal })
@@ -46,7 +46,7 @@ export function createAcademicAgent(options: {
       let answer: AgentResult | undefined
       const model = options.model
       if (model && knowledgeLoopEnabled && route !== 'social' && !direct && !fixedBusiness) {
-        answer = await runKnowledgeLoop({ ...options, model, input, context, signal, onPhase })
+        answer = await runKnowledgeLoop({ ...options, model, input, context, signal, onPhase, onThinking })
       }
       const usedKnowledgeLoop = answer !== undefined
       if (answer) {
@@ -71,7 +71,7 @@ export function createAcademicAgent(options: {
         const answerModel = passages.some(({ documentId }) => isTeamKnowledgeId(documentId)) ? undefined : model
         onPhase?.('composing')
         if (route !== 'business') {
-          answer = await answerConversation(route, context, input, model, signal)
+          answer = await answerConversation(route, context, input, model, signal, onThinking)
         } else if (context.intent === 'actual_record') {
           answer = verificationAnswer(context.topicQuestion)
         } else if (observed && direct) {
@@ -105,7 +105,7 @@ export function createAcademicAgent(options: {
       }
 
       if (model && !usedKnowledgeLoop && !(knowledgeLoopEnabled && fixedBusiness) && shouldComposeBusinessAnswer(result, context)) {
-        result = await composeBusinessAnswer(result, context, input.history, model, signal)
+        result = await composeBusinessAnswer(result, context, input.history, model, signal, onThinking)
         result = retainAppliedMemory(result, input.personalMemory)
       }
       if (result.kind !== 'conversation' && result.kind !== 'attachment_read') {
@@ -114,10 +114,16 @@ export function createAcademicAgent(options: {
           result.deliverable = { kind: 'steps', text: result.steps.join('\n') }
         }
       }
-      const body = result.deliverable && result.deliverable.kind !== 'steps' ? [result.deliverable.text] : result.steps
+      validateResult(result)
+      const { deliverable, steps } = result
+      const body = deliverable && (deliverable.kind !== 'steps' || deliverable.text !== steps.join('\n'))
+        ? [deliverable.text] : steps
       const visibleText = (result.kind === 'conversation' ? body : [result.conclusion ?? result.title, ...body, result.followUp])
         .filter(Boolean).join('\n\n')
-      if (usedKnowledgeLoop && result.referenceIds.length && options.verifyReferences
+      if (result.kind === 'answered' && !result.referenceIds.length) {
+        throw new RequestError(502, 'UNVERIFIED_ANSWER', '答复的资料依据暂时无法核实，请重试。')
+      }
+      if (result.referenceIds.length && options.verifyReferences
         && !await options.verifyReferences(input.runId, result.referenceIds, signal)) {
         signal.throwIfAborted()
         throw new RequestError(502, 'UNVERIFIED_ANSWER', '答复的资料依据暂时无法核实，请重试。')

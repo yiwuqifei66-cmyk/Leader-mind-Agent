@@ -9,7 +9,7 @@ import { writeTransaction } from './database.js'
 
 type Row = {
   id: string; conversation_id: string; message_id: string; status: Run['status']; sequence: number;
-  text: string; model_id: string | null; answer: string | null; error: string | null; trace: string | null;
+  text: string; thinking: string; model_id: string | null; answer: string | null; error: string | null; trace: string | null;
 }
 
 type ReferenceRow = PassageKey & { referenceId: string }
@@ -33,6 +33,7 @@ function toRun(row: Row): Run {
     status: row.status,
     sequence: row.sequence,
     text: row.text,
+    ...(row.thinking ? { thinking: row.thinking } : {}),
     ...(row.model_id ? { modelId: row.model_id } : {}),
     ...(row.trace ? { trace: JSON.parse(row.trace) as RunTraceStep[] } : {}),
     ...(row.answer ? { answer: JSON.parse(row.answer) as Answer } : {}),
@@ -80,6 +81,7 @@ export class WorkbenchStore {
         status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed')),
         sequence INTEGER NOT NULL DEFAULT 0,
         text TEXT NOT NULL DEFAULT '',
+        thinking TEXT NOT NULL DEFAULT '',
         answer_id TEXT UNIQUE,
         answer TEXT,
         error TEXT
@@ -117,7 +119,11 @@ export class WorkbenchStore {
       if (!columns.some((column) => column.name === 'attachment_id')) {
         this.db.exec('ALTER TABLE messages ADD COLUMN attachment_id TEXT REFERENCES attachments(id)')
       }
-      if (!this.db.prepare('PRAGMA table_info(runs)').all().some(({ name }) => name === 'trace')) {
+      const runColumns = this.db.prepare('PRAGMA table_info(runs)').all()
+      if (!runColumns.some(({ name }) => name === 'thinking')) {
+        this.db.exec("ALTER TABLE runs ADD COLUMN thinking TEXT NOT NULL DEFAULT ''")
+      }
+      if (!runColumns.some(({ name }) => name === 'trace')) {
         this.db.exec('ALTER TABLE runs ADD COLUMN trace TEXT')
       }
     })
@@ -347,9 +353,9 @@ export class WorkbenchStore {
     }
   }
 
-  append(id: string, text: string, deltaCount = 1): number | undefined {
-    const row = this.db.prepare(`UPDATE runs SET sequence = sequence + ?, text = text || ?
-      WHERE id = ? AND status = 'running' RETURNING sequence`).get(deltaCount, text, id) as { sequence: number } | undefined
+  append(id: string, text: string, deltaCount = 1, thinking = ''): number | undefined {
+    const row = this.db.prepare(`UPDATE runs SET sequence = sequence + ?, text = text || ?, thinking = thinking || ?
+      WHERE id = ? AND status = 'running' RETURNING sequence`).get(deltaCount, text, thinking, id) as { sequence: number } | undefined
     return row?.sequence
   }
 

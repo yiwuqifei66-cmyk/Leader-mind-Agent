@@ -23,6 +23,7 @@ type LoopOptions = {
   readDocument?: ReadDocument
   signal: AbortSignal
   onPhase?: (phase: TracePhase) => void
+  onThinking?: ModelRequest['onThinking']
 }
 
 type ToolAction = { action: 'search_knowledge'; query: string; campus?: string; format?: SearchConditions['format'] }
@@ -261,11 +262,11 @@ const shapeFeedback = new Map([
 
 async function generateAction(model: ModelClient, payload: Record<string, unknown>,
   reasoningEffort: ModelRequest['reasoningEffort'], observed: Map<string, SearchMatch>, question: string,
-  signal: AbortSignal): Promise<LoopDecision> {
+  signal: AbortSignal, onThinking?: ModelRequest['onThinking']): Promise<LoopDecision> {
   let retryFeedback: string | undefined
   for (;;) {
     try {
-      const raw = await model.generate({ instructions, schema, reasoningEffort,
+      const raw = await model.generate({ instructions, schema, reasoningEffort, onThinking,
         input: JSON.stringify(retryFeedback ? { ...payload, retryFeedback } : payload) }, signal)
       signal.throwIfAborted()
       return validateAction(raw, observed, question)
@@ -284,7 +285,7 @@ async function generateAction(model: ModelClient, payload: Record<string, unknow
   }
 }
 
-export async function runKnowledgeLoop({ input, context, model, search, catalog, readDocument, signal, onPhase }:
+export async function runKnowledgeLoop({ input, context, model, search, catalog, readDocument, signal, onPhase, onThinking }:
   LoopOptions): Promise<AgentResult> {
   signal.throwIfAborted()
   if (!catalog && !readDocument) throw invalidResult('loop:tools_unavailable')
@@ -303,8 +304,8 @@ export async function runKnowledgeLoop({ input, context, model, search, catalog,
     signal.throwIfAborted()
     const payload = { ...stableInput, observations: [...observed.values()].map(observe), toolHistory,
       remainingToolCalls: maxToolCalls - count }
-    const reasoningEffort = observed.size || count === maxToolCalls ? 'medium' : 'low'
-    const decision = await generateAction(model, payload, reasoningEffort, observed, question, signal)
+    const reasoningEffort = observed.size || count === maxToolCalls ? 'medium' : 'none'
+    const decision = await generateAction(model, payload, reasoningEffort, observed, question, signal, onThinking)
     signal.throwIfAborted()
     let tool: ToolAction
     if ('tool' in decision) {
@@ -323,6 +324,8 @@ export async function runKnowledgeLoop({ input, context, model, search, catalog,
     if (tool.action === 'read_document' && !readDocument) throw invalidResult('loop:read_unavailable')
     onPhase?.('retrieving')
     signal.throwIfAborted()
+    onThinking?.(tool.action === 'search_knowledge'
+      ? `\n[检索资料] ${tool.query}\n` : `\n[读取文档] ${tool.documentId}\n`)
     const matches = tool.action === 'search_knowledge'
       ? await search(runId, tool.query, signal, { campus: conditions.campus ?? tool.campus, format: conditions.format ?? tool.format })
       : await readDocument!(runId, tool.documentId, tool.section, signal)
@@ -331,6 +334,7 @@ export async function runKnowledgeLoop({ input, context, model, search, catalog,
     const usable = matches.filter((hit) => fitsKnownScope(context, hit)
       && isUsableKnowledgePassage(withoutTeamSampleMetadata(hit).text)).slice(0, maxMatches)
     for (const hit of usable) if (!observed.has(hit.referenceId)) observed.set(hit.referenceId, hit)
+    onThinking?.(`[可用片段] ${usable.length} 段\n`)
     toolHistory.push({ ...tool, matches: usable.length })
   }
   throw invalidResult('loop:tool_budget')

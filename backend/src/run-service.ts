@@ -2,50 +2,24 @@ import { randomUUID } from 'node:crypto'
 import { prepareContext } from './agent/context.js'
 import { createAcademicAgent } from './agent/index.js'
 import type { EvidenceRanker, SearchMatch } from './agent/retrieval.js'
-import { RequestError } from './contracts.js'
-import type { AgentAdapter, AgentResult, Answer, Citation, Run, RunTraceStep, SearchConditions, TracePhase } from './contracts.js'
+import { RequestError, validateResult } from './contracts.js'
+import type { AgentAdapter, Answer, Citation, Run, RunTraceStep, SearchConditions, TracePhase } from './contracts.js'
 import type { KnowledgePassage, KnowledgeStore } from './knowledge.js'
 import type { ModelCatalog } from './model-catalog.js'
 import type { PersonalMemory } from './personal-memory.js'
 import type { WorkbenchStore } from './workbench-store.js'
 
 type RunEvent =
-  | { type: 'delta'; payload: { sequence: number; text: string } }
+  | { type: 'delta' | 'thinking'; payload: { sequence: number; text: string } }
   | { type: 'trace'; payload: RunTraceStep & { runId: string } }
   | { type: 'final' | 'failed'; payload: Run }
   | { type: 'closed'; payload?: never }
 
 type Listener = (event: RunEvent) => void
-type PendingText = { text: string; count: number; sequence: number }
+type PendingText = { text: string; count: number; sequence: number; thinking: string; thinkingSequence: number }
 const flushInterval = 250
+const thinkingLimit = 8_000
 const conversationDeleted = new RequestError(404, 'NOT_FOUND', '对话已删除。')
-
-const answerKinds = new Set(['answered', 'needs_more_info', 'insufficient', 'needs_verification', 'attachment_read', 'conversation'])
-const conversationModes = new Set(['social', 'general', 'draft'])
-const deliverableKinds = new Set(['checklist', 'parent_message', 'steps'])
-
-function validateResult(result: AgentResult): void {
-  if (!result || !answerKinds.has(result.kind) || typeof result.title !== 'string' || !result.title.trim()
-    || !Array.isArray(result.steps) || !result.steps.every((step) => typeof step === 'string')
-    || (result.followUp !== undefined && typeof result.followUp !== 'string')
-    || !Array.isArray(result.referenceIds) || !result.referenceIds.every((id) => typeof id === 'string')) {
-    throw new Error('Invalid agent result')
-  }
-  const { kind, conversationMode, steps, conclusion, deliverable, notices, referenceIds,
-    attachmentEvidence, usedMemoryIds, followUp, clarifications, excerpts } = result
-  if ((conclusion !== undefined && (typeof conclusion !== 'string' || !conclusion.trim()))
-    || (deliverable !== undefined && (!deliverable || !deliverableKinds.has(deliverable.kind)
-      || typeof deliverable.text !== 'string' || !deliverable.text.trim()))
-    || (notices !== undefined && (!Array.isArray(notices)
-      || !notices.every((notice) => typeof notice === 'string' && notice.trim())))) {
-    throw new Error('Invalid structured answer')
-  }
-  if ((conversationMode !== undefined && (kind !== 'conversation' || !conversationModes.has(conversationMode)))
-    || (kind === 'conversation' && (!(steps.length && steps.every((step) => step.trim()))
-      || referenceIds.length || attachmentEvidence || usedMemoryIds?.length || followUp || clarifications?.length || excerpts?.length))) {
-    throw new Error('Invalid conversation result')
-  }
-}
 
 export class RunService {
   private readonly listeners = new Map<string, Set<Listener>>()
@@ -115,8 +89,14 @@ export class RunService {
 
   withPendingText(run: Run): Run {
     const pending = this.pendingText.get(run.id)
-    return run.status === 'running' && pending?.count
-      ? { ...run, text: run.text + pending.text, sequence: pending.sequence } : run
+    if (run.status !== 'running' || !pending) return run
+    return {
+      ...run,
+      ...(pending.count ? { text: run.text + pending.text, sequence: pending.sequence } : {}),
+      ...(pending.thinkingSequence ? {
+        thinking: (run.thinking ?? '') + pending.thinking, thinkingSequence: pending.thinkingSequence,
+      } : {}),
+    }
   }
 
   visibleRun(run: Run, owner: string): Run {
@@ -170,15 +150,26 @@ export class RunService {
     let removeAbortListener = () => {}
     let length = 0
     let flushTimer: ReturnType<typeof setTimeout> | undefined
-    const pending: PendingText = { text: '', count: 0, sequence: 0 }
+    let thinkingLength = 0
+    const pending: PendingText = { text: '', count: 0, sequence: 0, thinking: '', thinkingSequence: 0 }
     this.pendingText.set(id, pending)
     const flush = () => {
       if (flushTimer) clearTimeout(flushTimer)
       flushTimer = undefined
-      if (!pending.count) return
-      this.store.append(id, pending.text, pending.count)
+      if (!pending.count && !pending.thinking) return
+      this.store.append(id, pending.text, pending.count, pending.thinking)
       pending.text = ''
       pending.count = 0
+      pending.thinking = ''
+    }
+    const scheduleFlush = () => {
+      flushTimer ??= setTimeout(() => {
+        try {
+          flush()
+        } catch (error) {
+          controller.abort(error)
+        }
+      }, flushInterval)
     }
     try {
       signal.throwIfAborted()
@@ -205,6 +196,19 @@ export class RunService {
         lastPhase = phase
         this.emit(id, { type: 'trace', payload: { runId: id, ...step } })
       }
+      const onThinking = (delta: string) => {
+        if (signal.aborted || !delta || !this.pendingText.has(id) || thinkingLength >= thinkingLimit) return
+        const available = thinkingLimit - thinkingLength
+        let end = Math.min(delta.length, available)
+        if (end < delta.length && (delta.codePointAt(end - 1) ?? 0) > 0xffff) end -= 1
+        const text = delta.slice(0, end)
+        thinkingLength = end < delta.length ? thinkingLimit : thinkingLength + end
+        if (!text) return
+        pending.thinking += text
+        pending.thinkingSequence += 1
+        scheduleFlush()
+        this.emit(id, { type: 'thinking', payload: { sequence: pending.thinkingSequence, text } })
+      }
       const result = await Promise.race([aborted, agent.generate({ ...input, ...(personalMemory ? { personalMemory } : {}) }, (text) => {
         if (signal.aborted || !text || !this.pendingText.has(id)) return
         length += text.length
@@ -215,15 +219,9 @@ export class RunService {
         pending.text += text
         pending.count += 1
         pending.sequence += 1
-        flushTimer ??= setTimeout(() => {
-          try {
-            flush()
-          } catch (error) {
-            controller.abort(error)
-          }
-        }, flushInterval)
+        scheduleFlush()
         this.emit(id, { type: 'delta', payload: { sequence: pending.sequence, text } })
-      }, signal, onPhase)])
+      }, signal, onPhase, onThinking)])
       signal.throwIfAborted()
       validateResult(result)
 

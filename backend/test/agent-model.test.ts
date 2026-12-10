@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createChatCompletionsModel, createConfiguredModel } from '../src/agent/model-client.js'
+import { createChatCompletionsModel, createConfiguredModel, ModelOutputError } from '../src/agent/model-client.js'
 import type { ModelRequest } from '../src/agent/model-client.js'
 import { createDeepSeekModel } from '../src/deepseek-model.js'
 
@@ -170,4 +170,72 @@ test('already cancelled calls skip fetch and cancellation during fetch preserves
   await assert.rejects(pending, (error: unknown) => error === reason)
   await assert.rejects(model.generate(request, controller.signal), (error: unknown) => error === reason)
   assert.equal(attempts, 1)
+})
+
+function responseEvent(type: string, payload: object = {}) {
+  return `event: ${type}\r\ndata: ${JSON.stringify({ type, ...payload })}\r\n\r\n`
+}
+
+test('DeepSeek streams reasoning before completion and decodes split UTF-8 and SSE frames', async (t) => {
+  const encoder = new TextEncoder()
+  const reasoningReceived = Promise.withResolvers<void>()
+  const streamReady = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+  const response = new Response(new ReadableStream<Uint8Array>({ start: streamReady.resolve }), {
+    headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+  })
+  const model = createDeepSeekModel('deepseek-flash', apiKey, async (_url, init) => {
+    assert.equal(new Headers(init?.headers).get('accept'), 'text/event-stream, application/json')
+    assert.equal(JSON.parse(String(init?.body)).stream, true)
+    return response
+  })
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const thoughts: string[] = []
+  const result = model.generate({ ...request, onThinking(delta) {
+    thoughts.push(delta)
+    reasoningReceived.resolve()
+  } }, controller.signal)
+  const stream = await streamReady.promise
+  function send(frame: string) {
+    for (const byte of encoder.encode(frame)) stream.enqueue(Uint8Array.of(byte))
+  }
+  send(': heartbeat\r\n\r\n' + responseEvent('response.reasoning_text.delta', { delta: '先核对🙂' }))
+  await Promise.race([reasoningReceived.promise, result.then(() => assert.fail('Reasoning arrived after completion'))])
+  assert.deepEqual(thoughts, ['先核对🙂'])
+  send(responseEvent('response.reasoning_summary_text.delta', { delta: '再确认' }))
+  send(responseEvent('response.output_text.delta', { delta: '{"title":"证据' }))
+  send(responseEvent('response.output_text.delta', { delta: '齐全🙂"}' }))
+  send(responseEvent('response.completed', { response: { status: 'completed', output: [] } }))
+  assert.deepEqual(await result, { title: '证据齐全🙂' })
+  assert.deepEqual(thoughts, ['先核对🙂', '再确认'])
+})
+
+test('DeepSeek rejects incomplete, failed and malformed SSE responses', async () => {
+  const output = responseEvent('response.output_text.delta', { delta: JSON.stringify(syntheticResult) })
+  for (const body of [output, output + 'data: [DONE]\n\n',
+    output + responseEvent('response.failed'), output + responseEvent('response.incomplete'),
+    output + responseEvent('error'), output + 'data: {invalid}\n\n',
+    output + responseEvent('response.completed', { response: { status: 'incomplete', output: [] } }),
+    responseEvent('response.output_text.delta', { delta: '{' })
+      + responseEvent('response.completed', { response: { status: 'completed', output: [] } }),
+  ]) {
+    const model = createDeepSeekModel('deepseek-flash', apiKey, async () => new Response(body))
+    await assert.rejects(model.generate(request, new AbortController().signal), ModelOutputError)
+  }
+})
+
+test('DeepSeek cancels a waiting SSE reader and preserves the abort reason', async () => {
+  const reading = Promise.withResolvers<void>()
+  const cancelled = Promise.withResolvers<void>()
+  const body = new ReadableStream<Uint8Array>({ pull: () => reading.resolve(), cancel: () => cancelled.resolve() },
+    { highWaterMark: 0 })
+  const model = createDeepSeekModel('deepseek-flash', apiKey, async () => new Response(body))
+  const controller = new AbortController()
+  const result = model.generate(request, controller.signal)
+  await reading.promise
+  const reason = new Error('stop the model')
+  controller.abort(reason)
+  await assert.rejects(result, (error) => error === reason)
+  await cancelled.promise
+  assert.equal(body.locked, false)
 })

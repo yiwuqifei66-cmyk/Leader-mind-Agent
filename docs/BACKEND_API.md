@@ -72,6 +72,8 @@ HTTP 错误返回 `{"error":{"code":"…","message":"…"}}`，分别提供可�
 
 连接开始先发送 `snapshot`，携带完整的 `Run`，包括重连前累积的文本和序号。运行中发送 `delta`，其 `text` 是该段新文本。终态通过 `final` 或 `failed` 发送完整 `Run` 后关闭连接。首条 `snapshot` 已是终态时，可直接按其结果完成界面显示。断线后可重连或通过 `GET /api/runs/:id` 读取最新快照。
 
+运行中还可发送 `thinking` 事件，载荷为 `{ sequence, text }`，使用独立序号。非空思考随 `Run.thinking` 返回，运行中的快照同时带上 `thinkingSequence`。累计最多 8,000 字符，与正文共用 250 ms 的写入缓冲。正文、引用、可复制交付与记忆提炼继续使用正式答复。
+
 ```text
 event: snapshot
 data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5fa-410a-b459-92a8fb271eb5","messageId":"422e521b-1825-4c24-9692-431405bd5155","status":"running","sequence":0,"text":""}
@@ -109,7 +111,7 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 
 ## Agent 适配器与资料搜索
 
-适配器签名为 `generate(input, onDelta, signal, onPhase?): Promise<AgentResult>`。`input` 包含 `runId`、`question` 与当前对话中最多八条之前的 `history`，每条包含 `question` 及可选 `answer`，按提问顺序排列。同进程调用还能提供当前附件和相关历史附件。`onDelta` 接收要显示的文本片段，`signal` 用于响应取消，`onPhase` 接收可公开的运行步骤。
+适配器签名为 `generate(input, onDelta, signal, onPhase?, onThinking?): Promise<AgentResult>`。`input` 包含 `runId`、`question` 与当前对话中最多八条之前的 `history`，每条包含 `question` 及可选 `answer`，按提问顺序排列。同进程调用还能提供当前附件和相关历史附件。`onDelta` 接收要显示的文本片段，`signal` 用于响应取消，`onPhase` 接收可公开的运行步骤，`onThinking` 接收模型思考增量与知识工具提示。
 
 教务方法类问题先按问题和相关上下文检索。首轮未找到合适的资料时，Agent 改写检索词补查一次，并合并找到的片段。遇到具体学员或业务申请的实际状态，Agent 给出核实指引。资料或条件不足时，Agent 标明缺口或发起补问。
 

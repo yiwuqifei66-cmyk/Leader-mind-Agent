@@ -1,5 +1,5 @@
 import { BookmarkPlus, ChevronRight, CircleAlert, FileText } from 'lucide-react'
-import { useSyncExternalStore } from 'react'
+import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { ActionDraftBar } from './ActionDraftBar'
 import { BrandMark } from './BrandMark'
 import { MissingInfoCard } from './MissingInfoCard'
@@ -51,10 +51,20 @@ const unresolvedStatuses = {
 const emptyStreamSnapshot = () => undefined
 const subscribeToEmptyStream = () => () => {}
 
-function StreamingReply({ text, restoredLength, active }: { text: string; restoredLength: number; active: boolean }) {
-  const visibleText = useStreamingText(text, restoredLength, active)
-  return visibleText ? <p className="streaming-answer">{visibleText}</p>
-    : active && <div className="answer-placeholder" aria-hidden="true"><span /><span /></div>
+function ThinkingPanel({ text, open }: { text: string; open: boolean }) {
+  const content = useRef<HTMLParagraphElement>(null)
+  const follow = useRef(true)
+  useLayoutEffect(() => {
+    const panel = content.current
+    if (open && panel && follow.current) panel.scrollTop = panel.scrollHeight
+  }, [open, text])
+
+  return <details className="answer-thinking" open={open}>
+    <summary>{open ? "思考过程" : "已思考 · 查看思考过程"}</summary>
+    <p ref={content} onScroll={({ currentTarget }) => {
+      follow.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight < 24
+    }}>{text}</p>
+  </details>
 }
 
 export function ExchangeView({
@@ -63,8 +73,8 @@ export function ExchangeView({
 }: ExchangeViewProps) {
   const { answer, question, status, text, error, retryable, retrying, trace, runId, attachment, uploadingFile } = exchange
   const { replyStream } = exchange
-  const snapshot = useSyncExternalStore(replyStream?.subscribe ?? subscribeToEmptyStream,
-    replyStream?.getSnapshot ?? emptyStreamSnapshot, emptyStreamSnapshot)
+  const getSnapshot = replyStream?.getSnapshot ?? emptyStreamSnapshot
+  const snapshot = useSyncExternalStore(replyStream?.subscribe ?? subscribeToEmptyStream, getSnapshot, getSnapshot)
   const running = status === 'running'
   const failed = status === 'failed'
   const interrupted = Boolean(onResumeStream)
@@ -77,7 +87,18 @@ export function ExchangeView({
   const copyLabel = deliverable?.kind === 'parent_message' ? '复制文案'
     : answer?.kind === 'conversation' ? '复制回答' : undefined
   const card = running || failed || Boolean(structuredAnswer)
-  const completedAnswer = status === 'completed' ? answer : undefined
+  const liveCompletion = status === 'completed' && Boolean(exchange.isLiveCompletion)
+  const finalBody = answer?.kind === 'conversation' ? answer.steps
+    : [structuredAnswer?.conclusion ?? structuredAnswer?.title, ...(deliverable ? [deliverable.text] : steps), answer?.followUp]
+  const bodyText = running ? snapshot?.text ?? text ?? ''
+    : text || (liveCompletion ? finalBody.filter(Boolean).join('\n\n') : '')
+  const { visibleText, isStreaming, skipToEnd } = useStreamingText(
+    bodyText, snapshot?.restoredLength ?? 0, running || liveCompletion, runId ?? exchange.id,
+  )
+  const finishing = liveCompletion && isStreaming
+  const completedAnswer = status === 'completed' && !finishing ? answer : undefined
+  const thinking = running ? snapshot?.thinking ?? exchange.thinking : exchange.thinking
+  const openThinking = active && !bodyText
   const latestPhase = trace?.at(-1)?.phase
   const assistantMessageId = answer?.id
   const candidate = answer && createExperienceCandidate(answer, question, conversationId, runId)
@@ -122,7 +143,7 @@ export function ExchangeView({
                   {progress}
                 </p>
               )}
-              {structuredAnswer && !failed && (
+              {structuredAnswer && !failed && !finishing && (
                 <>
                   {unresolved && <span className="answer-card-status">{unresolved}</span>}
                   <h2>{structuredAnswer.conclusion ?? structuredAnswer.title}</h2>
@@ -136,7 +157,12 @@ export function ExchangeView({
               <button type="button" className="button-secondary" onClick={onResumeStream}>重新连接回答</button>
             </div>
           )}
-          <section className="answer-content" aria-busy={active}>
+          {thinking && <ThinkingPanel
+            key={`${runId ?? exchange.id}:${openThinking}`} text={thinking} open={openThinking} />}
+          <section className="answer-content" aria-busy={active || finishing}>
+            {isStreaming && !failed && <div className="answer-playback-actions">
+              <button type="button" className="answer-skip" onClick={skipToEnd}>立即显示全部</button>
+            </div>}
             {failed ? (
               <div className="answer-error" role="status">
                 <p>{error ?? '回答生成失败，请重试。'}</p>
@@ -154,6 +180,9 @@ export function ExchangeView({
                   取消本次发送
                 </button>}
               </div>
+            ) : running || finishing ? (
+              visibleText ? <p className="streaming-answer">{visibleText}</p>
+                : <div className="answer-placeholder" aria-hidden="true"><span /><span /></div>
             ) : answer ? (
               answer.kind === 'conversation' ? (
                 <div className="space-y-2">
@@ -193,8 +222,6 @@ export function ExchangeView({
                   </div>
                 )}
               </>
-            ) : running ? (
-              <StreamingReply key={runId ?? exchange.id} text={snapshot?.text ?? text ?? ''} restoredLength={snapshot?.restoredLength ?? 0} active={active} />
             ) : text ? <p className="streaming-answer">{text}</p> : <p>回答暂不可用。</p>}
           </section>
           {(Boolean(trace?.length) || completedAnswer) && (

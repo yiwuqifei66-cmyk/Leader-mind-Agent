@@ -28,8 +28,9 @@ export function replySections(answer: DisplayAnswer) {
 
 export function formatReplyForCopy(answer: DisplayAnswer): string {
   if (answer.deliverable) return answer.deliverable.text
-  if (answer.kind === 'conversation') return answer.steps.join('\n\n')
-  const lines = [answer.title, ...answer.steps.map((step, index) => `${index + 1}. ${step}`)]
+  const { steps } = replySections(answer)
+  if (answer.kind === 'conversation') return steps.join('\n\n')
+  const lines = [answer.title, ...steps.map((step, index) => `${index + 1}. ${step}`)]
   if (answer.followUp) lines.push('', '还需确认', answer.followUp)
   return lines.join('\n')
 }

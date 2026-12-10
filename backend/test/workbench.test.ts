@@ -98,7 +98,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
       const request = JSON.parse(String(init?.body))
       assert.equal(request.model, id)
       assert.equal(request.text.format.type, 'json_schema')
-      assert.equal(request.stream, false)
+      assert.equal(request.stream, true)
       const { schema } = request.text.format
       const fields = Object.keys(schema.properties)
       calls.push({ modelId: id, fields })
@@ -531,12 +531,15 @@ test('SSE reconnect sends the stored text snapshot and never reruns the Agent', 
   let streamCount = 0
   let attempts = 0
   const agent: AgentAdapter = {
-    async generate(_input, onDelta) {
+    async generate(_input, onDelta, _signal, _onPhase, onThinking) {
       attempts += 1
       await firstDelta.promise
+      onThinking?.('起始思考')
       onDelta('第一段')
       firstDeltaSent.resolve()
       await finish.promise
+      onThinking?.('续'.repeat(8_000))
+      onThinking?.('超出上限')
       onDelta('第二段')
       return { kind: 'insufficient', title: '资料待补', steps: ['参考步骤'], referenceIds: [] }
     },
@@ -566,18 +569,29 @@ test('SSE reconnect sends the stored text snapshot and never reruns the Agent', 
     assert.equal(beforeReconnect.status, 'running')
     assert.equal(beforeReconnect.sequence, 1)
     assert.equal(beforeReconnect.text, '第一段')
+    assert.equal(beforeReconnect.thinking, '起始思考')
+    assert.equal(beforeReconnect.thinkingSequence, 1)
 
     const resumed = subscribe()
     await waitForHeaders(await opened[1]!.promise)
     finish.resolve()
-    const [snapshot, delta, terminal] = readEvents((await resumed).body)
+    const [snapshot, thinking, delta, terminal] = readEvents((await resumed).body)
     assert.equal(snapshot?.event, 'snapshot')
     assert.equal(snapshot?.data.sequence, 1)
     assert.equal(snapshot?.data.text, '第一段')
+    assert.equal(snapshot?.data.thinking, '起始思考')
+    assert.equal(snapshot?.data.thinkingSequence, 1)
+    assert.deepEqual(thinking, { event: 'thinking', data: { sequence: 2, text: '续'.repeat(7_996) } })
     assert.deepEqual(delta, { event: 'delta', data: { sequence: 2, text: '第二段' } })
     assert.equal(terminal?.event, 'final')
     assert.equal(terminal?.data.sequence, 3)
     assert.equal(terminal?.data.text, '第一段第二段')
+    const completeThinking = '起始思考' + '续'.repeat(7_996)
+    assert.equal(terminal?.data.thinking, completeThinking)
+    const history = await app.inject({ url: `/api/conversations/${conversationId}`, headers: { cookie } })
+    const historicRun = history.json<Conversation>().exchanges[0]?.run
+    assert.equal(historicRun?.thinking, completeThinking)
+    assert.doesNotMatch(JSON.stringify(historicRun?.answer), /起始思考|超出上限/u)
     assert.equal((await getRun(app, cookie, runId)).status, 'completed')
     assert.equal(attempts, 1)
   } finally {
@@ -621,15 +635,17 @@ test('conversation reads the latest retries and attachment metadata in four quer
   assert.ok(!JSON.stringify(conversation).includes(unbound.attachmentId))
 })
 
-test('run text writes once per interval and once at completion while retaining delta sequence', async (t) => {
+test('run text and thinking write once per interval and once at completion while retaining delta sequence', async (t) => {
   const db = openDatabase(':memory:')
   const sent = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
   const write = Promise.withResolvers<void>()
-  const app = createApp({ db, agent: { async generate(_input, onDelta) {
+  const app = createApp({ db, agent: { async generate(_input, onDelta, _signal, _onPhase, onThinking) {
+    onThinking?.('推理第一段')
     for (let chunk = 0; chunk < 50; chunk += 1) onDelta('甲')
     sent.resolve()
     await finish.promise
+    onThinking?.('推理第二段')
     for (let chunk = 0; chunk < 50; chunk += 1) onDelta('乙')
     return { kind: 'insufficient', title: '待补', steps: [], referenceIds: [] }
   } } })
@@ -647,12 +663,17 @@ test('run text writes once per interval and once at completion while retaining d
   const running = await getRun(app, cookie, runId)
   assert.equal(running.text, '甲'.repeat(50))
   assert.equal(running.sequence, 50)
+  assert.equal(running.thinking, '推理第一段')
+  const readThinking = () => db.prepare('SELECT thinking FROM runs WHERE id = ?').get(runId)?.thinking
   await write.promise
+  assert.equal(readThinking(), '推理第一段')
   assert.equal(writes.mock.callCount(), 1)
   finish.resolve()
   const final = await untilFinished(app, cookie, runId)
   assert.equal(writes.mock.callCount(), 2)
   assert.equal(final.sequence, 101)
+  assert.equal(readThinking(), '推理第一段推理第二段')
+  assert.equal(final.thinking, readThinking())
   const persisted = db.prepare('SELECT text, sequence FROM runs WHERE id = ?').get(runId)
   assert.equal(persisted?.text, '甲'.repeat(50) + '乙'.repeat(50))
   assert.equal(persisted?.sequence, final.sequence)
@@ -664,7 +685,8 @@ for (const ending of ['failure', 'shutdown']) {
     const db = openDatabase(':memory:')
     const sent = Promise.withResolvers<void>()
     const end = Promise.withResolvers<void>()
-    const app = createApp({ db, agent: { async generate(_input, onDelta) {
+    const app = createApp({ db, agent: { async generate(_input, onDelta, _signal, _onPhase, onThinking) {
+      onThinking?.('待刷盘的思考')
       onDelta('未刷盘')
       onDelta('也应保留')
       sent.resolve()
@@ -680,9 +702,10 @@ for (const ending of ['failure', 'shutdown']) {
       end.resolve()
       await untilFinished(app, cookie, runId)
     }
-    const row = db.prepare('SELECT status, text, sequence FROM runs WHERE id = ?').get(runId)
+    const row = db.prepare('SELECT status, text, sequence, thinking FROM runs WHERE id = ?').get(runId)
     assert.equal(row?.status, 'failed')
     assert.equal(row?.text, '未刷盘也应保留')
+    assert.equal(row?.thinking, '待刷盘的思考')
     assert.equal(row?.sequence, 3)
   })
 }
@@ -919,4 +942,22 @@ test('internal retrieval requires the Agent token and a live run, and publishes 
     await app.close()
     db.close()
   }
+})
+
+test('existing SQLite runs migrate with empty thinking and keep their original data', (t) => {
+  const db = openDatabase(':memory:')
+  t.after(() => db.close())
+  const store = new WorkbenchStore(db)
+  const owner = 'legacy-owner'
+  const id = randomUUID()
+  db.prepare('INSERT INTO sessions(id) VALUES (?)').run(owner)
+  store.createConversation(owner, id, false)
+  const { runId } = store.submit(owner, id, randomUUID(), '历史问题').submission
+  store.append(runId, '已有正文')
+  db.exec('ALTER TABLE runs DROP COLUMN thinking')
+  const migrated = new WorkbenchStore(db)
+  assert.equal(migrated.ownedRun(owner, runId).text, '已有正文')
+  assert.equal(Object.hasOwn(migrated.ownedRun(owner, runId), 'thinking'), false)
+  migrated.append(runId, '', 0, '迁移后的思考')
+  assert.equal(new WorkbenchStore(db).ownedRun(owner, runId).thinking, '迁移后的思考')
 })
