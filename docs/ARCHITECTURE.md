@@ -1,0 +1,51 @@
+# 架构与契约地图（ARCHITECTURE）
+
+> 面向快速定位与防黑盒排查的全栈地图；完整接口字段见 [BACKEND_API.md](BACKEND_API.md) 与 [PERSONAL_WORKBENCH_API.md](PERSONAL_WORKBENCH_API.md)，本机详细 Agent 流程图见本机忽略的 `docs/AGENT_ARCHITECTURE.local.md`。
+
+## 1. 技术栈与运行命令
+- **前端**：React 19 + TypeScript 5.9 + Vite 8 + Tailwind CSS v4 + `lucide-react`（默认端口 `5173`，`/api` 代理到后端 `3001`）
+- **后端**：Node.js 24 + Fastify + TypeScript + 原生 `node:sqlite`（SQLite WAL + FTS5，默认端口 `3001`）
+- **Agent 与模型**：与后端同进程运行；支持 `local-rules` 确定性规则、DeepSeek Responses API（`deepseek-flash` / `deepseek-v4-pro`）及 OpenAI 兼容接口（配置位于 `.data/model.env`）
+- **常用开发与验收命令**：
+  - 启动：`npm run dev`（或先 `npm run knowledge:seed` 导入示例资料）
+  - 四项必跑检查：`npm run check`、`npm run build`、`npm test`、`node --import tsx --test frontend/test/decision-workbench.test.ts`
+  - 业务十题实机回归：`node scripts/evaluate-business.mjs --base http://127.0.0.1:5173 --model local-rules`（可加 `--alternate` 或 `--model deepseek-flash`）
+  - 设置账号角色：`npm run account:set-role -- <username> <leader|member>`
+
+## 2. 目录与核心文件分工
+| 文件 | 职责 |
+| --- | --- |
+| `backend/src/server.ts` / `app.ts` | 服务启动、环境变量读取、Fastify 路由、Cookie/CSRF 同源校验、SSE 流管理 |
+| `backend/src/account-auth.ts` | 账号注册/登录/登出、scrypt 密码哈希、`leader`/`member` 角色解析、双维度防 DoS 限流 |
+| `backend/src/contracts.ts` | 前后端共享的数据结构、错误码（`RequestError`）与 Agent 输入/输出契约 |
+| `backend/src/database.ts` / `workbench-store.ts` | SQLite 初始化、安全写事务（`writeTransaction`）、会话/消息/运行/附件配额/反馈与级联删除 |
+| `backend/src/run-service.ts` | 任务调度、45s 超时与中止、流式写库节流缓冲、SSE 事件推送与断线快照恢复 |
+| `backend/src/knowledge.ts` / `team-knowledge.ts` | SQLite FTS5 全文检索、范围过滤、版本化引用与撤回；外挂只读团队快照内存缓存 |
+| `backend/src/personal-knowledge.ts` / `leader-scripts.ts` | 个人 `.md`/`.txt` 导入与隔离检索；Leader 话术草稿提炼、编辑、个人/团队发布与撤回 |
+| `backend/src/personal-memory.ts` | 个人记忆后台队列、原文引证校验、自动/手动提炼与来源失效挂起 |
+| `backend/src/agent/` | 教务 Agent 核心：`index.ts`（总入口）、`context.ts`（意图/条件抽取）、`loop.ts`（最多 3 轮目录优先循环）、`retrieval.ts`/`evidence.ts`/`answer.ts`/`compose.ts`（固定业务确定性链路与润色）、`personal-memory.ts`、`memory-extraction.ts` |
+| `frontend/src/AccountGate.tsx` / `App.tsx` | 登录门控与工作台主壳（三栏布局、对话/知识库/记忆页面切换、各类弹窗） |
+| `frontend/src/useWorkbench.ts` / `workbenchApi.ts` | 会话状态机、SSE 订阅与断线恢复、删除对话清理、同源 API 请求封装 |
+| `frontend/src/ExchangeView.tsx` / `useStreamingText.ts` | 办理卡片三段式展示（结论 / 可交付正文 / 底部资料说明）与局部 `requestAnimationFrame` 流式渲染 |
+| `frontend/src/KnowledgeWorkspace.tsx` / `LeaderScriptDialog.tsx` / `MemoryWorkspace.tsx` | 知识库搜索上传、Leader 话术沉淀与团队撤回、个人长期记忆管理界面 |
+
+## 3. 核心请求主链路
+- **问答主链路**：
+  `前端 App / useWorkbench` → `POST /api/conversations/:id/messages`（鉴权 + CSRF + 入库创建 Run） → `RunService.execute()`（拉取历史与主题相关个人记忆） → `createAcademicAgent()`（附件读取 → 上下文抽取 → 固定业务确定性链路 **或** 最多 3 轮 `runKnowledgeLoop`） → 引用二次核验 + 记忆归因校验 → 节流刷盘并推送 SSE (`trace` / `delta` / `final` / `failed`) → `ExchangeView` 渲染与 `ReferenceDrawer` 原文预览
+- **话术沉淀主链路**：
+  `知识库粘贴 / 对话候选经验` → `POST /api/knowledge/scripts/extract`（模型/本地模板提炼私有草稿） → `PATCH /api/knowledge/scripts/drafts/:id` → `POST /api/knowledge/scripts/drafts/:id/publish`（`personal` 全员 / `team` 仅 `leader`） → 渲染标准 Markdown 写入 `knowledge_documents (category='leader_script')` + FTS5 索引
+- **删除对话主链路**：
+  `ConversationHistory 「···」→ 确认弹窗` → `DELETE /api/conversations/:id` → 校验账号归属 → `RunService.cancelConversation()` 中止活跃运行并关闭 SSE → 单事务按外键逆序清理 `feedback / run_references / runs / messages / attachments / conversations` + 清理未完成记忆任务
+
+## 4. 核心数据模型 / 字段契约
+- **账号与会话**（`backend/src/account-auth.ts`）：`workbench_accounts(id, username, owner_id, role ['leader'|'member'])`、`workbench_account_sessions(digest, account_id, expires_at)`；所有私有数据以 `owner_id`（`sessions.id`）隔离。
+- **结构化答复三段式**（`backend/src/contracts.ts`）：`Answer` 包含独立的 `conclusion`（首行结论）、`deliverable`（可复制正文，支持 `checklist` / `parent_message` 等）和 `notices`（底部资料说明，**严禁混入正文或剪贴板**）。
+- **知识文档与话术草稿**（`backend/src/knowledge.ts`、`leader-scripts.ts`）：`knowledge_documents` 含 `owner_session`（`NULL` 为团队共享）、`category`（`policy` | `leader_script`）、`version`、`active`、`withdrawn`；`leader_script_drafts` 保存未发布草稿，确认前不入索引。
+- **核心输出护栏**（`backend/test/output-mode-guardrails.test.ts`）：`checklist`、`parent_message`、`trial_rule`、`needs_more_info`、`insufficient`、`needs_verification` 走确定性交付，仅普通有据 `method` 问答允许模型润色；**任何改动不得删减护栏断言**。
+
+## 5. 排错入口速查
+- **401/403/429 登录、角色或反代跨源报错**：查 [account-auth.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/account-auth.ts)、[app.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/app.ts)（确认 `WORKBENCH_TRUST_PROXY` 与 `WORKBENCH_LEADER_USERNAMES`）。
+- **搜不到资料、引用空壳或团队快照异常**：查 [knowledge.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/knowledge.ts) 与 [team-knowledge.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/team-knowledge.ts)。
+- **答复跑偏、模型 502/超时或工具循环异常**：查 [loop.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/loop.ts)、[index.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/index.ts)、[deepseek-model.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/deepseek-model.ts)。
+- **流式断线、重试错位或删除后残留**：查 [run-service.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/run-service.ts)、[workbench-store.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/workbench-store.ts) 与 [useWorkbench.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/useWorkbench.ts)。
+- **记忆未生效或提炼失败**：查 [personal-memory.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/personal-memory.ts)、[memory-extraction.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/memory-extraction.ts) 与 [agent/personal-memory.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/personal-memory.ts)。
