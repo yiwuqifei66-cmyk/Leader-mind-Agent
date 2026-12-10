@@ -349,7 +349,7 @@ async function waitForHeaders(response: ServerResponse) {
   assert.equal(response.headersSent, true)
 }
 
-test('deletes an owned conversation with its retry chain, references, feedback and attachments', async (t) => {
+test('deletes an owned conversation with its retry chain, references and attachments while retaining feedback', async (t) => {
   const db = openDatabase(':memory:')
   const app = createApp({ db, accountLogin: true, chunkDelay: 0, attachmentLimits: { ownerBytes: 8 } })
   t.after(async () => { await app.close(); db.close() })
@@ -432,9 +432,10 @@ test('deletes an owned conversation with its retry chain, references, feedback a
   const repeated = await app.inject({ method: 'DELETE', url, headers: { cookie } })
   assert.equal(repeated.statusCode, 404)
   assert.equal(repeated.json().error.code, 'NOT_FOUND')
-  for (const table of ['messages', 'runs', 'run_references', 'feedback', 'attachments']) {
+  for (const table of ['messages', 'runs', 'run_references', 'attachments']) {
     assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count, 0, table)
   }
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM feedback').get()?.count, 1)
   const { items } = (await app.inject({ url: '/api/memory/items', headers: { cookie } })).json()
   assert.equal(items.find((item: { id: string }) => item.id === remembered.json().id)?.status, 'suspended')
   assert.equal(db.prepare('SELECT status FROM leader_script_drafts WHERE id = ?').get(scriptId)?.status, 'published')

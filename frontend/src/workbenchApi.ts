@@ -97,6 +97,22 @@ export type Run = {
 };
 
 export type ConversationSummary = { id: string; title: string; updatedAt: string; temporary?: boolean };
+export type FeedbackCategory = "wrong_answer" | "missing_knowledge" | "bad_copy" | "want_file" | "other";
+type FeedbackInput = {
+  content: string;
+  category?: FeedbackCategory;
+  conversationId?: string;
+  messageId?: string;
+  answerId?: string;
+};
+export type FeedbackItem = Omit<FeedbackInput, "category"> & {
+  id: string;
+  category: FeedbackCategory;
+  authorUsername: string;
+  authorAccountId?: string;
+  createdAt: string;
+  updatedAt: string;
+};
 export type AttachmentInfo = { attachmentId: string; name: string; mediaType: string; size: number };
 export type ConversationDetail = ConversationSummary & {
   exchanges: { id: string; question: string; run: Run; attachment?: AttachmentInfo }[];
@@ -121,7 +137,7 @@ export class WorkbenchRequestError extends Error {
   }
 }
 
-export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function checkedResponse(path: string, init?: RequestInit): Promise<Response> {
   const account = path.startsWith("/api/auth/") ? undefined : requestAccount;
   const headers = new Headers(init?.headers);
   if (account) headers.set("X-Workbench-Account", account);
@@ -133,6 +149,11 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new WorkbenchRequestError(body?.error?.code, body?.error?.message || "工作台服务暂时无法响应，请稍后重试。");
   }
+  return response;
+}
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await checkedResponse(path, init);
   if (response.status === 204) return undefined as T;
   return await response.json() as T;
 }
@@ -219,6 +240,29 @@ export function getCitationPreview(citation: Pick<ServerCitation, "documentId" |
 
 export function sendFeedback(messageId: string, reason: string) {
   return post<{ feedbackId: string }>(`/api/messages/${encodeURIComponent(messageId)}/feedback`, { reason });
+}
+
+export function getFeedback(signal?: AbortSignal) {
+  return request<{ items: FeedbackItem[] }>("/api/feedback", { signal, cache: "no-store" });
+}
+
+export function createFeedback(payload: FeedbackInput) {
+  return post<{ item: FeedbackItem }>("/api/feedback", payload);
+}
+
+export async function downloadFeedback(format: "markdown" | "csv") {
+  const account = requestAccount;
+  const response = await checkedResponse(`/api/feedback/export?format=${format}`, { cache: "no-store" });
+  const blob = await response.blob();
+  if (account !== requestAccount) return;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = format === "csv" ? "trial-feedback.csv" : "trial-feedback.md";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function errorMessage(error: unknown): string {

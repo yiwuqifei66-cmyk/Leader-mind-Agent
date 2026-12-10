@@ -32,6 +32,9 @@
 | `POST /api/runs/:id/retry` | 重试对话中任意一条提问的最新失败运行。同一对话空闲时可受理。成功返回 `202`、原 `messageId` 与新 `runId`。同一运行上的重复重试返回已有结果。 |
 | `GET /api/knowledge/:id/preview?version=…&passageId=…` | 返回该片段的 `documentId`、`version`、`passageId`、`title`、`section`、`status`、`category`、`source`、`text`。路径中的 `id` 是资料 ID。 |
 | `POST /api/messages/:id/feedback` | 路径中的 `id` 使用 `run.answer.id`。传 `{"reason":"…"}`，返回 `{"feedbackId":"…"}`。再次提交同一回答的反馈会更新内容。 |
+| `GET /api/feedback` | 返回本人反馈 `{ items }`，按创建时间倒序。 |
+| `POST /api/feedback` | 提交试用反馈，成功返回 `201` 和 `{ item }`。 |
+| `GET /api/feedback/export` | 下载本人反馈，`format=markdown`（默认）或 `format=csv`。 |
 
 注册与登录成功时返回同样的账号状态。角色为 `member` 或 `leader`。自助注册固定创建 `member`，角色以服务端账号记录为准。工作台启动时，`WORKBENCH_LEADER_USERNAMES` 中逗号分隔的小写用户名会绑定到已注册的账号，绑定账号登录和鉴权时的有效角色为 `leader`。请先注册并确认账号归属，再配置名单并重启。名单包含未注册账号时启动会报错，防止名单预先为可自助注册的用户名授予权限。名单不写入账号记录，移除名单项并重启后恢复数据库中设置的角色。
 
@@ -65,6 +68,20 @@ HTTP 错误返回 `{"error":{"code":"…","message":"…"}}`，分别提供可�
 - `MODEL_UNAVAILABLE`（409）表示选择的模型或原消息所用的模型当前不可用。
 - `RUN_ACTIVE`（409）表示该对话已有生成中的回复。
 - `NOT_RETRYABLE`（409）表示该运行当前不能重试。
+
+## 试用反馈
+
+三个 `/api/feedback` 接口都使用当前登录账号的会话归属。在匿名测试模式下使用当前本机会话。缺少有效登录或会话时返回 `401`。所有账号角色都只能查看和导出本人反馈。
+
+提交正文示例 `{"content":"请补充适用校区。","category":"missing_knowledge"}`。`content` 去掉首尾空白后须为 1–2000 字符。`category` 可选，默认为 `other`。可选分类有 `wrong_answer`（答错了）、`missing_knowledge`（缺资料）、`bad_copy`（文案不好用）、`want_file`（想要文件）和 `other`（其他）。
+
+可附带 UUID 格式的 `conversationId`、`messageId`、`answerId`。所有关联都须属于当前会话，且同时传入时须相互匹配。非法参数返回 `400`，不存在、无权访问或相互不匹配的关联返回 `404`。同一会话对同一答复已有反馈时，新建接口返回 `409`。答复卡片纠错接口可更新已有记录。
+
+反馈条目包含 `id`、`content`、`category`、`authorUsername`、`createdAt`、`updatedAt`，以及可选的 `authorAccountId` 和关联 ID。答复卡片纠错和试用反馈共用 SQLite 的 `feedback` 表，按 `session_id` 查找本人记录，同一会话的每个答复最多对应一条反馈。旧纠错记录升级时通过运行与对话补齐归属，使用原更新时间作为创建时间。对话、消息和答复 ID 作为关联信息保存在反馈中，删除来源对话后仍可查看和导出该反馈。
+
+导出格式为 `markdown` 或 `csv`，非法格式返回 `400`。响应分别使用 `text/markdown; charset=utf-8` 或 `text/csv; charset=utf-8`，以附件 `trial-feedback.md` 或 `trial-feedback.csv` 下载。CSV 包含 UTF-8 BOM 和公式注入防护。
+
+运维可在使用同一 `WORKBENCH_DB_PATH` 的本机执行 `npm run feedback:export -- [markdown|csv]`，默认导出 Markdown。重定向到文件时可用 `npm run --silent feedback:export -- csv`，使 stdout 只包含导出正文。全量汇总仅通过本机 CLI 提供。
 
 ## 运行结果与 SSE
 
@@ -220,7 +237,7 @@ Agent 核对每个编号和完整原文后才发送文本，并汇总实际使�
 
 ## 会话附件
 
-删除对话会中止活跃运行、关闭对应 SSE 流，并在同一事务内清理运行、引用、反馈、消息与附件。附件配额随事务提交立即释放。未完成的记忆提炼任务会被清理，已有记忆沿用来源有效性校验，来源失效时进入待复核状态。已保存的话术草稿和知识资料继续保留。
+删除对话会中止活跃运行、关闭对应 SSE 流，并在同一事务内清理运行、引用、消息与附件。附件配额随事务提交立即释放。未完成的记忆提炼任务会被清理，已有记忆沿用来源有效性校验，来源失效时进入待复核状态。已提交的反馈、已保存的话术草稿和知识资料继续保留。
 
 `POST /api/conversations/:id/attachments?fileName=…` 接收 `application/octet-stream` 文件字节，返回 `{attachmentId,name,mediaType,size}`。每条消息可选传一个 `attachmentId`，有附件时 `question` 可以省略或为空。带附件的历史消息增加 `attachment` 描述。同一发送编号重复提交时沿用原问题、附件和模型。重试复用原附件和模型。
 

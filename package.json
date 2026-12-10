@@ -13,6 +13,7 @@
     "build": "npm run build --workspaces",
     "test": "npm run test -w @leader/backend",
     "account:set-role": "node --import tsx backend/src/set-account-role.ts",
+    "feedback:export": "node --import tsx backend/src/export-feedback.ts",
     "knowledge:import": "npm run knowledge:import -w @leader/backend --",
     "knowledge:seed": "npm run knowledge:seed -w @leader/backend"
   },

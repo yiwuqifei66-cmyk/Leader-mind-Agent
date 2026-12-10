@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { isSocialAnswer, RequestError } from './contracts.js'
 import type {
   AgentInput, Answer, ApiError, AttachmentInfo, AttachmentInput, AttachmentMediaType, Conversation, ConversationSummary,
-  PassageKey, Run, RunTraceStep, Submission, TracePhase,
+  FeedbackItem, PassageKey, Run, RunTraceStep, Submission, TracePhase,
 } from './contracts.js'
 import { writeTransaction } from './database.js'
 
@@ -18,6 +18,43 @@ type ModelSelection = { requested?: string; resolve: (requested?: string, mediaT
 const runWithModel = 'SELECT runs.*, messages.model_id FROM runs JOIN messages ON messages.id = runs.message_id'
 const attachmentFields = 'attachments.id AS attachmentId, name, media_type AS mediaType, length(bytes) AS size'
 const attachmentLifetime = 24 * 60 * 60 * 1000
+type FeedbackActor = Partial<Pick<FeedbackItem, 'authorAccountId' | 'authorUsername'>>
+type FeedbackLinks = Pick<FeedbackItem, 'conversationId' | 'messageId' | 'answerId'>
+type FeedbackInput = Pick<FeedbackItem, 'content' | 'category'> & FeedbackActor & FeedbackLinks & { sessionId: string }
+type FeedbackRow = Omit<FeedbackItem, keyof FeedbackLinks | 'authorAccountId'> & {
+  [Key in keyof FeedbackLinks | 'authorAccountId']-?: string | null
+}
+const feedbackColumns = `id, reason AS content, category, author_username AS authorUsername,
+  created_at AS createdAt, updated_at AS updatedAt, conversation_id AS conversationId,
+  message_id AS messageId, answer_id AS answerId, author_account_id AS authorAccountId`
+const feedbackInsert = `INSERT INTO feedback (id, session_id, author_account_id, author_username, category,
+  reason, conversation_id, message_id, answer_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+function createFeedbackTable(table: 'feedback' | 'feedback_migrating'): string {
+  return `CREATE TABLE ${table} (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    author_account_id TEXT,
+    author_username TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'other' CHECK (category IN ('wrong_answer', 'missing_knowledge', 'bad_copy', 'want_file', 'other')),
+    reason TEXT NOT NULL,
+    conversation_id TEXT,
+    message_id TEXT,
+    answer_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`
+}
+
+function toFeedback({ conversationId, messageId, answerId, authorAccountId, ...item }: FeedbackRow): FeedbackItem {
+  return {
+    ...item,
+    ...(conversationId === null ? {} : { conversationId }),
+    ...(messageId === null ? {} : { messageId }),
+    ...(answerId === null ? {} : { answerId }),
+    ...(authorAccountId === null ? {} : { authorAccountId }),
+  }
+}
 
 export type AttachmentLimits = { ownerBytes?: number; conversationCount?: number }
 
@@ -101,12 +138,6 @@ export class WorkbenchStore {
       );
       CREATE INDEX IF NOT EXISTS run_references_preview
         ON run_references(document_id, version, passage_id) WHERE published = 1;
-      CREATE TABLE IF NOT EXISTS feedback (
-        id TEXT PRIMARY KEY NOT NULL,
-        answer_id TEXT UNIQUE NOT NULL REFERENCES runs(answer_id),
-        reason TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
     `)
     this.transaction(() => {
       if (!this.db.prepare('PRAGMA table_info(conversations)').all().some(({ name }) => name === 'temporary')) {
@@ -126,6 +157,26 @@ export class WorkbenchStore {
       if (!runColumns.some(({ name }) => name === 'trace')) {
         this.db.exec('ALTER TABLE runs ADD COLUMN trace TEXT')
       }
+      const feedbackTable = this.db.prepare('PRAGMA table_info(feedback)').all()
+      if (!feedbackTable.length) {
+        this.db.exec(createFeedbackTable('feedback'))
+      } else if (!feedbackTable.some(({ name }) => name === 'session_id')) {
+        this.db.exec(`
+          ${createFeedbackTable('feedback_migrating')};
+          INSERT INTO feedback_migrating (id, session_id, category, reason, conversation_id, message_id, answer_id, created_at, updated_at)
+          SELECT feedback.id, conversations.session_id, 'wrong_answer', feedback.reason,
+            runs.conversation_id, runs.message_id, feedback.answer_id, feedback.updated_at, feedback.updated_at
+          FROM feedback JOIN runs ON runs.answer_id = feedback.answer_id
+          JOIN conversations ON conversations.id = runs.conversation_id
+          ORDER BY feedback.rowid;
+          DROP TABLE feedback;
+          ALTER TABLE feedback_migrating RENAME TO feedback;
+        `)
+      }
+      this.db.exec(`
+        CREATE INDEX IF NOT EXISTS feedback_session_created ON feedback(session_id, created_at DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS feedback_session_answer ON feedback(session_id, answer_id) WHERE answer_id IS NOT NULL;
+      `)
     })
   }
 
@@ -158,8 +209,6 @@ export class WorkbenchStore {
   deleteConversation(sessionId: string, id: string, cleanupMemory?: () => void): void {
     this.transaction(() => {
       this.requireConversation(sessionId, id)
-      this.db.prepare(`DELETE FROM feedback WHERE answer_id IN (
-        SELECT answer_id FROM runs WHERE conversation_id = ? AND answer_id IS NOT NULL)`).run(id)
       this.db.prepare('DELETE FROM run_references WHERE run_id IN (SELECT id FROM runs WHERE conversation_id = ?)').run(id)
       this.db.prepare('UPDATE runs SET retry_of = NULL WHERE conversation_id = ?').run(id)
       this.db.prepare('DELETE FROM runs WHERE conversation_id = ?').run(id)
@@ -404,12 +453,67 @@ export class WorkbenchStore {
       AND refs.version = ? AND refs.passage_id = ?`).get(sessionId, passage.documentId, passage.version, passage.passageId))
   }
 
-  saveFeedback(sessionId: string, answerId: string, reason: string): { feedbackId: string } {
-    if (!this.db.prepare(`SELECT 1 FROM runs JOIN conversations ON conversations.id = runs.conversation_id
-      WHERE runs.answer_id = ? AND conversations.session_id = ?`).get(answerId, sessionId)) throw notFound()
-    return this.db.prepare(`INSERT INTO feedback (id, answer_id, reason, updated_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT (answer_id) DO UPDATE SET reason = excluded.reason, updated_at = excluded.updated_at RETURNING id AS feedbackId`)
-      .get(randomUUID(), answerId, reason, new Date().toISOString()) as { feedbackId: string }
+  saveFeedback(sessionId: string, answerId: string, reason: string, actor: FeedbackActor = {}): { feedbackId: string } {
+    return this.transaction(() => {
+      const { conversationId, messageId } = this.feedbackAnswer(sessionId, answerId)
+      const now = new Date().toISOString()
+      return this.db.prepare(`${feedbackInsert}
+        ON CONFLICT (session_id, answer_id) WHERE answer_id IS NOT NULL DO UPDATE SET
+          reason = excluded.reason, category = excluded.category, updated_at = excluded.updated_at,
+          conversation_id = excluded.conversation_id, message_id = excluded.message_id,
+          author_account_id = COALESCE(excluded.author_account_id, feedback.author_account_id),
+          author_username = COALESCE(NULLIF(excluded.author_username, ''), feedback.author_username)
+        RETURNING id AS feedbackId`)
+        .get(randomUUID(), sessionId, actor.authorAccountId ?? null, actor.authorUsername ?? '', 'wrong_answer',
+          reason, conversationId, messageId, answerId, now, now) as { feedbackId: string }
+    })
+  }
+
+  createFeedback(input: FeedbackInput): FeedbackItem {
+    return this.transaction(() => {
+      const { sessionId, authorAccountId, authorUsername, category, content, answerId } = input
+      let { conversationId, messageId } = input
+      if (conversationId !== undefined) this.requireConversation(sessionId, conversationId)
+      if (answerId !== undefined) {
+        const answer = this.feedbackAnswer(sessionId, answerId)
+        if ((conversationId !== undefined && conversationId !== answer.conversationId)
+          || (messageId !== undefined && messageId !== answer.messageId)) throw notFound()
+        conversationId = answer.conversationId
+        messageId = answer.messageId
+      } else if (messageId !== undefined) {
+        const message = this.db.prepare(`SELECT messages.conversation_id AS conversationId FROM messages
+          JOIN conversations ON conversations.id = messages.conversation_id
+          WHERE messages.id = ? AND conversations.session_id = ?`).get(messageId, sessionId) as { conversationId: string } | undefined
+        if (!message || (conversationId !== undefined && conversationId !== message.conversationId)) throw notFound()
+        conversationId = message.conversationId
+      }
+      const now = new Date().toISOString()
+      const row = this.db.prepare(`${feedbackInsert}
+        ON CONFLICT (session_id, answer_id) WHERE answer_id IS NOT NULL DO NOTHING
+        RETURNING ${feedbackColumns}`)
+        .get(randomUUID(), sessionId, authorAccountId ?? null, authorUsername ?? '', category,
+          content, conversationId ?? null, messageId ?? null, answerId ?? null, now, now) as FeedbackRow | undefined
+      if (!row) throw new RequestError(409, 'REQUEST_CONFLICT', '这条答复已有反馈。')
+      return toFeedback(row)
+    })
+  }
+
+  listFeedback(sessionId: string): FeedbackItem[] {
+    return (this.db.prepare(`SELECT ${feedbackColumns} FROM feedback WHERE session_id = ?
+      ORDER BY created_at DESC, rowid DESC`).all(sessionId) as FeedbackRow[]).map(toFeedback)
+  }
+
+  listAllFeedback(): FeedbackItem[] {
+    return (this.db.prepare(`SELECT ${feedbackColumns} FROM feedback
+      ORDER BY created_at DESC, rowid DESC`).all() as FeedbackRow[]).map(toFeedback)
+  }
+
+  private feedbackAnswer(sessionId: string, answerId: string): { conversationId: string; messageId: string } {
+    const answer = this.db.prepare(`SELECT runs.conversation_id AS conversationId, runs.message_id AS messageId
+      FROM runs JOIN conversations ON conversations.id = runs.conversation_id
+      WHERE runs.answer_id = ? AND conversations.session_id = ?`).get(answerId, sessionId)
+    if (!answer) throw notFound()
+    return answer as { conversationId: string; messageId: string }
   }
 
   private ensureIdle(conversationId: string): void {

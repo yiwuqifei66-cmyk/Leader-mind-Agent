@@ -7,9 +7,10 @@ import { AccountAuth, accountCookie, accountSessionSeconds, legacyCookie, sessio
 import type { ModelClient } from './agent/model-client.js'
 import { extractPersonalMemory } from './agent/memory-extraction.js'
 import { imageLimit, validateAttachment } from './attachment.js'
-import type { AgentAdapter, MemoryKind, Run, SearchConditions } from './contracts.js'
+import type { AgentAdapter, FeedbackCategory, MemoryKind, Run, SearchConditions } from './contracts.js'
 import { RequestError } from './contracts.js'
 import { openDatabase } from './database.js'
+import { feedbackCategoryLabels, formatFeedbackCsv, formatFeedbackMarkdown } from './feedback-export.js'
 import { capKnowledgeCatalog, KnowledgeStore } from './knowledge.js'
 import { LeaderScripts } from './leader-scripts.js'
 import { ModelCatalog } from './model-catalog.js'
@@ -159,6 +160,19 @@ export function createApp(options: AppOptions = {}) {
     const owner = accounts.legacyOwner(request.cookies[legacyCookie])
     if (!owner) throw notFound()
     return owner
+  }
+
+  function feedbackActor(request: FastifyRequest, legacyRoute = false) {
+    if (authenticationRequired) {
+      const { ownerId, user } = requireAccount(request)
+      return { sessionId: ownerId, authorAccountId: user.id, authorUsername: user.username }
+    }
+    const sessionId = accounts.legacyOwner(request.cookies[legacyCookie])
+    if (!sessionId) {
+      if (legacyRoute) throw notFound()
+      throw new RequestError(401, 'AUTH_REQUIRED', '请先建立工作台会话。')
+    }
+    return { sessionId, authorUsername: '本机会话' }
   }
 
   function accountState(request: FastifyRequest) {
@@ -538,9 +552,41 @@ export function createApp(options: AppOptions = {}) {
   app.post('/api/memory/jobs/:id/retry', (request, reply) => reply.code(202)
     .send(memory.retry(requireSession(request), routeId(request))))
 
-  app.post('/api/messages/:id/feedback', (request) => store.saveFeedback(
-    requireSession(request), routeId(request), requiredText(objectField(request.body, 'reason'), '反馈内容', 2_000),
-  ))
+  app.post('/api/messages/:id/feedback', (request) => {
+    const { sessionId, ...actor } = feedbackActor(request, true)
+    return store.saveFeedback(sessionId, routeId(request), requiredText(objectField(request.body, 'reason'), '反馈内容', 2_000), actor)
+  })
+
+  app.get('/api/feedback', (request) => ({ items: store.listFeedback(feedbackActor(request).sessionId) }))
+  app.post('/api/feedback', (request, reply) => {
+    const actor = feedbackActor(request)
+    const rawContent = objectField(request.body, 'content')
+    const content = requiredText(typeof rawContent === 'string' ? rawContent.trim() : rawContent, '反馈内容', 2_000)
+    const category = objectField(request.body, 'category')
+    if (category !== undefined && (typeof category !== 'string' || !Object.hasOwn(feedbackCategoryLabels, category))) {
+      throw badInput('反馈分类')
+    }
+    const conversationId = objectField(request.body, 'conversationId')
+    const messageId = objectField(request.body, 'messageId')
+    const answerId = objectField(request.body, 'answerId')
+    const item = store.createFeedback({
+      ...actor, content, category: (category as FeedbackCategory | undefined) ?? 'other',
+      ...(conversationId === undefined ? {} : { conversationId: uuid(conversationId, '对话编号') }),
+      ...(messageId === undefined ? {} : { messageId: uuid(messageId, '消息编号') }),
+      ...(answerId === undefined ? {} : { answerId: uuid(answerId, '答复编号') }),
+    })
+    return reply.code(201).send({ item })
+  })
+  app.get('/api/feedback/export', (request, reply) => {
+    const { sessionId } = feedbackActor(request)
+    const format = objectField(request.query, 'format')
+    if (format !== undefined && format !== 'markdown' && format !== 'csv') throw badInput('导出格式')
+    const items = store.listFeedback(sessionId)
+    const csv = format === 'csv'
+    return reply.type(csv ? 'text/csv; charset=utf-8' : 'text/markdown; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="trial-feedback.${csv ? 'csv' : 'md'}"`)
+      .send(csv ? formatFeedbackCsv(items) : formatFeedbackMarkdown(items, '本人反馈'))
+  })
 
   app.post('/internal/knowledge/search', (request) => {
     if (!agentToken) throw notFound()

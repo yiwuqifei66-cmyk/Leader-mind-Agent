@@ -10,6 +10,7 @@ import {
   CalendarClock,
   ClipboardCheck,
   LibraryBig,
+  MessageSquareWarning,
   PanelLeft,
   PanelRight,
   Paperclip,
@@ -34,6 +35,7 @@ import { PanelResizeHandle } from './PanelResizeHandle'
 import { PersonalCenter } from './PersonalCenter'
 import type { LeaderScriptInput, MemorySource } from './personalApi'
 import { ReferenceDrawer } from './ReferenceDrawer'
+import { TrialFeedbackWorkspace } from './TrialFeedbackWorkspace'
 import { DeleteConversationDialog, FeedbackDialog } from './WorkbenchDialogs'
 import { useWorkbench } from './useWorkbench'
 import type { DisplayAnswer } from './useWorkbench'
@@ -46,7 +48,7 @@ const conversationSidebarId = 'conversation-sidebar'
 const referencePanelId = 'reference-panel'
 const questionLimit = 6000
 const textFile = /\.(?:md|txt)$/iu
-const workspaceTitles = { chat: '对话', knowledge: '知识库', memory: '我的记忆' } as const
+const workspaceTitles = { chat: '对话', knowledge: '知识库', memory: '我的记忆', feedback: '试用反馈' } as const
 type WorkspacePage = keyof typeof workspaceTitles
 
 const exampleQuestions = [
@@ -414,7 +416,7 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
     } catch {
       return false
     }
-    setToast({ message: '反馈已提交' })
+    setToast({ message: '已记下，可在「试用反馈」里查看。' })
     setFeedbackMessageId((current) => current === feedbackMessageId ? null : current)
     return true
   }
@@ -482,6 +484,9 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
                 <button type="button" aria-current={page === 'memory' ? 'page' : undefined} onClick={() => openWorkspacePage('memory')}>
                   <Brain size={17} aria-hidden="true" />我的记忆
                 </button>
+                <button type="button" aria-current={page === 'feedback' ? 'page' : undefined} onClick={() => openWorkspacePage('feedback')}>
+                  <MessageSquareWarning size={17} aria-hidden="true" />试用反馈
+                </button>
               </nav>
             </div>
             <ConversationHistory
@@ -521,8 +526,10 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
           )}
           {page !== 'chat' && <main className="personal-workspace" ref={personalViewRef} tabIndex={-1} aria-labelledby="workspace-title">
             <div className="personal-workspace-content">
-              {page === 'knowledge' ? <KnowledgeWorkspace role={accountRole} /> : <MemoryWorkspace conversations={workbench.memoryConversations}
+              {page === 'knowledge' && <KnowledgeWorkspace role={accountRole} />}
+              {page === 'memory' && <MemoryWorkspace conversations={workbench.memoryConversations}
                 selectedId={selectedMemory} onOpenSource={openMemorySource} onMemoryChanged={workbench.invalidateMemory} />}
+              {page === 'feedback' && <TrialFeedbackWorkspace conversations={workbench.memoryConversations} />}
             </div>
           </main>}
           <main className="chat-view" ref={chatViewRef} aria-labelledby="workspace-title" hidden={page !== 'chat'}>

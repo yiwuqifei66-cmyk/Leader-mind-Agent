@@ -5,6 +5,19 @@ export type AnswerDeliverable = { kind: 'checklist' | 'parent_message' | 'steps'
 export type SearchConditions = { campus?: string; format?: 'online' | 'offline' }
 export type AccountRole = 'leader' | 'member'
 export type AccountUser = { id: string; username: string; role: AccountRole }
+export type FeedbackCategory = 'wrong_answer' | 'missing_knowledge' | 'bad_copy' | 'want_file' | 'other'
+export type FeedbackItem = {
+  id: string
+  content: string
+  category: FeedbackCategory
+  authorUsername: string
+  createdAt: string
+  updatedAt: string
+  conversationId?: string
+  messageId?: string
+  answerId?: string
+  authorAccountId?: string
+}
 export type KnowledgeCategory = 'policy' | 'leader_script'
 export type ScriptVisibility = 'personal' | 'team'
 export type LeaderScriptFields = {
