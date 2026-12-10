@@ -3,7 +3,7 @@ import { prepareContext } from './agent/context.js'
 import { createAcademicAgent } from './agent/index.js'
 import type { EvidenceRanker, SearchMatch } from './agent/retrieval.js'
 import { RequestError, validateResult } from './contracts.js'
-import type { AgentAdapter, Answer, Citation, Run, RunTraceStep, SearchConditions, TracePhase } from './contracts.js'
+import type { AgentAdapter, Answer, Citation, DownloadableFile, Run, RunTraceStep, SearchConditions, TracePhase } from './contracts.js'
 import type { KnowledgePassage, KnowledgeStore } from './knowledge.js'
 import type { ModelCatalog } from './model-catalog.js'
 import type { PersonalMemory } from './personal-memory.js'
@@ -36,10 +36,14 @@ export class RunService {
     private readonly memory: PersonalMemory,
     options: {
       agent?: AgentAdapter; models: ModelCatalog; chunkDelay?: number; rankEvidence?: EvidenceRanker
+      fileCatalog?: (owner: string) => DownloadableFile[]
+      downloadableFile?: (owner: string, documentId: string) => DownloadableFile | undefined
       onError: (error: unknown, runId: string) => void
     },
   ) {
     this.models = options.models
+    this.downloadableFile = options.downloadableFile
+    const { fileCatalog } = options
     this.agents = new Map(this.models.choices.map(({ id, client }) => [id, options.agent ?? createAcademicAgent({
       search: (runId, query, signal, conditions) => {
         signal.throwIfAborted()
@@ -58,11 +62,13 @@ export class RunService {
         signal.throwIfAborted()
         return this.verifyReferences(runId, referenceIds)
       },
+      fileCatalog: fileCatalog && ((runId) => fileCatalog(this.store.runOwner(runId, true).owner)),
       model: client, chunkDelay: options.chunkDelay, rankEvidence: options.rankEvidence,
     })]))
     this.onError = options.onError
   }
 
+  private readonly downloadableFile?: (owner: string, documentId: string) => DownloadableFile | undefined
   private readonly onError: (error: unknown, runId: string) => void
 
   search(runId: string, query: string, conditions?: SearchConditions): SearchMatch[] {
@@ -99,15 +105,34 @@ export class RunService {
     }
   }
 
+  private visibleFiles(owner: string, files: DownloadableFile[] | undefined, citations: Citation[]) {
+    if (!files?.length) return []
+    const cited = new Set(citations.map(({ documentId }) => documentId))
+    const ids = [...new Set(files.map(({ documentId }) => documentId))].filter((id) => cited.has(id))
+    return ids.slice(0, 5).flatMap((id) => {
+      const file = this.downloadableFile?.(owner, id)
+      return file ? [file] : []
+    })
+  }
+
+  private citationDownload(owner: string, citation: Citation): Citation {
+    const { downloadable: _downloadable, fileName: _fileName, ...cite } = citation
+    const file = this.downloadableFile?.(owner, cite.documentId)
+    return { ...cite, ...(file ? { downloadable: true } : {}),
+      ...(file?.source === 'attachment' ? { fileName: file.fileName } : {}) }
+  }
+
   visibleRun(run: Run, owner: string): Run {
     if (!run.answer) return this.withPendingText(run)
-    const { usedMemories, ...answer } = run.answer
+    const { usedMemories, files, ...answer } = run.answer
     const citations = answer.citations.flatMap((cite) => {
       const passage = this.knowledge.preview(cite.documentId, cite.version, cite.passageId, owner)
-      return passage ? [{ ...cite, category: passage.category ?? 'policy' as const }] : []
+      return passage ? [this.citationDownload(owner, { ...cite, category: passage.category ?? 'policy' })] : []
     })
     const current = usedMemories?.filter((item) => this.memory.stillCurrent(owner, item))
-    return { ...run, answer: { ...answer, citations, ...(current?.length ? { usedMemories: current } : {}) } }
+    const downloads = this.visibleFiles(owner, files, citations)
+    return { ...run, answer: { ...answer, citations, ...(downloads.length ? { files: downloads } : {}),
+      ...(current?.length ? { usedMemories: current } : {}) } }
   }
 
   subscribe(runId: string, listener: Listener): () => void {
@@ -226,7 +251,7 @@ export class RunService {
       validateResult(result)
 
       const { kind, title, steps, conclusion, deliverable, notices, followUp, referenceIds,
-        clarifications, excerpts, attachmentEvidence, usedMemoryIds, conversationMode } = result
+        clarifications, excerpts, attachmentEvidence, usedMemoryIds, conversationMode, files } = result
       const used = new Set(Array.isArray(usedMemoryIds) ? usedMemoryIds.slice(0, 5) : [])
       const usedMemories = personalMemory?.items.filter((item) => used.has(item.id) && this.memory.stillCurrent(owner, item))
       const attachedId = (input.attachment ?? input.previousAttachment)?.attachmentId
@@ -244,15 +269,16 @@ export class RunService {
         const { documentId, version, passageId, title, section, status } = passage
         const highlights = [...new Set((excerpts ?? []).filter(({ referenceId: id, quote }) => id === referenceId
           && typeof quote === 'string' && quote.trim() && passage.text.includes(quote)).map(({ quote }) => quote))]
-        citations.push({ documentId, version, passageId, title, section, status, category: passage.category ?? 'policy',
-          ...(passage.visibility ? { visibility: passage.visibility } : {}), ...(highlights.length ? { highlights } : {}) })
+        citations.push(this.citationDownload(owner, { documentId, version, passageId, title, section, status, category: passage.category ?? 'policy',
+          ...(passage.visibility ? { visibility: passage.visibility } : {}), ...(highlights.length ? { highlights } : {}) }))
         verified.push(referenceId)
       }
       // Material-backed answers must carry a verifiable citation. Other terminal kinds can ask for clarification.
       if (kind === 'answered' && citations.length === 0) {
         throw new RequestError(502, 'UNVERIFIED_ANSWER', '答复的资料依据暂时无法核实，请重试。')
       }
-      const answer: Answer = { id: randomUUID(), kind, title, steps, ...(followUp ? { followUp } : {}),
+      const downloads = this.visibleFiles(owner, files, citations)
+      const answer: Answer = { ...(downloads.length ? { files: downloads } : {}), id: randomUUID(), kind, title, steps, ...(followUp ? { followUp } : {}),
         ...(conclusion ? { conclusion } : {}), ...(deliverable ? { deliverable } : {}),
         ...(notices ? { notices } : {}), ...(conversationMode ? { conversationMode } : {}),
         ...(kind === 'needs_more_info' && clarifications?.length ? { clarifications } : {}),

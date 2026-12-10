@@ -3,11 +3,24 @@ import type { Citation } from "./demo";
 export type AccountUser = { id: string; username: string; role: "leader" | "member" };
 export type KnowledgeCategory = "policy" | "leader_script";
 
+export type AttachedFileMeta = { fileName: string; mediaType: string; size: number; updatedAt: string };
+
+export type DownloadableFile = Omit<AttachedFileMeta, "updatedAt"> & {
+  documentId: string;
+  source: "attachment" | "markdown";
+  title: string;
+  status: string;
+  visibility: "personal" | "team";
+  downloadUrl: string;
+};
+
 export type ServerCitation = Omit<Citation, "excerpt"> & {
   documentId: string;
   version: string | number;
   passageId: string;
   highlights?: string[];
+  downloadable?: boolean;
+  fileName?: string;
   visibility?: "personal" | "team";
   category?: KnowledgeCategory;
 };
@@ -72,6 +85,7 @@ export type RunAnswer = {
   followUp?: string;
   clarifications?: Clarification[];
   citations: ServerCitation[];
+  files?: DownloadableFile[];
   usedMemories?: UsedMemory[];
   attachmentEvidence?: AttachmentInfo & {
     excerpts: { text: string; startLine?: number; endLine?: number }[];
@@ -150,6 +164,43 @@ async function checkedResponse(path: string, init?: RequestInit): Promise<Respon
     throw new WorkbenchRequestError(body?.error?.code, body?.error?.message || "工作台服务暂时无法响应，请稍后重试。");
   }
   return response;
+}
+
+export async function downloadKnowledgeFile(
+  documentId: string, options?: { format?: "markdown"; fallbackName?: string },
+) {
+  const query = options?.format ? `?${new URLSearchParams({ format: options.format })}` : "";
+  const account = requestAccount;
+  const response = await checkedResponse(`/api/knowledge/${encodeURIComponent(documentId)}/download${query}`, { cache: "no-store" });
+  const disposition = response.headers.get("Content-Disposition");
+  const encoded = disposition?.match(/filename\*=UTF-8''([^;]+)/iu)?.[1];
+  let fileName = disposition?.match(/filename="([^"]+)"/iu)?.[1] ?? options?.fallbackName ?? "document.md";
+  if (encoded) {
+    try {
+      fileName = decodeURIComponent(encoded);
+    } catch {
+      // Keep the attachment's fallback filename.
+    }
+  }
+  const blob = await response.blob();
+  if (account !== requestAccount) throw new WorkbenchRequestError("AUTH_REQUIRED", "工作台账号已切换，请重新下载。");
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.append(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {

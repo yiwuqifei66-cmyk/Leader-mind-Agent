@@ -273,3 +273,17 @@ status: sample
 2. 用默认本地 Agent 验证页面、资料检索、流式事件和版本化引用。
 3. 通过可控输入或模型替身核对正常回复、资料缺口、失败输出和引用，再单独登记实际模型服务的接入结果。
 4. 重启后端后查询同一对话和资料，确认持久化结果。
+
+## 知识库原件与下载
+
+文档列表与详情对生效资料返回 `downloadable: true`。已关联原件时另返回 `attachedFile`，包含 `fileName`、`mediaType`、`size`（字节）和 `updatedAt`。未成功导入的资料暂不可下载。
+
+| 接口 | 用法 |
+| --- | --- |
+| `GET /api/knowledge/:documentId/download` | 返回关联原件，无原件时返回当前生效版 Markdown。指定 `?format=markdown` 可直接下载 Markdown。响应带附件文件名及 `X-Content-Type-Options: nosniff`。 |
+| `POST /api/knowledge/documents/:documentId/file?fileName=<文件名>` | 以 `application/octet-stream` 发送原始字节，关联或替换原件。返回 `{ documentId, attachedFile }`。 |
+| `DELETE /api/knowledge/documents/:documentId/file` | 移除关联原件。返回 `{ removed: true, documentId }`，资料仍可下载生效版 Markdown。 |
+
+三个接口均需当前工作台会话。其他账号的个人资料和不存在的文档统一返回 404。团队资料可由 Leader 关联、替换或移除原件，成员收到 403 `FORBIDDEN`。接受 PDF、DOCX、XLSX、MD、TXT，校验文件名、非空、文件头或 UTF-8 正文。文件无效返回 400 `INVALID_FILE`，超过 20 MiB 返回 413 `FILE_TOO_LARGE`。
+
+对话明确索要文件时，`Answer.files` 可包含最多五条下载卡片。每条含 `documentId`、`fileName`、`mediaType`、`size`、`source`（`attachment` 或 `markdown`）、`title`、`status`、`visibility` 和 `downloadUrl`。下载仍按请求时的文档和权限校验。引用可含 `downloadable: true` 与关联原件的 `fileName`。待核资料保留待核说明。查无文件返回 `insufficient`。

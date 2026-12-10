@@ -9,8 +9,9 @@ import { extractPersonalMemory } from './agent/memory-extraction.js'
 import { imageLimit, validateAttachment } from './attachment.js'
 import type { AgentAdapter, FeedbackCategory, MemoryKind, Run, SearchConditions } from './contracts.js'
 import { RequestError } from './contracts.js'
-import { openDatabase } from './database.js'
+import { openDatabase, writeTransaction } from './database.js'
 import { feedbackCategoryLabels, formatFeedbackCsv, formatFeedbackMarkdown } from './feedback-export.js'
+import { attachmentDisposition, describeDownload, fileTooLarge, knowledgeFileLimit, KnowledgeFileStore, markdownFileName } from './knowledge-files.js'
 import { capKnowledgeCatalog, KnowledgeStore } from './knowledge.js'
 import { LeaderScripts } from './leader-scripts.js'
 import { ModelCatalog } from './model-catalog.js'
@@ -114,6 +115,7 @@ export function createApp(options: AppOptions = {}) {
   const db = options.db ?? openDatabase()
   const localKnowledge = new KnowledgeStore(db)
   const team = options.teamKnowledge
+  const files = new KnowledgeFileStore(db)
   const knowledge: Pick<KnowledgeStore, 'search' | 'catalog' | 'readDocument' | 'preview' | 'isCurrent'> & {
     isCurrentPassage(documentId: string, version: string, passageId: string): boolean
   } = {
@@ -162,6 +164,29 @@ export function createApp(options: AppOptions = {}) {
     return owner
   }
 
+  function fileActor(request: FastifyRequest) {
+    if (authenticationRequired) return requireAccount(request)
+    const ownerId = accounts.legacyOwner(request.cookies[legacyCookie])
+    if (!ownerId) throw new RequestError(401, 'AUTH_REQUIRED', '请先建立工作台会话。')
+    return { ownerId, user: undefined }
+  }
+
+  function fileDocument(owner: string, id: string) {
+    return isLinkedKnowledgeId(id) ? team?.fileDocuments(id)[0] : localKnowledge.fileDocuments(owner, id)[0]
+  }
+
+  function fileTarget(request: FastifyRequest, write = false) {
+    const { ownerId, user } = fileActor(request)
+    const id = objectField(request.params, 'documentId')
+    if (typeof id !== 'string' || !validIdentifier.test(id)) throw notFound()
+    const document = fileDocument(ownerId, id)
+    if (!document) throw notFound()
+    if (write && document.ownerSession === null && user?.role !== 'leader') {
+      throw new RequestError(403, 'FORBIDDEN', '仅 Leader 可管理团队资料原件。')
+    }
+    return { ownerId, document }
+  }
+
   function feedbackActor(request: FastifyRequest, legacyRoute = false) {
     if (authenticationRequired) {
       const { ownerId, user } = requireAccount(request)
@@ -184,7 +209,7 @@ export function createApp(options: AppOptions = {}) {
   function accountCookieOptions(request: FastifyRequest) {
     return { path: '/api', httpOnly: true, sameSite: 'strict' as const, secure: request.protocol === 'https' }
   }
-  const personalKnowledge = new PersonalKnowledge(db, localKnowledge)
+  const personalKnowledge = new PersonalKnowledge(db, localKnowledge, files)
   const models = options.models ?? new ModelCatalog(options.model
     ? [{ id: 'configured', label: '已配置模型', client: options.model }]
     : [])
@@ -193,6 +218,16 @@ export function createApp(options: AppOptions = {}) {
     ?? ((input) => extractPersonalMemory({ ...input, model: models.resolve().client })))
   const runs = new RunService(store, knowledge, memory, {
     agent: options.agent,
+    fileCatalog(owner) {
+      const documents = [...localKnowledge.fileDocuments(owner).filter(({ documentId }) => !isLinkedKnowledgeId(documentId)),
+        ...(team?.fileDocuments() ?? [])]
+      const attached = files.metaMap(documents.map(({ documentId }) => documentId), owner)
+      return documents.map((document) => describeDownload(document, attached.get(document.documentId)))
+    },
+    downloadableFile(owner, documentId) {
+      const document = fileDocument(owner, documentId)
+      return document && describeDownload(document, files.meta(documentId, owner))
+    },
     models,
     chunkDelay: options.chunkDelay,
     rankEvidence: team ? (passages, query) => team.rank(passages, query) : undefined,
@@ -243,6 +278,11 @@ export function createApp(options: AppOptions = {}) {
       return
     }
     const status = (error as { statusCode?: number }).statusCode
+    if (status === 413 && request.routeOptions.url === '/api/knowledge/documents/:documentId/file') {
+      const error = fileTooLarge()
+      void reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } })
+      return
+    }
     if (status === 413 && request.method === 'POST' && request.url.split('?')[0]?.endsWith('/attachments')) {
       void reply.code(413).send({ error: { code: 'ATTACHMENT_TOO_LARGE', message: '图片不能超过 8 MiB。' } })
       return
@@ -449,10 +489,16 @@ export function createApp(options: AppOptions = {}) {
       scope: preview.scope ?? { campus: { kind: 'unknown' }, format: 'unknown' } }
   })
 
-  app.get('/api/knowledge/documents', (request) => ({
-    documents: [...personalKnowledge.list(requireSession(request)), ...(team?.list() ?? [])]
-      .sort((left, right) => Number(left.category === 'leader_script') - Number(right.category === 'leader_script')),
-  }))
+  app.get('/api/knowledge/documents', (request) => {
+    const owner = requireSession(request)
+    const documents = [...personalKnowledge.list(owner), ...(team?.list() ?? [])]
+      .sort((left, right) => Number(left.category === 'leader_script') - Number(right.category === 'leader_script'))
+    const attached = files.metaMap(documents.filter(({ status }) => status === 'ready').map(({ id }) => id), owner)
+    return { documents: documents.map((document) => {
+      const attachedFile = attached.get(document.id)
+      return { ...document, ...(document.status === 'ready' ? { downloadable: true } : {}), ...(attachedFile ? { attachedFile } : {}) }
+    }) }
+  })
   app.post('/api/knowledge/documents', { bodyLimit: documentLimit }, (request, reply) => {
     const owner = requireSession(request)
     return reply.code(201).send(personalKnowledge.upload(owner, objectField(request.query, 'fileName'), request.body))
@@ -460,17 +506,50 @@ export function createApp(options: AppOptions = {}) {
   app.get('/api/knowledge/documents/:id', (request) => {
     const owner = requireSession(request)
     const id = identifier(objectField(request.params, 'id'), '文档编号')
-    if (!isLinkedKnowledgeId(id)) return personalKnowledge.detail(owner, id)
     const requested = objectField(request.query, 'version')
-    const version = requested === undefined ? undefined : identifier(requested, '文档版本')
-    const document = team?.detail(id, version)
+    const document = isLinkedKnowledgeId(id)
+      ? team?.detail(id, requested === undefined ? undefined : identifier(requested, '文档版本'))
+      : personalKnowledge.detail(owner, id)
     if (!document) throw notFound()
-    return document
+    if (document.status !== 'ready') return document
+    const attachedFile = files.meta(id, owner)
+    return { ...document, downloadable: true, ...(attachedFile ? { attachedFile } : {}) }
   })
   app.post('/api/knowledge/documents/:id/retry', (request) => personalKnowledge.retry(requireSession(request),
     identifier(objectField(request.params, 'id'), '文档编号')))
   app.delete('/api/knowledge/documents/:id', (request) => personalKnowledge.remove(requireSession(request),
     identifier(objectField(request.params, 'id'), '文档编号')))
+  app.get('/api/knowledge/:documentId/download', (request, reply) => {
+    const { ownerId, document: { documentId, title } } = fileTarget(request)
+    const format = objectField(request.query, 'format')
+    if (format !== undefined && format !== 'markdown') throw badInput('下载格式')
+    const original = format === 'markdown' ? undefined : files.get(documentId, ownerId)
+    if (original) {
+      return reply.type(original.mediaType).header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Disposition', attachmentDisposition(original.fileName)).send(Buffer.from(original.bytes))
+    }
+    const markdown = isLinkedKnowledgeId(documentId) ? team?.downloadMarkdown(documentId) : localKnowledge.downloadMarkdown(documentId, ownerId)
+    if (markdown === undefined) throw notFound()
+    return reply.type('text/markdown; charset=utf-8').header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Disposition', attachmentDisposition(markdownFileName(title))).send(Buffer.from(markdown, 'utf8'))
+  })
+  app.post('/api/knowledge/documents/:documentId/file', {
+    bodyLimit: knowledgeFileLimit,
+    onRequest: async (request) => {
+      fileTarget(request, true)
+      if (request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/octet-stream') {
+        throw new RequestError(400, 'INVALID_FILE', '请使用 application/octet-stream 上传原件。')
+      }
+    },
+  }, (request) => writeTransaction(db, () => {
+    const { document: { documentId, ownerSession } } = fileTarget(request, true)
+    return { documentId, attachedFile: files.put(documentId, ownerSession, objectField(request.query, 'fileName'), request.body) }
+  }))
+  app.delete('/api/knowledge/documents/:documentId/file', (request) => writeTransaction(db, () => {
+    const { document: { documentId } } = fileTarget(request, true)
+    files.remove(documentId)
+    return { removed: true, documentId }
+  }))
   app.get('/api/knowledge/search', (request) => {
     const owner = requireSession(request)
     const query = requiredText(objectField(request.query, 'q'), '检索词', 500)

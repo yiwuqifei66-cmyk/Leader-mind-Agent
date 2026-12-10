@@ -21,6 +21,11 @@ export type KnowledgeCatalogEntry = Pick<KnowledgePassage, 'documentId' | 'versi
   visibility: NonNullable<KnowledgePassage['visibility']>;
 };
 
+export type KnowledgeFileDocument = Pick<KnowledgePassage, 'documentId' | 'title' | 'status'> & {
+  ownerSession: string | null;
+  markdownSize: number;
+};
+
 type DocumentMetadata = Pick<KnowledgePassage, "documentId" | "version" | "title" | "source" | "status" | "scope" | "category"> & {
   createdBy?: string;
   sourceConversationId?: string | null;
@@ -426,6 +431,25 @@ export class KnowledgeStore {
     `).get(documentId, version, passageId, owner ?? null);
 
     return row ? toPassage(row) : null;
+  }
+
+  fileDocuments(owner?: string, documentId?: string): KnowledgeFileDocument[] {
+    const byId = documentId === undefined ? '' : 'AND document_id = ?';
+    return this.db.prepare(`
+      SELECT document_id AS documentId, title, status, owner_session AS ownerSession,
+        length(CAST(markdown AS BLOB)) AS markdownSize
+      FROM knowledge_documents
+      WHERE active = 1 AND withdrawn = 0 AND (owner_session IS NULL OR owner_session = ?) ${byId}
+      ORDER BY document_id
+    `).all(owner ?? null, ...(documentId === undefined ? [] : [documentId])) as KnowledgeFileDocument[];
+  }
+
+  downloadMarkdown(documentId: string, owner?: string): string | undefined {
+    const row = this.db.prepare(`
+      SELECT markdown FROM knowledge_documents
+      WHERE document_id = ? AND active = 1 AND withdrawn = 0 AND (owner_session IS NULL OR owner_session = ?)
+    `).get(documentId, owner ?? null);
+    return row?.markdown as string | undefined;
   }
 
   isCurrent(documentId: string, version: string): boolean {

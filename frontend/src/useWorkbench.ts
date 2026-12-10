@@ -53,6 +53,7 @@ export type DisplayAnswer = {
   conclusion?: RunAnswer["conclusion"];
   deliverable?: RunAnswer["deliverable"];
   notices?: RunAnswer["notices"];
+  files?: RunAnswer["files"];
   followUp?: string;
   clarifications?: RunAnswer["clarifications"];
   attachmentEvidence?: RunAnswer["attachmentEvidence"];

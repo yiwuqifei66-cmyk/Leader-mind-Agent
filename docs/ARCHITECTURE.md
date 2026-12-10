@@ -12,6 +12,7 @@
   - 业务十题实机回归：`node scripts/evaluate-business.mjs --base http://127.0.0.1:5173 --model local-rules`（可加 `--alternate` 或 `--model deepseek-flash`）
   - 设置账号角色：`npm run account:set-role -- <username> <leader|member>`
   - 导出全量试用反馈（运维本机）：`npm run feedback:export -- [markdown|csv]`
+  - 关联知识库原件（运维本机）：`npm run knowledge:attach-file -- <documentId> <本地文件路径>`
 
 ## 2. 目录与核心文件分工
 | 文件 | 职责 |
@@ -22,10 +23,11 @@
 | `backend/src/database.ts` / `workbench-store.ts` | SQLite 初始化、安全写事务（`writeTransaction`）、会话/消息/运行/附件配额/统一 `feedback` 表与平滑迁移、对话级联删除（保留反馈） |
 | `backend/src/feedback-export.ts` / `export-feedback.ts` | 试用反馈 Markdown / CSV 格式化（含 CSV 公式注入防护）与本机运维全量导出 CLI |
 | `backend/src/run-service.ts` | 任务调度、45s 超时与中止、流式写库节流缓冲、SSE 事件推送与断线快照恢复 |
-| `backend/src/knowledge.ts` / `team-knowledge.ts` | SQLite FTS5 全文检索、范围过滤、版本化引用与撤回；外挂只读团队快照内存缓存 |
+| `backend/src/knowledge.ts` / `team-knowledge.ts` | SQLite FTS5 全文检索、范围过滤、版本化引用与撤回；外挂只读团队快照内存缓存；生效文档 Markdown 导出读取 |
+| `backend/src/knowledge-files.ts` / `attach-knowledge-file.ts` | 知识原件存储（`knowledge_files` BLOB 表、白名单/魔数/20 MiB 校验与隔离）及本机原件绑定 CLI |
 | `backend/src/personal-knowledge.ts` / `leader-scripts.ts` | 个人 `.md`/`.txt` 导入与隔离检索；Leader 话术草稿提炼、编辑、个人/团队发布与撤回 |
 | `backend/src/personal-memory.ts` | 个人记忆后台队列、原文引证校验、自动/手动提炼与来源失效挂起 |
-| `backend/src/agent/` | 教务 Agent 核心：`index.ts`（总入口）、`context.ts`（意图/条件抽取）、`loop.ts`（最多 3 轮目录优先循环）、`retrieval.ts`/`evidence.ts`/`answer.ts`/`compose.ts`（固定业务确定性链路与润色）、`personal-memory.ts`、`memory-extraction.ts` |
+| `backend/src/agent/` | 教务 Agent 核心：`index.ts`（总入口）、`file-request.ts`（确定性要文件匹配与下载卡片）、`context.ts`（意图/条件抽取）、`loop.ts`（最多 3 轮目录优先循环）、`retrieval.ts`/`evidence.ts`/`answer.ts`/`compose.ts`（固定业务确定性链路与润色）、`personal-memory.ts`、`memory-extraction.ts` |
 | `frontend/src/AccountGate.tsx` / `App.tsx` | 登录门控与工作台主壳（三栏布局、对话/知识库/记忆页面切换、各类弹窗） |
 | `frontend/src/useWorkbench.ts` / `workbenchApi.ts` | 会话状态机、SSE 订阅与断线恢复、删除对话清理、同源 API 请求封装 |
 | `frontend/src/ExchangeView.tsx` / `useStreamingText.ts` | 办理卡片三段式展示（结论 / 可交付正文 / 底部资料说明）与局部 `requestAnimationFrame` 流式渲染 |
@@ -40,6 +42,8 @@
   `ConversationHistory 「···」→ 确认弹窗` → `DELETE /api/conversations/:id` → 校验账号归属 → `RunService.cancelConversation()` 中止活跃运行并关闭 SSE → 单事务按外键逆序清理 `run_references / runs / messages / attachments / conversations` + 清理未完成记忆任务（`feedback` 表记录独立保留）
 - **试用反馈主链路**：
   `侧栏「试用反馈」/ 答复「反馈有误」` → `POST /api/feedback` 或 `POST /api/messages/:id/feedback` → 校验账号归属与可选关联 ID → 写入统一 `feedback` 表 → `GET /api/feedback` / `GET /api/feedback/export`（仅本人）或本机 `npm run feedback:export`（全量）
+- **知识文件调取与下载主链路**：
+  `对话索要文件` → `agent/file-request.ts`（确定性匹配可见文档与原件名，未命中返回 `insufficient` 不编造）→ `RunService` 复核可见性并填充 `Answer.files` / `Citation.downloadable` → `ExchangeView` / `KnowledgeWorkspace` → `GET /api/knowledge/:documentId/download`（优先返回 `knowledge_files` 原件，无原件或 `?format=markdown` 返回当前生效版 `.md`）
 
 ## 4. 核心数据模型 / 字段契约
 - **账号与会话**（`backend/src/account-auth.ts`）：`workbench_accounts(id, username, owner_id, role ['leader'|'member'])`、`workbench_account_sessions(digest, account_id, expires_at)`；所有私有数据以 `owner_id`（`sessions.id`）隔离。
@@ -54,3 +58,4 @@
 - **流式断线、重试错位或删除后残留**：查 [run-service.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/run-service.ts)、[workbench-store.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/workbench-store.ts) 与 [useWorkbench.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/useWorkbench.ts)。
 - **记忆未生效或提炼失败**：查 [personal-memory.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/personal-memory.ts)、[memory-extraction.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/memory-extraction.ts) 与 [agent/personal-memory.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/personal-memory.ts)。
 - **试用反馈提交、隔离或导出异常**：查 [app.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/app.ts)、[workbench-store.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/workbench-store.ts)、[feedback-export.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/feedback-export.ts) 与 [TrialFeedbackWorkspace.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/TrialFeedbackWorkspace.tsx)。
+- **协议/表格下载 401/403/404、原件校验或对话要文件未命中**：查 [knowledge-files.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/knowledge-files.ts)、[file-request.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/file-request.ts)、[app.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/app.ts) 与 [ExchangeView.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/ExchangeView.tsx) / [KnowledgeWorkspace.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/KnowledgeWorkspace.tsx)。

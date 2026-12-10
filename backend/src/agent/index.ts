@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { RequestError, validateResult } from '../contracts.js'
-import type { AgentAdapter, AgentResult } from '../contracts.js'
+import type { AgentAdapter, AgentResult, DownloadableFile } from '../contracts.js'
 import { generateAnswer, generateGuidedAnswer, isTeamKnowledgeId, verificationAnswer } from './answer.js'
 import { appointmentChangeClarifications } from './appointment-change.js'
 import { activeAttachment, attachmentAnswer, readAttachment, readsAttachmentDirectly } from './attachment-reader.js'
@@ -8,6 +8,7 @@ import { businessEvidenceGuide } from './business-evidence.js'
 import { composeBusinessAnswer, shouldComposeBusinessAnswer } from './compose.js'
 import { isConditionReply, prepareContext, withClassifiedScene } from './context.js'
 import { answerConversation, businessDraft, checklistTopic, isDraftRequest, previousTaskTurn, routeConversation } from './dialogue.js'
+import { answerFileRequest, isFileRequest } from './file-request.js'
 import { runKnowledgeLoop, type Catalog, type ReadDocument } from './loop.js'
 import type { ModelClient } from './model-client.js'
 import { applyPersonalMemory, retainAppliedMemory } from './personal-memory.js'
@@ -18,6 +19,7 @@ import { classifyRoute, hasFixedBusinessPath } from './router.js'
 export function createAcademicAgent(options: {
   search: Search; model?: ModelClient; chunkDelay?: number; rankEvidence?: EvidenceRanker
   catalog?: Catalog; readDocument?: ReadDocument
+  fileCatalog?: (runId: string) => DownloadableFile[]
   verifyReferences?: (runId: string, referenceIds: readonly string[], signal: AbortSignal) => boolean | Promise<boolean>
 }): AgentAdapter {
   return {
@@ -45,10 +47,16 @@ export function createAcademicAgent(options: {
 
       let answer: AgentResult | undefined
       const model = options.model
-      if (model && knowledgeLoopEnabled && route !== 'social' && !direct && !fixedBusiness) {
+      const fileCatalog = !fixedBusiness && !direct && route !== 'social' && route !== 'draft'
+        && !isDraftRequest(input.question) && isFileRequest(input.question) ? options.fileCatalog : undefined
+      let usedKnowledgeLoop = false
+      if (fileCatalog) {
+        onPhase?.('retrieving')
+        answer = await answerFileRequest({ ...options, input, signal, files: fileCatalog(input.runId) })
+      } else if (model && knowledgeLoopEnabled && route !== 'social' && !direct && !fixedBusiness) {
         answer = await runKnowledgeLoop({ ...options, model, input, context, signal, onPhase, onThinking })
+        usedKnowledgeLoop = answer !== undefined
       }
-      const usedKnowledgeLoop = answer !== undefined
       if (answer) {
         onPhase?.('composing')
       } else {
@@ -96,7 +104,7 @@ export function createAcademicAgent(options: {
           if (draft) answer.steps.unshift(`给家长的回复草稿：${draft}`)
         }
       }
-      let result = applyPersonalMemory(answer, context, input.personalMemory)
+      let result = fileCatalog ? answer : applyPersonalMemory(answer, context, input.personalMemory)
       if (observed && result.kind !== 'conversation') {
         const effectiveConditions = { ...(context.campus ? { campus: context.campus } : {}), ...(context.format ? { format: context.format } : {}) }
         const { sourceText, ...evidence } = observed
@@ -104,7 +112,7 @@ export function createAcademicAgent(options: {
           ...(observed.mediaType.startsWith('image/') && sourceText ? { sourceText } : {}) }
       }
 
-      if (model && !usedKnowledgeLoop && !(knowledgeLoopEnabled && fixedBusiness) && shouldComposeBusinessAnswer(result, context)) {
+      if (model && !fileCatalog && !usedKnowledgeLoop && !(knowledgeLoopEnabled && fixedBusiness) && shouldComposeBusinessAnswer(result, context)) {
         result = await composeBusinessAnswer(result, context, input.history, model, signal, onThinking)
         result = retainAppliedMemory(result, input.personalMemory)
       }

@@ -1,4 +1,4 @@
-import { BookmarkPlus, ChevronRight, CircleAlert, FileText } from 'lucide-react'
+import { BookmarkPlus, ChevronRight, CircleAlert, Download, FileText } from 'lucide-react'
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { ActionDraftBar } from './ActionDraftBar'
 import { BrandMark } from './BrandMark'
@@ -9,7 +9,8 @@ import type { ExperienceCandidate } from './actionDraft'
 import { replySections } from './dialoguePresentation'
 import { useStreamingText } from './useStreamingText'
 import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
-import { attachmentUrl, citationKey, traceLabels } from './workbenchApi'
+import { usePersonalTask } from './usePersonalResource'
+import { attachmentUrl, citationKey, downloadKnowledgeFile, formatFileSize, traceLabels } from './workbenchApi'
 import type { CitationReference } from './workbenchApi'
 
 interface ExchangeViewProps {
@@ -73,6 +74,7 @@ export function ExchangeView({
 }: ExchangeViewProps) {
   const { answer, question, status, text, error, retryable, retrying, trace, runId, attachment, uploadingFile } = exchange
   const { replyStream } = exchange
+  const download = usePersonalTask()
   const getSnapshot = replyStream?.getSnapshot ?? emptyStreamSnapshot
   const snapshot = useSyncExternalStore(replyStream?.subscribe ?? subscribeToEmptyStream, getSnapshot, getSnapshot)
   const running = status === 'running'
@@ -231,20 +233,51 @@ export function ExchangeView({
                   {sections.notices.map((notice) => <p key={notice} className="m-0">{notice}</p>)}
                 </section>
               )}
+              {completedAnswer?.files?.length ? (
+                <ul aria-label="可下载文件" className="m-0 grid list-none gap-2 p-0">
+                  {completedAnswer.files.map((file) => (
+                    <li key={file.documentId} className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-solid border-[var(--line)] p-2">
+                      <FileText size={16} aria-hidden="true" />
+                      <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                        <strong className="text-sm">{file.fileName}</strong>
+                        <p className="m-0 text-xs text-[var(--subtle)]">
+                          {file.fileName.split('.').at(-1)?.toUpperCase()} · {formatFileSize(file.size)}
+                          {file.status !== 'reviewed' && <span className="ml-2 rounded bg-[var(--wash)] px-1 text-[var(--warning)]">待核/演示</span>}
+                        </p>
+                      </div>
+                      <button type="button" className="button-secondary personal-action" disabled={download.pending}
+                        aria-label={`下载 ${file.fileName}`}
+                        onClick={() => void download.run(() => downloadKnowledgeFile(file.documentId, { fallbackName: file.fileName }))}>
+                        <Download size={15} aria-hidden="true" />下载
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {download.error && <p role="alert" className="m-0 text-sm text-[var(--warning)]">{download.error}</p>}
               {completedAnswer && completedAnswer.citations.length > 0 && (
                 <div className="answer-sources">
                   {completedAnswer.citations.map((citation) => (
-                    <button key={citationKey(citation)} className="citation-row" type="button" aria-controls={referencePanelId}
-                      onClick={(event) => onOpenCitation(citation, event.currentTarget)}>
-                      <span className="citation-icon"><FileText size={14} aria-hidden="true" /></span>
-                      <span className="citation-text">
-                        <strong>{citation.title}</strong><span>{citation.section}</span>
-                        {'visibility' in citation && citation.visibility && <span>{citation.visibility === 'personal' ? '个人资料' : '团队资料'}</span>}
-                      </span>
-                      <span className="citation-action">
-                        <span className="citation-link-label">查看原文</span><ChevronRight size={17} aria-hidden="true" />
-                      </span>
-                    </button>
+                    <div key={citationKey(citation)} className="flex min-w-0 max-w-full items-stretch gap-1">
+                      <button className="citation-row min-w-0 flex-1" type="button" aria-controls={referencePanelId}
+                        onClick={(event) => onOpenCitation(citation, event.currentTarget)}>
+                        <span className="citation-icon"><FileText size={14} aria-hidden="true" /></span>
+                        <span className="citation-text">
+                          <strong>{citation.title}</strong><span>{citation.section}</span>
+                          {'visibility' in citation && citation.visibility && <span>{citation.visibility === 'personal' ? '个人资料' : '团队资料'}</span>}
+                        </span>
+                        <span className="citation-action">
+                          <span className="citation-link-label">查看原文</span><ChevronRight size={17} aria-hidden="true" />
+                        </span>
+                      </button>
+                      {'documentId' in citation && 'downloadable' in citation && citation.downloadable && (
+                        <button type="button" className="button-secondary personal-action shrink-0" disabled={download.pending}
+                          title="下载当前生效资料" aria-label={`下载 ${citation.fileName ?? citation.title}`}
+                          onClick={() => void download.run(() => downloadKnowledgeFile(citation.documentId, { fallbackName: citation.fileName }))}>
+                          <Download size={15} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
                   ))}
                 </div>
               )}

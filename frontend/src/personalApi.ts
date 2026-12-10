@@ -1,5 +1,5 @@
 import { post, request } from './workbenchApi'
-import type { CitationPreview, KnowledgeCategory } from './workbenchApi'
+import type { AttachedFileMeta, CitationPreview, KnowledgeCategory } from './workbenchApi'
 
 export interface KnowledgeDocument {
   id: string
@@ -11,6 +11,8 @@ export interface KnowledgeDocument {
   reviewStatus?: 'sample' | 'reviewed'
   version: string | number
   passageCount: number
+  downloadable?: boolean
+  attachedFile?: AttachedFileMeta
   updatedAt: string
   error?: string
 }
@@ -82,6 +84,17 @@ function patch<T>(path: string, body: object) {
   return request<T>(path, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   })
+}
+
+export function uploadKnowledgeFile(documentId: string, file: File) {
+  const query = new URLSearchParams({ fileName: file.name })
+  return request<{ documentId: string; attachedFile: AttachedFileMeta }>(`${knowledge}/${segment(documentId)}/file?${query}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+  })
+}
+
+export function deleteKnowledgeFile(documentId: string) {
+  return request<{ removed: true; documentId: string }>(`${knowledge}/${segment(documentId)}/file`, { method: 'DELETE' })
 }
 
 export const knowledgeApi = {

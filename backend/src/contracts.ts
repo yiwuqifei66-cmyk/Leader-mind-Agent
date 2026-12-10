@@ -38,7 +38,29 @@ export interface PassageKey {
   passageId: string
 }
 
+export const knowledgeFileMediaTypes = {
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.md': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+} as const
+
+export interface DownloadableFile {
+  documentId: string
+  fileName: string
+  mediaType: string
+  size: number
+  source: 'attachment' | 'markdown'
+  title: string
+  status: string
+  visibility: 'personal' | 'team'
+  downloadUrl: string
+}
+
 export interface Citation extends PassageKey {
+  downloadable?: boolean
+  fileName?: string
   title: string
   section: string
   status: string
@@ -84,6 +106,7 @@ export interface AgentResult {
   deliverable?: AnswerDeliverable
   notices?: string[]
   followUp?: string
+  files?: DownloadableFile[]
   referenceIds: string[]
   clarifications?: Clarification[]
   excerpts?: { referenceId: string; quote: string }[]
@@ -95,6 +118,26 @@ const answerKinds = new Set(['answered', 'needs_more_info', 'insufficient', 'nee
 const conversationModes = new Set(['social', 'general', 'draft'])
 const deliverableKinds = new Set(['checklist', 'parent_message', 'steps'])
 
+export function knowledgeDownloadUrl(documentId: string): string {
+  return `/api/knowledge/${encodeURIComponent(documentId)}/download`
+}
+
+function isDownloadableFile(value: unknown): value is DownloadableFile {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const file = value as DownloadableFile
+  if (![file.documentId, file.fileName, file.mediaType, file.title, file.status]
+    .every((field) => typeof field === 'string' && Boolean(field.trim()))) return false
+  const extension = file.fileName.slice(file.fileName.lastIndexOf('.')).toLowerCase()
+  return Object.hasOwn(knowledgeFileMediaTypes, extension)
+    && file.mediaType === knowledgeFileMediaTypes[extension as keyof typeof knowledgeFileMediaTypes]
+    && /^[a-z\d][a-z\d._-]{0,79}$/iu.test(file.documentId)
+    && !/[\\/\p{Cc}]/u.test(file.fileName) && !file.fileName.includes('..') && file.fileName.length <= 180
+    && Number.isSafeInteger(file.size) && file.size > 0
+    && (file.source === 'attachment' || (file.source === 'markdown' && extension === '.md'))
+    && (file.visibility === 'personal' || file.visibility === 'team')
+    && file.downloadUrl === knowledgeDownloadUrl(file.documentId)
+}
+
 export function validateResult(result: AgentResult): void {
   if (!result || !answerKinds.has(result.kind) || typeof result.title !== 'string' || !result.title.trim()
     || !Array.isArray(result.steps) || !result.steps.every((step) => typeof step === 'string')
@@ -103,7 +146,10 @@ export function validateResult(result: AgentResult): void {
     throw new Error('Invalid agent result')
   }
   const { kind, conversationMode, steps, conclusion, deliverable, notices, referenceIds,
-    attachmentEvidence, usedMemoryIds, followUp, clarifications, excerpts } = result
+    attachmentEvidence, usedMemoryIds, followUp, clarifications, excerpts, files } = result
+  if (files !== undefined && (kind === 'conversation' || !Array.isArray(files) || !files.every(isDownloadableFile))) {
+    throw new Error('Invalid downloadable files')
+  }
   if ((conclusion !== undefined && (typeof conclusion !== 'string' || !conclusion.trim()))
     || (deliverable !== undefined && (!deliverable || !deliverableKinds.has(deliverable.kind)
       || typeof deliverable.text !== 'string' || !deliverable.text.trim()))

@@ -1,13 +1,13 @@
-import { FileText, Search, Upload } from 'lucide-react'
+import { Download, FileText, Search, Upload } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { LeaderScriptDialog } from './LeaderScriptDialog'
-import { knowledgeApi, leaderScriptApi } from './personalApi'
+import { deleteKnowledgeFile, knowledgeApi, leaderScriptApi, uploadKnowledgeFile } from './personalApi'
 import type { KnowledgeDocument, LeaderScriptDraft } from './personalApi'
 import { displayPersonalDate, personalInputClass, WorkspaceSection, WorkspaceStatus } from './PersonalWorkspace'
 import { usePersonalResource, usePersonalTask } from './usePersonalResource'
 import { WorkbenchDialog } from './WorkbenchDialogs'
-import { errorMessage } from './workbenchApi'
+import { downloadKnowledgeFile, errorMessage, formatFileSize } from './workbenchApi'
 import type { AccountUser, KnowledgeCategory } from './workbenchApi'
 
 type KnowledgeLocation = { id: string; passageId?: string; version?: string | number }
@@ -38,7 +38,57 @@ function knowledgeOrigin(visibility: KnowledgeDocument['visibility'], reviewStat
   return reviewStatus ? `团队资料 · ${reviewState[reviewStatus]}` : '团队资料'
 }
 
-function KnowledgePreview({ location, onClose }: { location: KnowledgeLocation; onClose: () => void }) {
+function KnowledgeFileActions({ document, canManage, onChanged, offerMarkdown = false }: {
+  document: KnowledgeDocument; canManage: boolean; onChanged: () => void; offerMarkdown?: boolean;
+}) {
+  const fileTask = usePersonalTask()
+  const input = useRef<HTMLInputElement>(null)
+  if (!document.downloadable) return null
+  const original = document.attachedFile
+
+  function download(format?: 'markdown') {
+    void fileTask.run(() => downloadKnowledgeFile(document.id, {
+      format, fallbackName: format || !original ? `${document.title}.md` : original.fileName,
+    }))
+  }
+
+  return (
+    <div className="grid min-w-0 gap-1">
+      {original && <p className="m-0 text-xs text-[var(--subtle)] [overflow-wrap:anywhere]">{original.fileName} · {formatFileSize(original.size)}</p>}
+      <div className="flex flex-wrap gap-1.5">
+        <button type="button" className="button-secondary personal-action" disabled={fileTask.pending}
+          onClick={() => download(original ? undefined : 'markdown')}><Download size={15} aria-hidden="true" />
+          {original ? '下载原件' : '下载 Markdown'}
+        </button>
+        {original && offerMarkdown && <button type="button" className="button-secondary personal-action"
+          disabled={fileTask.pending} onClick={() => download('markdown')}>下载 Markdown</button>}
+        {canManage && <>
+          <input ref={input} type="file" accept=".pdf,.docx,.xlsx,.md,.txt" hidden onChange={(event) => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (!file) return
+            void fileTask.run(async () => {
+              await uploadKnowledgeFile(document.id, file)
+              onChanged()
+            })
+          }} />
+          <button type="button" className="button-secondary personal-action" disabled={fileTask.pending}
+            onClick={() => input.current?.click()}>{original ? '替换原件' : '关联原件'}</button>
+          {original && <button type="button" className="button-secondary personal-action" disabled={fileTask.pending}
+            onClick={() => void fileTask.run(async () => {
+              await deleteKnowledgeFile(document.id)
+              onChanged()
+            })}>移除原件</button>}
+        </>}
+      </div>
+      <WorkspaceStatus error={fileTask.error} notice={fileTask.pending ? '正在处理文件…' : undefined} />
+    </div>
+  )
+}
+
+function KnowledgePreview({ location, onClose, role, onFilesChanged }: {
+  location: KnowledgeLocation; onClose: () => void; role?: AccountUser['role']; onFilesChanged: () => void;
+}) {
   const load = useCallback((signal: AbortSignal) => knowledgeApi.detail(location.id, signal, location.version),
     [location.id, location.version])
   const { data, error, loading, reload } = usePersonalResource(load)
@@ -55,6 +105,8 @@ function KnowledgePreview({ location, onClose }: { location: KnowledgeLocation; 
       {data && (
         <div className="grid gap-3 pt-2 text-sm [overflow-wrap:anywhere]">
           <p className="m-0 text-[var(--subtle)]">版本 {data.version} · {knowledgeOrigin(data.visibility, data.reviewStatus, data.category)}</p>
+          <KnowledgeFileActions document={data} canManage={data.visibility === 'personal' || role === 'leader'}
+            offerMarkdown onChanged={() => { reload(); onFilesChanged() }} />
           {location.version !== undefined && String(location.version) !== String(data.version) ? (
             <WorkspaceStatus error="搜索结果对应的版本已更新，请重新搜索后查看。" />
           ) : data.passages.length ? data.passages.map((passage) => {
@@ -177,6 +229,7 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
                   </p>
                   {document.updatedAt && <p className="m-0 text-xs text-[var(--subtle)]">{displayPersonalDate(document.updatedAt)}</p>}
                   {document.error && <p className="m-0 text-xs text-[var(--warning)]">{document.error}</p>}
+                  <KnowledgeFileActions document={document} canManage={visibility === 'personal' || role === 'leader'} onChanged={list.reload} />
                 </div>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -292,7 +345,7 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
       </>}
       {role && scriptEditor && <LeaderScriptDialog role={role} initialDraft={scriptEditor === true ? undefined : scriptEditor}
         onChanged={scriptsChanged} onClose={() => setScriptEditor(undefined)} />}
-      {location && <KnowledgePreview location={location} onClose={closePreview} />}
+      {location && <KnowledgePreview location={location} onClose={closePreview} role={role} onFilesChanged={list.reload} />}
       {removing && <WorkbenchDialog title={withdrawing ? '撤回团队话术' : '移除个人资料'} onClose={closeRemoval}>
         <p className="text-sm [overflow-wrap:anywhere]">{removalAction}「{removing.title}」后，它不再供对话检索和预览。</p>
         <WorkspaceStatus error={task.error} />

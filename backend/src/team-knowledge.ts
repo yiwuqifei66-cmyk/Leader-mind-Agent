@@ -5,7 +5,7 @@ import { backup, DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import type { SearchConditions } from './contracts.js'
 import { capKnowledgeCatalog, documentPassageLimit, isUsableKnowledgePassage } from './knowledge.js'
-import type { KnowledgeCatalogEntry, KnowledgePassage } from './knowledge.js'
+import type { KnowledgeCatalogEntry, KnowledgeFileDocument, KnowledgePassage } from './knowledge.js'
 
 const idPrefix = 'linked-team.'
 const employee = { userId: 'workbench-reader', role: 'employee' } as const
@@ -63,7 +63,17 @@ const publicPassages = `
 
 export const isLinkedKnowledgeId = (id: string) => id.startsWith(idPrefix)
 
+function visibleMarkdown(passages: KnowledgePassage[]): string {
+  let previousSection: string | undefined
+  return passages.flatMap(({ section, text }) => {
+    const heading = section === previousSection ? [] : [`## ${section.replace(/[\r\n]+/gu, ' ')}`]
+    previousSection = section
+    return [...heading, text]
+  }).join('\n\n') + '\n'
+}
+
 export class TeamKnowledge {
+  private readonly fileCatalog = new Map<string, KnowledgeFileDocument>()
   private readonly service: LinkedService
   private readonly samples: LinkedStore
   private readonly catalogEntries: KnowledgeCatalogEntry[]
@@ -81,7 +91,11 @@ export class TeamKnowledge {
     const groups = [...this.currentDocuments()]
     this.documents = groups.flatMap((passages) => {
       const document = this.document(passages)
-      return document ? [document] : []
+      if (!document) return []
+      const { id, title, reviewStatus } = document
+      this.fileCatalog.set(id, { documentId: id, title, status: reviewStatus, ownerSession: null,
+        markdownSize: Buffer.byteLength(visibleMarkdown(passages)) })
+      return [document]
     })
     this.catalogEntries = this.buildCatalog(groups)
   }
@@ -160,6 +174,18 @@ export class TeamKnowledge {
 
   list() {
     return this.documents.map((document) => ({ ...document }))
+  }
+
+  fileDocuments(documentId?: string): KnowledgeFileDocument[] {
+    if (documentId === undefined) return [...this.fileCatalog.values()]
+    const document = this.fileCatalog.get(documentId)
+    return document ? [document] : []
+  }
+
+  downloadMarkdown(documentId: string): string | undefined {
+    if (!this.fileCatalog.has(documentId)) return undefined
+    const detail = this.detail(documentId)
+    return detail && visibleMarkdown(detail.passages)
   }
 
   catalog(): KnowledgeCatalogEntry[] {

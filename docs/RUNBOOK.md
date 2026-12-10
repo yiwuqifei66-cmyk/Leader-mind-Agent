@@ -113,3 +113,15 @@ npm test
 - 如果终端提示配置文件回退，核对 `.data/model.env` 的内容和编码。若提示 PowerShell 配置不完整，清除残留的模型环境变量或补齐整组。连接错误和服务端鉴权失败会在实际生成时出现，可用脱敏资料复测结构化输出及引用。
 - 如果直连 DeepSeek 时连接被断开，而且本机已经设置 `HTTPS_PROXY`，可在启动后端的 PowerShell 中设置 `$env:NODE_USE_ENV_PROXY = '1'`，让 Node.js 使用现有代理。此设置只影响该 PowerShell 启动的进程。
 - 本地开发库由一个后端实例使用。备份时先停止后端并确认资料导入已经结束，再复制 SQLite 数据文件。恢复时将配置指向恢复副本，再重启并核对原有对话与引用。
+
+## 放入可下载协议或表格原件
+
+1. 先导入对应的知识 Markdown，确认知识库中已能查看生效资料，记下资料编号。
+2. 在仓库根目录的 PowerShell 中，使用与工作台相同的 `WORKBENCH_DB_PATH`，为本地共享文档预置原件：
+
+   ```powershell
+   npm run knowledge:attach-file -- example-agreement "C:\approved\示例协议.pdf"
+   ```
+
+   CLI 使用本地生效的共享文档编号。知识库页也支持关联、替换和移除原件。个人资料由上传账号操作，团队资料由 Leader 操作。文件类型为 PDF、DOCX、XLSX、MD 或 TXT，每份原件上限为 20 MiB。
+3. 从知识库下载，或在对话中问「把《示例协议》文件发我」。原件会按原始字节下载。每份生效资料都可从预览区下载 Markdown，团队快照导出当前可见正文。待核样例在答复中保留待核提示。

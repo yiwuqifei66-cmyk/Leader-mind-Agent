@@ -6,6 +6,7 @@
 
 ## 2026-12-10
 
+- **知识可下载原件存 SQLite `knowledge_files` 表，对话要文件走确定性路由与结构化 `Answer.files` 卡片。** 原件支持 PDF/DOCX/XLSX/MD/TXT（单文件上限 20 MiB，含魔数/编码与文件名清洗），无原件的生效资料默认可导出 `.md`；原件与业务库共用单文件 SQLite 便于部署备份且避免路径穿越。团队原件支持 `npm run knowledge:attach-file` 预置及 `leader` 在知识库页上传/移除，个人原件仅本人可见可操作。对话明确索要文件时走确定性文件匹配，查无此件返回 `insufficient` 绝不编造。依据：2026-12-10 切片 ③ 架构拍板。若未来引入百 MB 级音视频大文件，再另行评估对象存储迁移。
 - **试用反馈与单条答复纠错合并为统一 `feedback` 表，生命周期独立于对话，网页端全员仅看本人。** 老库启动时自动平滑迁移旧 `feedback` 表并保留 `POST /api/messages/:id/feedback` 兼容；`conversation_id`/`message_id`/`answer_id` 仅为可选参考标签、不设强外键，删除对话时完整保留已提交意见；网页端 `GET /api/feedback` 与导出接口严格按账号隔离（含 `leader` 也只看本人），全量汇总统一通过本机 `npm run feedback:export -- [markdown|csv]` 导出。依据：2026-12-10 切片 ② 架构拍板。若后续需在网页端开放 Leader 跨账号总览，再单独增加角色鉴权与审计范围。
 - **DeepSeek 思考和正式答复分别流式处理。** 知识循环在尚无可用证据且仍可调用工具时使用 `none`，已有可用证据或必须终结时使用 `medium`。模型思考与知识工具提示随运行保存，正文继续在答复及引用校验后发送。实时终态继续播放正文并可跳过，历史答复直接完整展示。 [运行事件契约](BACKEND_API.md#运行结果与-sse)
 

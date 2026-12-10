@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { RequestError, type KnowledgeCategory } from './contracts.js'
 import { writeTransaction } from './database.js'
+import type { KnowledgeFileStore } from './knowledge-files.js'
 import type { KnowledgeStore } from './knowledge.js'
 import { notFound } from './workbench-store.js'
 
@@ -32,7 +33,8 @@ function describe(upload: Omit<Upload, 'bytes' | 'owner'>) {
 }
 
 export class PersonalKnowledge {
-  constructor(private readonly db: DatabaseSync, private readonly knowledge: KnowledgeStore) {
+  constructor(private readonly db: DatabaseSync, private readonly knowledge: KnowledgeStore,
+    private readonly files: KnowledgeFileStore) {
     db.exec(`CREATE TABLE IF NOT EXISTS personal_knowledge_uploads (
       id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL REFERENCES sessions(id),
       name TEXT NOT NULL, bytes BLOB NOT NULL, fingerprint TEXT NOT NULL,
@@ -107,9 +109,11 @@ export class PersonalKnowledge {
         AND owner_session = ? AND category = 'leader_script' AND active = 1`).get(id, owner)
       if (typeof script?.version === 'string') {
         this.knowledge.withdraw(id, script.version)
+        this.files.remove(id)
         return { ok: true }
       }
       this.owned(owner, id)
+      this.files.remove(id)
       this.db.prepare('DELETE FROM knowledge_search WHERE rowid IN (SELECT row_id FROM knowledge_passages WHERE document_id = ?)')
         .run(id)
       this.db.prepare('DELETE FROM knowledge_passages WHERE document_id = ?').run(id)
