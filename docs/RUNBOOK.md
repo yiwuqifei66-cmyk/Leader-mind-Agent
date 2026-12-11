@@ -125,3 +125,57 @@ npm test
 
    CLI 使用本地生效的共享文档编号。知识库页也支持关联、替换和移除原件。个人资料由上传账号操作，团队资料由 Leader 操作。文件类型为 PDF、DOCX、XLSX、MD 或 TXT，每份原件上限为 20 MiB。
 3. 从知识库下载，或在对话中问「把《示例协议》文件发我」。原件会按原始字节下载。每份生效资料都可从预览区下载 Markdown，团队快照导出当前可见正文。待核样例在答复中保留待核提示。
+
+## 生产部署（Docker 单容器 + Nginx HTTPS）
+
+生产环境由后端 Fastify 同源托管构建后的 `frontend/dist`（免生产 Vite 代理与 CORS），使用 `node:24-slim` 多阶段镜像与宿主机持久化目录，零干扰服务器上其他服务。给非开发老师的访问说明见 [老师试用说明](TRIAL_ACCESS.md)。
+
+### 1. 关键环境变量
+
+| 环境变量 | 生产值 / 说明 |
+| --- | --- |
+| `NODE_ENV` | `production`（自动托管 `frontend/dist`） |
+| `WORKBENCH_HOST` | `0.0.0.0`（容器内监听地址，宿主机侧仅映射 `127.0.0.1:13001:3001`） |
+| `WORKBENCH_PORT` | `3001` |
+| `WORKBENCH_DB_PATH` | `/app/.data/workbench.sqlite`（持久化挂载到宿主机 `/opt/leader-workbench/data`） |
+| `WORKBENCH_TRUST_PROXY` | `true`（Nginx HTTPS 反代场景必填，确保 `Secure` Cookie 与限流 IP 正确） |
+| `WORKBENCH_DEFAULT_ROLE` | `leader`（**试用期临时开关**：全员注册/登录生效 `leader` 而数据库仍存 `member`；**正式上线前必须删掉或改为 `member`**） |
+| DeepSeek 密钥 | 仅放宿主机 `/opt/leader-workbench/data/model.env`（`chmod 600`），内容见上方「可选模型接入」，**永不进 Git 或镜像** |
+
+### 2. 首次部署与日常运维命令（云服务器）
+
+```bash
+# 1) 准备持久化目录与密钥（密钥文件手动写入，chmod 600）
+mkdir -p /opt/leader-workbench/data
+chmod 600 /opt/leader-workbench/data/model.env
+
+# 2) 构建并后台启动单容器（内存上限 512m，不触碰其他容器与 PostgreSQL）
+cd /opt/leader-workbench/app
+docker compose up -d --build
+
+# 3) 首次导入知识库（样例或传入脱敏知识包目录）
+docker exec leader-workbench node backend/dist/import-knowledge.js --seed
+# 导入其他资料：docker exec leader-workbench node backend/dist/import-knowledge.js /app/.data/imports/*.md
+
+# 4) 查看健康状态与日志
+curl -sf http://127.0.0.1:13001/api/health
+docker logs --tail 100 -f leader-workbench
+
+# 5) 运维导出全量试用反馈 / 指定正式 Leader / 关联原件
+docker exec leader-workbench node backend/dist/export-feedback.js markdown > trial-feedback.md
+docker exec leader-workbench node backend/dist/set-account-role.js <username> leader
+docker exec leader-workbench node backend/dist/attach-knowledge-file.js <documentId> /app/.data/<file.pdf>
+```
+
+### 3. Nginx 反向代理要点（`https://jiaowu.luisclaw.cloud`）
+
+- 反代目标：`http://127.0.0.1:13001`
+- 必须配置 `proxy_buffering off;`、`proxy_cache off;`、`proxy_read_timeout 300s;`（确保 DeepSeek 思考流与答复 SSE 实时输出不被缓冲）
+- 必须配置 `client_max_body_size 25m;`（支持 20 MiB 协议/表格原件与图片上传）
+- 透传 `Host`、`X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto`
+- 每次改配置前先执行 `nginx -t`，通过后再 `systemctl reload nginx`；使用 `certbot --nginx -d jiaowu.luisclaw.cloud` 签发并自动续期 HTTPS 证书。
+
+### 4. 更新代码与备份
+
+- **更新代码**：同步最新仓库代码到 `/opt/leader-workbench/app` 后执行 `docker compose up -d --build`（宿主机 `/opt/leader-workbench/data` 数据不丢）。
+- **备份数据库**：先停止容器或低峰期复制 `/opt/leader-workbench/data/workbench.sqlite*`；恢复时放回文件并 `docker restart leader-workbench`。

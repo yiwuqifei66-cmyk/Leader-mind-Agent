@@ -31,12 +31,25 @@ function credentials(username: unknown, password: unknown) {
   return { name, secret }
 }
 
+function parseDefaultRole(value: string | undefined): AccountRole {
+  const normalized = value?.trim().toLowerCase()
+  if (!normalized || normalized === 'member') return 'member'
+  if (normalized === 'leader') return 'leader'
+  throw new Error('WORKBENCH_DEFAULT_ROLE must be "member" or "leader".')
+}
+
 export class AccountAuth {
   private readonly attempts = new Map<string, { expiresAt: number; count: number }>()
   private readonly usernameAttempts = new Map<string, { expiresAt: number; count: number }>()
   private readonly leaderIds = new Set<string>()
+  private readonly defaultRole: AccountRole
 
-  constructor(private readonly db: DatabaseSync, leaderUsernames = process.env.WORKBENCH_LEADER_USERNAMES ?? '') {
+  constructor(
+    private readonly db: DatabaseSync,
+    leaderUsernames = process.env.WORKBENCH_LEADER_USERNAMES ?? '',
+    defaultRole: AccountRole = parseDefaultRole(process.env.WORKBENCH_DEFAULT_ROLE),
+  ) {
+    this.defaultRole = defaultRole
     db.exec(`
       CREATE TABLE IF NOT EXISTS workbench_accounts (
         id TEXT PRIMARY KEY NOT NULL,
@@ -74,7 +87,7 @@ export class AccountAuth {
   }
 
   private user({ id, username, role }: AccountUser): AccountUser {
-    return { id, username, role: this.leaderIds.has(id) ? 'leader' : role }
+    return { id, username, role: this.defaultRole === 'leader' || this.leaderIds.has(id) ? 'leader' : role }
   }
 
   legacyOwner(token: string | undefined): string | undefined {
@@ -144,7 +157,7 @@ export class AccountAuth {
         INSERT INTO workbench_accounts (id, username, owner_id, password_salt, password_hash) VALUES (?, ?, ?, ?, ?)
       `).run(id, name, ownerId, salt, hash)
       const token = this.issue(id, previousToken)
-      const user: AccountUser = { id, username: name, role: 'member' }
+      const user = this.user({ id, username: name, role: 'member' })
       return { user, token }
     })
   }

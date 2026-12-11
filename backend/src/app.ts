@@ -7,7 +7,7 @@ import { AccountAuth, accountCookie, accountSessionSeconds, legacyCookie, sessio
 import type { ModelClient } from './agent/model-client.js'
 import { extractPersonalMemory } from './agent/memory-extraction.js'
 import { imageLimit, validateAttachment } from './attachment.js'
-import type { AgentAdapter, FeedbackCategory, MemoryKind, Run, SearchConditions } from './contracts.js'
+import type { AccountRole, AgentAdapter, FeedbackCategory, MemoryKind, Run, SearchConditions } from './contracts.js'
 import { RequestError } from './contracts.js'
 import { openDatabase, writeTransaction } from './database.js'
 import { feedbackCategoryLabels, formatFeedbackCsv, formatFeedbackMarkdown } from './feedback-export.js'
@@ -18,6 +18,7 @@ import { ModelCatalog } from './model-catalog.js'
 import { documentLimit, PersonalKnowledge } from './personal-knowledge.js'
 import { PersonalMemory, type MemoryExtractor } from './personal-memory.js'
 import { RunService } from './run-service.js'
+import { createStaticHosting } from './static-hosting.js'
 import { isLinkedKnowledgeId, type TeamKnowledge } from './team-knowledge.js'
 import { notFound, WorkbenchStore, type AttachmentLimits } from './workbench-store.js'
 
@@ -102,6 +103,8 @@ export interface AppOptions {
   memoryExtractor?: MemoryExtractor
   teamKnowledge?: TeamKnowledge
   accountLogin?: boolean
+  defaultRole?: AccountRole
+  staticDir?: string
   trustProxy?: boolean
 }
 
@@ -148,7 +151,12 @@ export function createApp(options: AppOptions = {}) {
   }
   const store = new WorkbenchStore(db, options.attachmentLimits)
   const authenticationRequired = options.accountLogin ?? false
-  const accounts = new AccountAuth(db, authenticationRequired ? process.env.WORKBENCH_LEADER_USERNAMES ?? '' : '')
+  const accounts = new AccountAuth(
+    db,
+    authenticationRequired ? process.env.WORKBENCH_LEADER_USERNAMES ?? '' : '',
+    options.defaultRole,
+  )
+  const staticHosting = createStaticHosting(options.staticDir)
 
   function requireAccount(request: FastifyRequest) {
     const session = authenticationRequired ? accounts.current(request.cookies[accountCookie]) : undefined
@@ -294,10 +302,14 @@ export function createApp(options: AppOptions = {}) {
     request.log.error({ requestId: request.id, name: error instanceof Error ? error.name : 'Error' }, 'Workbench request failed')
     void reply.code(500).send({ error: { code: 'INTERNAL_ERROR', message: '工作台服务暂时不可用。' } })
   })
-  app.setNotFoundHandler((_request, reply) => reply.code(404).send({
-    error: { code: 'NOT_FOUND', message: '找不到这条记录。' },
-  }))
+  app.setNotFoundHandler((request, reply) => {
+    if (staticHosting?.serve(request, reply)) return
+    return reply.code(404).send({
+      error: { code: 'NOT_FOUND', message: '找不到这条记录。' },
+    })
+  })
 
+  app.get('/api/health', () => ({ ok: true }))
   app.get('/api/auth/me', accountState)
   if (authenticationRequired) {
     function signIn(request: FastifyRequest, reply: FastifyReply, token: string) {

@@ -14,6 +14,8 @@
 
 | 切片 | 状态 | 允许路径（建议） | 验收 / 停手条件 |
 | --- | --- | --- | --- |
+| 试用期临时行为待改：`WORKBENCH_DEFAULT_ROLE=leader` | **临时开启中 · 正式上线前必改回** | `docker-compose.yml`（移除或改 `member`） | 当前试用期线上配置默认所有注册/登录账号生效 `leader` 以便测试全部功能；数据库仍落 `member`，正式上线关闭开关后自动恢复普通权限并按需用 `account:set-role` 授权真正 Leader。 |
+| 切片 ①：部署上线（单容器同源 + Nginx HTTPS） | 开发完成 · 本地自动化通过 · 云服务器上线与 HTTPS 验收中 | `backend/src/server.ts`、`app.ts`、`static-hosting.ts`、`account-auth.ts`、`Dockerfile`、`docker-compose.yml`、`docs/TRIAL_ACCESS.md`、`docs/RUNBOOK.md` 及测试 | 四项检查通过（后端 174/174、前端 14/14），覆盖 `WORKBENCH_DEFAULT_ROLE` 生效/关闭恢复/非法值拦截、同源静态托管与 SPA 回退、路径穿越 404 防护、`/api/health`。待完成云服务器容器启动、知识库/密钥落盘与 `https://jiaowu.luisclaw.cloud` 实测。 |
 | 切片 ③：文件模块（调取 / 导出协议或表格） | 开发完成 · 本地自动化联调通过 · 浏览器交互及业务验收待验证 | `backend/`（`knowledge_files`、下载与上传路由、CLI、确定性 `file-request` 路由与测试）、`frontend/`（知识库原件管理与答复下载卡片）、`package.json` 及文档 | 四项检查通过（`npm run check`、`npm run build`、后端 171/171、前端 14/14）。覆盖 PDF/DOCX/XLSX/MD/TXT 魔数与大小校验、Markdown 生效版导出、对话要文件命中与未命中不编造、待核提示保留、未登录 401/跨账号 404/普通成员团队上传 403、删除个人资料联动清理及护栏回归。 |
 | 切片 ②：试用反馈 / 问题收集 | 开发完成 · 本地自动化联调通过 · 浏览器交互及业务验收待验证 | `backend/`（统一 `feedback` 表、路由、导出与测试）、`frontend/`（侧栏入口与试用反馈页）、`package.json` 及文档 | 四项检查通过（`npm run check`、`npm run build`、后端 163/163、前端 14/14）。覆盖统一表迁移、删对话保留意见、全员严格隔离（含 Leader）、跨账号 ID 返回 404、Markdown/CSV 导出与公式转义、本机 `npm run feedback:export` 全量导出。 |
 | DeepSeek 流式思考与答复播放 | 开发完成 · 本地自动化联调通过 · 实机与业务验收待确认 | 模型与 Agent、SQLite、运行 SSE、答复卡片及对应测试与契约 | 四项检查通过，后端 157/157、前端 14/14。模拟流覆盖档位、跨块解析、取消、250 ms 落库、8,000 字符上限、重连和答复隔离。前端覆盖 Unicode、实时完成续播、跳过和历史折叠。 |

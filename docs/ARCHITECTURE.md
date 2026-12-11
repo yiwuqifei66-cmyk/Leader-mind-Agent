@@ -13,12 +13,13 @@
   - 设置账号角色：`npm run account:set-role -- <username> <leader|member>`
   - 导出全量试用反馈（运维本机）：`npm run feedback:export -- [markdown|csv]`
   - 关联知识库原件（运维本机）：`npm run knowledge:attach-file -- <documentId> <本地文件路径>`
+  - 生产单进程启动：`NODE_ENV=production npm start`（或容器 `docker compose up -d --build`）
 
 ## 2. 目录与核心文件分工
 | 文件 | 职责 |
 | --- | --- |
-| `backend/src/server.ts` / `app.ts` | 服务启动、环境变量读取、Fastify 路由、Cookie/CSRF 同源校验、SSE 流管理 |
-| `backend/src/account-auth.ts` | 账号注册/登录/登出、scrypt 密码哈希、`leader`/`member` 角色解析、双维度防 DoS 限流 |
+| `backend/src/server.ts` / `app.ts` / `static-hosting.ts` | 服务启动、环境变量读取（含 `WORKBENCH_HOST` / `WORKBENCH_STATIC_DIR`）、Fastify 路由、生产同源静态资源与 SPA 托管、`/api/health`、Cookie/CSRF 同源校验、SSE 流管理 |
+| `backend/src/account-auth.ts` | 账号注册/登录/登出、scrypt 密码哈希、`leader`/`member` 角色解析（含 `WORKBENCH_DEFAULT_ROLE` 试用开关）、双维度防 DoS 限流 |
 | `backend/src/contracts.ts` | 前后端共享的数据结构、错误码（`RequestError`）与 Agent 输入/输出契约 |
 | `backend/src/database.ts` / `workbench-store.ts` | SQLite 初始化、安全写事务（`writeTransaction`）、会话/消息/运行/附件配额/统一 `feedback` 表与平滑迁移、对话级联删除（保留反馈） |
 | `backend/src/feedback-export.ts` / `export-feedback.ts` | 试用反馈 Markdown / CSV 格式化（含 CSV 公式注入防护）与本机运维全量导出 CLI |
@@ -52,7 +53,8 @@
 - **核心输出护栏**（`backend/test/output-mode-guardrails.test.ts`）：`checklist`、`parent_message`、`trial_rule`、`needs_more_info`、`insufficient`、`needs_verification` 走确定性交付，仅普通有据 `method` 问答允许模型润色；**任何改动不得删减护栏断言**。
 
 ## 5. 排错入口速查
-- **401/403/429 登录、角色或反代跨源报错**：查 [account-auth.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/account-auth.ts)、[app.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/app.ts)（确认 `WORKBENCH_TRUST_PROXY` 与 `WORKBENCH_LEADER_USERNAMES`）。
+- **401/403/429 登录、角色或反代跨源报错**：查 [account-auth.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/account-auth.ts)、[app.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/app.ts)（确认 `WORKBENCH_TRUST_PROXY`、`WORKBENCH_LEADER_USERNAMES` 与 `WORKBENCH_DEFAULT_ROLE`）。
+- **生产页面 404 / 静态资源加载异常 / SSE 卡顿**：查 [static-hosting.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/static-hosting.ts)、[server.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/server.ts)、[docker-compose.yml](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/docker-compose.yml) 及 Nginx `proxy_buffering off` 配置。
 - **搜不到资料、引用空壳或团队快照异常**：查 [knowledge.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/knowledge.ts) 与 [team-knowledge.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/team-knowledge.ts)。
 - **答复跑偏、模型 502/超时或工具循环异常**：查 [loop.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/loop.ts)、[index.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/index.ts)、[deepseek-model.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/deepseek-model.ts)。
 - **流式断线、重试错位或删除后残留**：查 [run-service.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/run-service.ts)、[workbench-store.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/workbench-store.ts) 与 [useWorkbench.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/useWorkbench.ts)。

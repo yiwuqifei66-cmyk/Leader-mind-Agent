@@ -1,0 +1,9 @@
+.git
+.gitignore
+.data
+node_modules
+backend/dist
+frontend/dist
+docs/AGENT_ARCHITECTURE.local.md
+*.local
+*.log
