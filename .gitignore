@@ -4,3 +4,4 @@ dist/
 *.log
 .data/
 /docs/AGENT_ARCHITECTURE.local.md
+/docs/workflows/
