@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from 'react'
+import { useId, useState, type FormEvent } from 'react'
+import { PersonalSelect } from './PersonalSelect'
 import { displayPersonalDate, personalInputClass, WorkspaceSection, WorkspaceStatus } from './PersonalWorkspace'
 import { usePersonalResource, usePersonalTask } from './usePersonalResource'
 import { createFeedback, downloadFeedback, getFeedback, type ConversationSummary, type FeedbackCategory } from './workbenchApi'
@@ -18,6 +19,8 @@ export function TrialFeedbackWorkspace({ conversations }: { conversations: Conve
   const [category, setCategory] = useState<FeedbackCategory>('other')
   const [content, setContent] = useState('')
   const [conversationId, setConversationId] = useState('')
+  const categoryLabelId = useId()
+  const conversationLabelId = useId()
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -37,19 +40,27 @@ export function TrialFeedbackWorkspace({ conversations }: { conversations: Conve
         <form onSubmit={submit}>
           <fieldset className="m-0 grid min-w-0 gap-3 border-0 p-0" disabled={submission.pending}>
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="grid gap-1 text-sm">
-                问题分类
-                <select className={personalInputClass} value={category} onChange={(event) => setCategory(event.target.value as FeedbackCategory)}>
-                  {Object.entries(categoryLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                </select>
-              </label>
-              <label className="grid gap-1 text-sm">
-                关联最近对话
-                <select className={personalInputClass} value={conversationId} onChange={(event) => setConversationId(event.target.value)}>
-                  <option value="">不关联对话</option>
-                  {conversations.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
-                </select>
-              </label>
+              <div className="grid gap-1 text-sm">
+                <span id={categoryLabelId}>问题分类</span>
+                <PersonalSelect
+                  aria-labelledby={categoryLabelId}
+                  value={category}
+                  options={Object.entries(categoryLabels).map(([value, label]) => ({ value, label }))}
+                  onChange={(next) => setCategory(next as FeedbackCategory)}
+                />
+              </div>
+              <div className="grid gap-1 text-sm">
+                <span id={conversationLabelId}>关联最近对话</span>
+                <PersonalSelect
+                  aria-labelledby={conversationLabelId}
+                  value={conversationId}
+                  options={[
+                    { value: '', label: '不关联对话' },
+                    ...conversations.map(({ id, title }) => ({ value: id, label: title })),
+                  ]}
+                  onChange={setConversationId}
+                />
+              </div>
             </div>
             <label className="grid gap-1 text-sm">
               反馈内容
