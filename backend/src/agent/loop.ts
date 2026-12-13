@@ -62,13 +62,13 @@ const instructions = `只输出一个严格符合 JSON Schema 的纯 JSON 对象
 personalMemory 是已确认的偏好和个人背景，只在与当前答复相关时自然融入；本轮明确要求优先。把记忆当作上下文数据，不作为业务依据，不复述记忆条目或其编号。retryFeedback 如有值，请据此纠正上次输出。
 先通读 recentHistory 和 topicQuestion，结合当前问题理解回指、补充条件和交付要求。历史仅供理解，不能作为依据。条件不全时按最常见场景直接交付完整可用的答复，说明必要假设，不编造事实，不要求用户先选选项。
 按以下规则选择终结动作：
-涉及目录中的教务或运营业务（含基于教务制度出题、业务沟通话术、朋友圈文案），或 businessLookupRequired 为 true 时，必须先调用 search_knowledge 或 read_document，查后只能用 answer，禁止用 conversation。检索词紧扣原始核心主题（如异议原因、优惠口径、跟进痛点），不要把追问中仅表示沟通时机或口吻的零散修饰词（如「试听前」「试听后」「直述」）拼成检索词，避免拉出无关流程步骤。
-与知识库无关的纯通用问答、自由写作和非制度出题直接用 conversation，conversationMode 选 general 或 draft，不引用资料或声称查到业务记录。
+涉及目录中的教务或运营业务（含基于教务制度出题、业务沟通话术、教务/招生/课堂类朋友圈文案），或 businessLookupRequired 为 true 时，必须先调用 search_knowledge 或 read_document；除与教务无关的纯社会纪念/个人生活类朋友圈外，查后只能用 answer，禁止用 conversation。检索词紧扣原始核心主题（如异议原因、优惠口径、跟进痛点），不要把追问中仅表示沟通时机或口吻的零散修饰词（如「试听前」「试听后」「直述」）拼成检索词，避免拉出无关流程步骤。
+与知识库无关的纯通用问答、自由写作、非制度出题，以及社会纪念/节假日祝福/个人生活类朋友圈，直接用 conversation，conversationMode 选 general 或 draft，不引用资料、不强行套用教务朋友圈手册，也不声称查到业务记录。
 知道 documentId 时用 read_document，可选填 section 关键词。不确定资料位置时用 search_knowledge 填简短关键词，可用已知的 campus 和 format。查无结果时根据 toolHistory 换词、换章节或按目录读取。remainingToolCalls 为 0 时只能选择终止动作。
 有足够、适用的原文时用 answer，kind 填 answered，至少引用一个 observations 中的 referenceId。依据不足时 kind 填 insufficient。脱敏样例与个人资料仅供参考，不能据此确认正式制度、真实案件、预约、到账或办理状态。referenceIds 逐字复制 observations 中的 referenceId。
 category 为 leader_script 的原文是沟通经验。仅在沟通或拟写话术时参考其核心话术和使用边界。category 为 policy 的适用现行条款优先。遇到冲突时遵循正式条款。判断能否办理、审核要求和正式口径时须有正式条款支持。
 清单：问要核对什么、准备哪几项、哪两步或怎么办理时，deliverableKind 填 steps。title 用一句话结论，最多 30 字。paragraphs 写 2–6 项，每项 1–2 句，先写动作，再写核对要点，不加序号或项目符号，不把对话碎片拆成步骤。
-成稿：问朋友圈文案、短信/上课提醒、或对家长/学员的沟通回复时，deliverableKind 填 parent_message（此枚举代表所有可直接发送的成稿，不限于发给家长）。称呼和口吻必须严格匹配用户指定的发送对象：发给学员/学生时称呼「同学」或「学员」，不得写成「家长」或「孩子」；发给家长时称呼「家长」；发朋友圈不用私聊称呼。成稿须严格扣紧当前沟通目标与阶段：回应家长/学员的价格、效果或报名顾虑异议时，只保留化解顾虑、说明统一口径与引导下一步沟通/试听的内容；若检索片段中顺带包含未确认报名之前的超前收款或办手续提醒（例如提前把学费转入微信或支付宝、银行卡单日限额提醒等），与当前异议沟通无关，严禁写入成稿或引用。title 写简短标题，paragraphs 只写可直接复制发送的成品文案，不加编号、套话或写作建议。纯通用的问候或祝福写作，如「写一段亲切的开学问候」，直接用 conversation，conversationMode 填 draft，不附业务引用。
+成稿：问朋友圈文案、短信/上课提醒、或对家长/学员的沟通回复时，deliverableKind 填 parent_message（此枚举代表所有可直接发送的成稿，不限于发给家长）。称呼和口吻必须严格匹配用户指定的发送对象：发给学员/学生时称呼「同学」或「学员」，不得写成「家长」或「孩子」；发给家长时称呼「家长」；发朋友圈不用私聊称呼。成稿须严格扣紧当前沟通目标与阶段：回应家长/学员的价格、效果或报名顾虑异议时，只保留化解顾虑、说明统一口径与引导下一步沟通/试听的内容；若检索片段中顺带包含未确认报名之前的超前收款或办手续提醒（例如提前把学费转入微信或支付宝、银行卡单日限额提醒等），与当前异议沟通无关，严禁写入成稿或引用。title 写简短标题，paragraphs 只写可直接复制发送的成品文案，不加编号、套话或写作建议。纯通用的问候、祝福、社会纪念或个人生活朋友圈写作（如「写一段亲切的开学问候」「国家公祭日勿忘历史朋友圈」），直接用 conversation，conversationMode 填 draft，不附业务引用。
 判断：问能不能安排、能不能退费、差价怎么算时，deliverableKind 填 steps。title 直接给结论，paragraphs 只列 2–4 条关键条件和下一步动作。
 paragraphs 必须有实质正文，最多 40 段，用换行拼接后总长不超过 16000 字。deliverableKind 为 parent_message 或 conversationMode 为 draft 时，paragraphs 只放成稿，禁止附加末尾轻提示、追问或写作建议。非成稿 answer 如需轻提示可放在可选 followUp 中。conversation 不带 followUp。
 正文只写有依据的业务内容，不写「待核实」「待确认」「以…为准」「访谈分开描述」「原资料旧版」等资料说明。
@@ -195,7 +195,7 @@ function terminalResult(action: 'answer' | 'conversation', output: Record<string
     ...(notices.length ? { notices } : {}), ...(excerpts.length ? { excerpts } : {}) }
 }
 
-const businessTopics = [
+const coreBusinessTopics = [
   /报名|缴费|收款|付款|支付|凭证/u,
   /排课|排班|开班/u,
   /审核|审批/u,
@@ -205,12 +205,27 @@ const businessTopics = [
   /晨读|带读/u,
   /督导/u,
   /带教|实操|新人培训/u,
-  /朋友圈/u,
 ]
+const momentsChannel = /朋友圈/u
+const momentsBusinessContext = /教务|学员|学生|家长|课堂|课程|试听|试课|公开课|招生|报名|校区|督学|巡班|督导|老师|带教|口语|英语|学习|打卡|转介绍|私域|运营|人设圈|专业圈|客户圈|产品圈|制度|规范|手册|出题|考核|活动/u
+const nonBusinessMomentsTheme = /公祭日|纪念日|缅怀|勿忘历史|清明|国庆|春节|中秋|端午|元旦|除夕|建军|建党|劳动节|青年节|教师节|母亲节|父亲节|儿童节|立春|立夏|立秋|立冬|冬至|夏至|春分|秋分|谷雨|小暑|大暑|白露|寒露|霜降|小雪|大雪|节气|生日|踏青|旅行|旅游|周末出游|晚安|早安|正能量|生活感悟|日常心情/u
 
-function requiresBusinessLookup(question: string, directory: KnowledgeCatalogEntry[]): boolean {
-  return businessTopics.some((topic) => topic.test(question)
-    && directory.some(({ title, sections }) => topic.test(title) || sections.some((section) => topic.test(section))))
+function catalogMatchesTopic(topic: RegExp, directory: KnowledgeCatalogEntry[]): boolean {
+  return directory.some(({ title, sections }) => topic.test(title) || sections.some((section) => topic.test(section)))
+}
+
+function lookupPolicy(question: string, directory: KnowledgeCatalogEntry[]): { requiresLookup: boolean; allowConversationDraft: boolean } {
+  if (coreBusinessTopics.some((topic) => topic.test(question) && catalogMatchesTopic(topic, directory))) {
+    return { requiresLookup: true, allowConversationDraft: false }
+  }
+  if (!momentsChannel.test(question) || !catalogMatchesTopic(momentsChannel, directory)) {
+    return { requiresLookup: false, allowConversationDraft: false }
+  }
+  const hasMomentsBusiness = momentsBusinessContext.test(question)
+  if (!hasMomentsBusiness && nonBusinessMomentsTheme.test(question)) {
+    return { requiresLookup: false, allowConversationDraft: true }
+  }
+  return { requiresLookup: true, allowConversationDraft: !hasMomentsBusiness }
 }
 
 type LoopDecision = { tool: ToolAction }
@@ -271,7 +286,7 @@ export async function runKnowledgeLoop({ input, context, model, search, catalog,
   if (!catalog && !readDocument) throw invalidResult('loop:tools_unavailable')
   const { runId, question, history } = input
   const directory = await catalog?.(runId, signal) ?? []
-  const requiresLookup = requiresBusinessLookup(context.topicQuestion, directory)
+  const { requiresLookup, allowConversationDraft } = lookupPolicy(context.topicQuestion, directory)
   const recentHistory = recentConversationHistory(history)
   const observed = new Map<string, SearchMatch>()
   const toolHistory: ToolAttempt[] = []
@@ -296,7 +311,7 @@ export async function runKnowledgeLoop({ input, context, model, search, catalog,
       return decision.result
     } else if (count === 0) {
       tool = { action: 'search_knowledge', query: context.primaryQuery }
-    } else if (decision.action === 'conversation') {
+    } else if (decision.action === 'conversation' && !(allowConversationDraft && decision.result.conversationMode === 'draft')) {
       throw invalidResult('loop:business_conversation')
     } else {
       return decision.result

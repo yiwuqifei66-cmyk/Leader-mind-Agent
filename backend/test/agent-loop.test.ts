@@ -891,3 +891,42 @@ test('cancellation before or during a compression retry stops generation and too
     assert.equal(calls.length, abortAt)
   }
 })
+
+test('non-business moments writing avoids false business_conversation errors while academic moments stay grounded', async (t) => {
+  const memorialDraft = '铭记历史，珍爱和平，吾辈自强。'
+  const personalDraft = '周末带猫晒太阳，慢下来感受微风和阳光。'
+
+  // 1. Explicit civic memorial moments bypasses mandatory business lookup cleanly on turn 1.
+  const memorial = modelFor(() => ({ action: 'conversation', conversationMode: 'draft', paragraphs: [memorialDraft] }))
+  const memorialApp = fixture(t, memorial.model)
+  moments(memorialApp.knowledge)
+  const memorialRun = (await (await memorialApp.session()).ask('今天是国家公祭日，帮我编辑一条朋友圈，呼吁大家勿忘历史')).run
+  assert.equal(memorialRun.status, 'completed')
+  assert.equal(memorialRun.answer?.kind, 'conversation')
+  assert.equal(memorialRun.answer?.conversationMode, 'draft')
+  assert.equal(memorialRun.text, memorialDraft)
+  assert.deepEqual(memorialRun.answer?.citations, [])
+  assert.equal(memorial.calls.length, 1)
+  assert.equal(memorial.calls[0]?.businessLookupRequired, false)
+
+  // 2. Unlisted personal lifestyle moments can gracefully return conversation/draft after checking catalog.
+  const lifestyle = modelFor(() => ({ action: 'conversation', conversationMode: 'draft', paragraphs: [personalDraft] }))
+  const lifestyleApp = fixture(t, lifestyle.model)
+  moments(lifestyleApp.knowledge)
+  const lifestyleRun = (await (await lifestyleApp.session()).ask('周末带猫去公园晒太阳，帮我写一条轻松的朋友圈')).run
+  assert.equal(lifestyleRun.status, 'completed')
+  assert.equal(lifestyleRun.answer?.kind, 'conversation')
+  assert.equal(lifestyleRun.answer?.conversationMode, 'draft')
+  assert.equal(lifestyleRun.text, personalDraft)
+  assert.deepEqual(lifestyleRun.answer?.citations, [])
+  assert.equal(lifestyle.calls.length, 2)
+
+  // 3. Academic supervision moments remains strictly grounded and still rejects conversation fallback.
+  const supervision = modelFor(() => ({ action: 'conversation', conversationMode: 'draft', paragraphs: ['巡班日常。'] }))
+  const supervisionApp = fixture(t, supervision.model)
+  moments(supervisionApp.knowledge)
+  const supervisionRun = (await (await supervisionApp.session()).ask('今天教务巡班发一条展示督学的朋友圈')).run
+  assert.equal(supervisionRun.status, 'failed')
+  assert.equal(supervisionRun.error?.code, 'INVALID_AGENT_RESULT')
+  assert.equal(supervision.calls[0]?.businessLookupRequired, true)
+})
