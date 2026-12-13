@@ -2,6 +2,17 @@ import type { Citation } from "./demo";
 
 export type AccountUser = { id: string; username: string; role: "leader" | "member" };
 export type KnowledgeCategory = "policy" | "leader_script";
+export type KnowledgeTopic = "consultation" | "enrollment" | "finance" | "communication" | "supervision" | "forms" | "other";
+
+export const knowledgeTopicLabels: Record<KnowledgeTopic, string> = {
+  consultation: "招生咨询与试听",
+  enrollment: "报名排课与开班",
+  finance: "收费退费与转课",
+  communication: "家长沟通与话术",
+  supervision: "督导考核与带教",
+  forms: "常用协议与表格",
+  other: "其他资料",
+};
 
 export type AttachedFileMeta = { fileName: string; mediaType: string; size: number; updatedAt: string };
 
@@ -23,9 +34,30 @@ export type ServerCitation = Omit<Citation, "excerpt"> & {
   fileName?: string;
   visibility?: "personal" | "team";
   category?: KnowledgeCategory;
+  canonicalDocumentId?: string;
+  canonicalTitle?: string;
+  canonicalTopic?: KnowledgeTopic;
+  canonicalSection?: string;
+  canonicalDownloadable?: boolean;
+  canonicalFileName?: string;
 };
 
 export type CitationReference = Citation | ServerCitation;
+
+export type CanonicalSection = { heading: string; text: string };
+
+export type CanonicalPreview = {
+  id: string;
+  title: string;
+  topic: KnowledgeTopic;
+  summary: string;
+  version: string;
+  status: "sample" | "reviewed";
+  sections: CanonicalSection[];
+  matchedSection?: string;
+  downloadable: true;
+  attachedFile?: AttachedFileMeta;
+};
 
 export function citationKey(citation: CitationReference): string {
   return "documentId" in citation
@@ -41,6 +73,7 @@ export type CitationPreview = ServerCitation & {
     campus?: { kind: "all" | "unknown" } | { kind: "specific"; names: string[] };
     format?: "online" | "offline" | "any" | "unknown";
   };
+  canonical?: CanonicalPreview;
 };
 
 export type Clarification = { id: string; label: string; fill: string };

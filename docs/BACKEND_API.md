@@ -287,3 +287,19 @@ status: sample
 三个接口均需当前工作台会话。其他账号的个人资料和不存在的文档统一返回 404。团队资料可由 Leader 关联、替换或移除原件，成员收到 403 `FORBIDDEN`。接受 PDF、DOCX、XLSX、MD、TXT，校验文件名、非空、文件头或 UTF-8 正文。文件无效返回 400 `INVALID_FILE`，超过 20 MiB 返回 413 `FILE_TOO_LARGE`。
 
 对话明确索要文件时，`Answer.files` 可包含最多五条下载卡片。每条含 `documentId`、`fileName`、`mediaType`、`size`、`source`（`attachment` 或 `markdown`）、`title`、`status`、`visibility` 和 `downloadUrl`。下载仍按请求时的文档和权限校验。引用可含 `downloadable: true` 与关联原件的 `fileName`。待核资料保留待核说明。查无文件返回 `insufficient`。
+
+## 权威人读文档库与引用映射
+
+后台检索切片（`knowledge_documents`）可通过 `knowledge_canonical_links` 绑定到面向人阅读的权威手册（`canonical_documents`），按 7 大业务板块分类（`consultation`、`enrollment`、`finance`、`communication`、`supervision`、`forms`、`other`）。
+
+| 接口 | 权限与用法 |
+| --- | --- |
+| `GET /api/knowledge/canonical?topic=…` | 仅 `leader`（成员 `403`，未登录 `401`）。返回 `{ topics, documents, teamScripts }`，仅包含权威手册与已发布团队话术，不暴露后台切片。 |
+| `GET /api/knowledge/canonical/:id` | 仅 `leader`。返回权威手册完整章节 `sections`、`markdown`、`linkedCorpusCount` 及 `attachedFile`。 |
+| `PATCH /api/knowledge/canonical/:id` | 仅 `leader` + 同源校验。更新 `title`、`topic`、`summary`、`sortOrder`；非法分类返回 `400 INVALID_INPUT`。 |
+| `GET /api/knowledge/documents?view=personal` | 登录用户。仅返回本人个人资料与个人话术，不返回团队切片（不传 `view` 保持旧兼容行为）。 |
+| `GET /api/knowledge/search?q=…&scope=personal\|canonical` | `personal` 仅搜本人资料；`canonical` 仅 `leader` 可用，搜权威手册与团队话术。 |
+
+- **气泡引用扩展**：当命中切片已绑定生效权威手册时，`Citation` 附带 `canonicalDocumentId`、`canonicalTitle`、`canonicalTopic`、`canonicalSection`、`canonicalDownloadable` 与 `canonicalFileName`（底层 `documentId / version / passageId` 保留用于 `run_references` 核验与历史回查）。
+- **原文预览扩展**：`GET /api/knowledge/:id/preview` 通过既有 `canPreview` 校验后，如命中绑定权威手册，附加 `canonical`（含 `sections`、`matchedSection`、`downloadable` 与 `attachedFile`），允许所有登录用户在对话气泡内阅读并下载自己合法引用到的权威手册；权威手册撤回时自动降级返回原片段。
+- **原件与下载扩展**：`GET /api/knowledge/:documentId/download` 与 `POST/DELETE /api/knowledge/documents/:documentId/file` 均支持传入 `canonical_documents.id`（下载全员可用，写操作限 `leader`）。

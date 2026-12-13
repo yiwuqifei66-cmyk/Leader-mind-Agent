@@ -22,6 +22,11 @@ const { ConversationHistory } = await tsImport('../src/ConversationHistory.tsx',
   tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
 }) as typeof import('../src/ConversationHistory.tsx')
 
+const { KnowledgeWorkspace } = await tsImport('../src/KnowledgeWorkspace.tsx', {
+  parentURL: import.meta.url,
+  tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
+}) as typeof import('../src/KnowledgeWorkspace.tsx')
+
 test('only persisted server conversations have a separate more-actions button', () => {
   const markup = renderToStaticMarkup(createElement(ConversationHistory, {
     conversations: [{ id: 'server', title: '服务端对话' }, { id: 'draft', title: '本机草稿', localOnly: true }],
@@ -328,4 +333,45 @@ test('retry replaces the earlier run and streams in its original exchange', () =
     )).join('')
     assert.match(transcript, new RegExp(`先前问题.*${reply}.*后续话题.*新话题已有答复。`, 'su'))
   }
+})
+
+test('chat citations display canonical handbook metadata instead of internal corpus slice titles', () => {
+  const answer: DisplayAnswer = {
+    id: 'canon-answer',
+    kind: 'answered',
+    title: '先核对退费材料',
+    conclusion: '先核对退费材料',
+    steps: ['核对协议编号与收据截图。'],
+    citations: [{
+      documentId: 'team-edu-workbook-k05',
+      version: '1',
+      passageId: 'p1',
+      title: '退费材料预检 · K05',
+      section: '退费材料预检',
+      status: 'sample',
+      visibility: 'team',
+      downloadable: true,
+      canonicalDocumentId: 'handbook-finance-refund',
+      canonicalTitle: '收款开票、学习机申请与退费转课规范',
+      canonicalTopic: 'finance',
+      canonicalSection: '学习机、退款与转课办理',
+      canonicalDownloadable: true,
+      canonicalFileName: '退费规范原件.pdf',
+    }],
+  }
+  const markup = renderExchange({ id: 'canon-ex', question: '退费材料要核对什么？', status: 'completed', answer })
+  assert.match(markup, /收款开票、学习机申请与退费转课规范/u)
+  assert.match(markup, /收费退费与转课/u)
+  assert.match(markup, /aria-label="下载 退费规范原件\.pdf"/u)
+  assert.doesNotMatch(markup, /退费材料预检 · K05/u)
+})
+
+test('knowledge workspace shows only personal view for members and adds team canonical tab for leaders', () => {
+  const memberMarkup = renderToStaticMarkup(createElement(KnowledgeWorkspace, { role: 'member' }))
+  assert.match(memberMarkup, /搜索我的个人资料与话术/u)
+  assert.doesNotMatch(memberMarkup, /团队资料管理/u)
+
+  const leaderMarkup = renderToStaticMarkup(createElement(KnowledgeWorkspace, { role: 'leader' }))
+  assert.match(leaderMarkup, /我的资料/u)
+  assert.match(leaderMarkup, /团队资料管理/u)
 })

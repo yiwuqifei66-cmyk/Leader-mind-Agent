@@ -13,6 +13,8 @@
   - 设置账号角色：`npm run account:set-role -- <username> <leader|member>`
   - 导出全量试用反馈（运维本机）：`npm run feedback:export -- [markdown|csv]`
   - 关联知识库原件（运维本机）：`npm run knowledge:attach-file -- <documentId> <本地文件路径>`
+  - 归拢历史切片为权威人读手册（运维本机）：`npm run knowledge:build-canonical`
+  - 同步导入权威手册与后台索引（运维本机）：`npm run knowledge:import-canonical -- <Markdown路径> [--topic <板块>] [--summary <摘要>]`
   - 生产单进程启动：`NODE_ENV=production npm start`（或容器 `docker compose up -d --build`）
 
 ## 2. 目录与核心文件分工
@@ -25,7 +27,8 @@
 | `backend/src/feedback-export.ts` / `export-feedback.ts` | 试用反馈 Markdown / CSV 格式化（含 CSV 公式注入防护）与本机运维全量导出 CLI |
 | `backend/src/run-service.ts` | 任务调度、45s 超时与中止、流式写库节流缓冲、SSE 事件推送与断线快照恢复 |
 | `backend/src/knowledge.ts` / `team-knowledge.ts` | SQLite FTS5 全文检索、范围过滤、版本化引用与撤回；外挂只读团队快照内存缓存；生效文档 Markdown 导出读取 |
-| `backend/src/knowledge-files.ts` / `attach-knowledge-file.ts` | 知识原件存储（`knowledge_files` BLOB 表、白名单/魔数/20 MiB 校验与隔离）及本机原件绑定 CLI |
+| `backend/src/knowledge-files.ts` / `attach-knowledge-file.ts` | 知识原件存储（`knowledge_files` BLOB 表、白名单/魔数/20 MiB 校验与隔离）及本机原件绑定 CLI（兼容权威文档 ID） |
+| `backend/src/canonical-knowledge.ts` / `build-canonical-knowledge.ts` | 权威人读文档库（`canonical_documents`）与切片溯源指针（`knowledge_canonical_links`）、7 大业务板块归类、引用映射解析、归拢与防漂移同步导入 CLI |
 | `backend/src/personal-knowledge.ts` / `leader-scripts.ts` | 个人 `.md`/`.txt` 导入与隔离检索；Leader 话术草稿提炼、编辑、个人/团队发布与撤回 |
 | `backend/src/personal-memory.ts` | 个人记忆后台队列、原文引证校验、自动/手动提炼与来源失效挂起 |
 | `backend/src/agent/` | 教务 Agent 核心：`index.ts`（总入口）、`file-request.ts`（确定性要文件匹配与下载卡片）、`context.ts`（意图/条件抽取）、`loop.ts`（最多 3 轮目录优先循环）、`retrieval.ts`/`evidence.ts`/`answer.ts`/`compose.ts`（固定业务确定性链路与润色）、`personal-memory.ts`、`memory-extraction.ts` |
@@ -44,7 +47,9 @@
 - **试用反馈主链路**：
   `侧栏「试用反馈」/ 答复「反馈有误」` → `POST /api/feedback` 或 `POST /api/messages/:id/feedback` → 校验账号归属与可选关联 ID → 写入统一 `feedback` 表 → `GET /api/feedback` / `GET /api/feedback/export`（仅本人）或本机 `npm run feedback:export`（全量）
 - **知识文件调取与下载主链路**：
-  `对话索要文件` → `agent/file-request.ts`（确定性匹配可见文档与原件名，未命中返回 `insufficient` 不编造）→ `RunService` 复核可见性并填充 `Answer.files` / `Citation.downloadable` → `ExchangeView` / `KnowledgeWorkspace` → `GET /api/knowledge/:documentId/download`（优先返回 `knowledge_files` 原件，无原件或 `?format=markdown` 返回当前生效版 `.md`）
+  `对话索要文件` → `agent/file-request.ts`（确定性匹配可见权威文档与原件名，未命中返回 `insufficient` 不编造）→ `RunService` 复核可见性并填充 `Answer.files` / `Citation.canonical*` → `ExchangeView` / `ReferenceDrawer` / `KnowledgeWorkspace` → `GET /api/knowledge/:documentId/download`（优先返回 `knowledge_files` 原件，无原件或 `?format=markdown` 返回当前生效版 `.md`）
+- **知识库人机解耦与权威引用主链路**：
+  `后台 AI 检索命中切片` → `RunService.citationDownload()` 查 `knowledge_canonical_links` + `canonical_documents` 补齐 `Citation.canonical*` → `ExchangeView` 气泡展示权威手册标题/业务板块/章节 → 点击打开 `ReferenceDrawer` 调 `GET /api/knowledge/:id/preview`（附 `canonical` 全文章节与原件信息）→ 完整章节阅读、高亮定位与一键下载；知识库页 `member` 仅调 `GET /api/knowledge/documents?view=personal` 与 `scope=personal`，`leader` 另开放 `GET/PATCH /api/knowledge/canonical*` 分板块管理
 
 ## 4. 核心数据模型 / 字段契约
 - **账号与会话**（`backend/src/account-auth.ts`）：`workbench_accounts(id, username, owner_id, role ['leader'|'member'])`、`workbench_account_sessions(digest, account_id, expires_at)`；所有私有数据以 `owner_id`（`sessions.id`）隔离。
@@ -61,3 +66,4 @@
 - **记忆未生效或提炼失败**：查 [personal-memory.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/personal-memory.ts)、[memory-extraction.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/memory-extraction.ts) 与 [agent/personal-memory.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/personal-memory.ts)。
 - **试用反馈提交、隔离或导出异常**：查 [app.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/app.ts)、[workbench-store.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/workbench-store.ts)、[feedback-export.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/feedback-export.ts) 与 [TrialFeedbackWorkspace.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/TrialFeedbackWorkspace.tsx)。
 - **协议/表格下载 401/403/404、原件校验或对话要文件未命中**：查 [knowledge-files.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/knowledge-files.ts)、[file-request.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/file-request.ts)、[app.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/app.ts) 与 [ExchangeView.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/ExchangeView.tsx) / [KnowledgeWorkspace.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/KnowledgeWorkspace.tsx)。
+- **气泡仍露出内部切片名、权威手册未归类或角色 Tab 异常**：查 [canonical-knowledge.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/canonical-knowledge.ts)、[run-service.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/run-service.ts)、[ReferenceDrawer.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/ReferenceDrawer.tsx) 与 [KnowledgeWorkspace.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/KnowledgeWorkspace.tsx)（确认目标库已运行 `npm run knowledge:build-canonical`）。

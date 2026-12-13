@@ -4,6 +4,11 @@
 
 写法：日期（Asia/Shanghai）· 结论 · 依据或范围 · 若推翻需要什么新信息。
 
+## 2026-12-12
+
+- **知识库采用「权威人读文档库（`canonical_documents`）+ 幕后 AI 检索索引（`knowledge_documents` / FTS5）+ 强溯源映射（`knowledge_canonical_links`）」双层解耦架构。** 后台继续保留细粒度切片和合成问答卡（如 `K01~K20`）以保证问答准度与既有护栏测试零回归；前台无论在对话气泡引用还是右侧原文抽屉，都优先映射为按 7 大教务业务板块分好类的权威人读手册、完整章节上下文及原件下载。新增正式手册通过 `npm run knowledge:import-canonical` 同步写入人读与检索层以防双轨漂移；既有 62 份切片通过幂等命令 `npm run knowledge:build-canonical` 归拢并建指针。依据：2026-12-12 `design-first-dev` 架构评审拍板。
+- **知识库页面实行分角色极简视图：普通成员只见「我的资料」（个人上传与个人话术），`leader` 额外开放分业务板块的「团队资料管理」Tab。** 后台 62 份 AI 切片彻底不出现在知识库页面；普通成员通过对话气泡引用与要文件卡片查看/下载团队权威手册与原件，`/api/knowledge/canonical*` 及 `scope=canonical` 由服务端强制校验 `role === 'leader'`（非 Leader 返回 `403`）。若后续老师反馈希望普通成员也能手动浏览团队手册目录，可将该 Tab 单独开放为只读。依据：2026-12-12 `design-first-dev` 决策点 2 拍板。
+
 ## 2026-12-11
 
 - **试用期通过 `WORKBENCH_DEFAULT_ROLE=leader` 临时开放全员 Leader 体验，正式上线前必须关闭。** 底层数据库注册仍写入 `member`，仅在运行时角色解析层提升；关闭环境变量后普通试用账号自动恢复为 `member`，无需手工改库。依据：2026-12-11 试用部署架构拍板。

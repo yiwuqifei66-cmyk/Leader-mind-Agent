@@ -1,7 +1,15 @@
-import { X } from "lucide-react";
+import { Download, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
-import { citationKey, errorMessage, getCitationPreview } from "./workbenchApi";
+import { usePersonalTask } from "./usePersonalResource";
+import {
+  citationKey,
+  downloadKnowledgeFile,
+  errorMessage,
+  formatFileSize,
+  getCitationPreview,
+  knowledgeTopicLabels,
+} from "./workbenchApi";
 import type { CitationPreview, CitationReference } from "./workbenchApi";
 
 interface ReferenceDrawerProps {
@@ -39,7 +47,9 @@ function matchingRanges(text: string, highlights: string[] = []) {
 
 const highlightClass = "rounded-sm bg-[var(--accent-selected)] px-0.5 text-[var(--ink)] box-decoration-clone";
 
-function PassageText({ text, highlights }: { text: string; highlights?: string[] }) {
+function PassageText({ text, highlights, highlightFallback = true }: {
+  text: string; highlights?: string[]; highlightFallback?: boolean;
+}) {
   const firstMark = useRef<HTMLElement>(null);
   const ranges = matchingRanges(text, highlights);
 
@@ -54,7 +64,9 @@ function PassageText({ text, highlights }: { text: string; highlights?: string[]
 
   return (
     <blockquote className="whitespace-pre-wrap">
-      {ranges.length === 0 ? <mark className={highlightClass}>{text}</mark> : ranges.map(({ start, end }, index) => (
+      {ranges.length === 0 ? (
+        highlightFallback ? <mark className={highlightClass}>{text}</mark> : text
+      ) : ranges.map(({ start, end }, index) => (
         <span key={start}>
           {text.slice(ranges[index - 1]?.end ?? 0, start)}<mark ref={index === 0 ? firstMark : undefined} className={highlightClass}>{text.slice(start, end)}</mark>
           {index === ranges.length - 1 && text.slice(end)}
@@ -74,6 +86,16 @@ function scopeLabels(scope?: CitationPreview["scope"]) {
   return labels.length > 0 ? labels : ["范围未标注"];
 }
 
+function displayCitationTitle(citation: CitationReference): string {
+  return "canonicalTitle" in citation && citation.canonicalTitle ? citation.canonicalTitle : citation.title;
+}
+
+function displayCitationSection(citation: CitationReference): string {
+  if ("canonicalSection" in citation && citation.canonicalSection) return citation.canonicalSection;
+  return "category" in citation && citation.category === "leader_script"
+    ? `Leader 经验话术 · ${citation.section}` : citation.section;
+}
+
 function ReferenceDocument({ source }: { source: CitationReference }) {
   const serverCitation = "documentId" in source ? source : undefined;
   const documentId = serverCitation?.documentId;
@@ -81,7 +103,10 @@ function ReferenceDocument({ source }: { source: CitationReference }) {
   const passageId = serverCitation?.passageId;
   const [load, setLoad] = useState<{ data?: CitationPreview; error?: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const download = usePersonalTask();
+  const matchedSectionRef = useRef<HTMLElement>(null);
   const metadata = load?.data;
+  const canonical = metadata?.canonical;
 
   useEffect(() => {
     if (documentId === undefined || version === undefined || passageId === undefined) return;
@@ -95,11 +120,108 @@ function ReferenceDocument({ source }: { source: CitationReference }) {
     return () => request.abort();
   }, [documentId, version, passageId, attempt]);
 
+  useLayoutEffect(() => {
+    const target = matchedSectionRef.current;
+    const scroller = target?.closest(".reference-body");
+    if (!target || !scroller) return;
+    const frame = scroller.getBoundingClientRect();
+    const targetTop = target.getBoundingClientRect().top;
+    if (targetTop < frame.top || targetTop + 40 > frame.bottom) {
+      scroller.scrollTop += targetTop - frame.top - 16;
+    }
+  }, [canonical?.id, canonical?.matchedSection]);
+
+  if (canonical && metadata) {
+    const original = canonical.attachedFile;
+    const matchedQuotes = [
+      ...(serverCitation?.highlights ?? []),
+      ...(metadata.text.trim().length >= 8 && metadata.text.trim().length <= 400 ? [metadata.text.trim()] : []),
+    ];
+    const hasExactHighlight = canonical.sections.some(({ text }) => matchingRanges(text, matchedQuotes).length > 0);
+    return (
+      <section className="reference-document">
+        <h3>{canonical.title}</h3>
+        <div className="reference-meta">
+          {canonical.matchedSection && <span>{canonical.matchedSection}</span>}
+          <div className="flex flex-wrap gap-1.5" aria-label="权威资料元信息">
+            <span className="rounded bg-[var(--accent-wash)] px-1.5 py-0.5 text-xs text-[var(--accent-strong)]">
+              {knowledgeTopicLabels[canonical.topic]}
+            </span>
+            <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">版本 {canonical.version}</span>
+            <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">
+              {canonical.status === "sample" ? "待核样例" : "已审核"}
+            </span>
+            <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">团队权威资料</span>
+          </div>
+          {canonical.summary && <p className="m-0 text-xs text-[var(--subtle)]">{canonical.summary}</p>}
+          <div className="mt-1 flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              className="button-secondary personal-action"
+              disabled={download.pending}
+              onClick={() => void download.run(() => downloadKnowledgeFile(canonical.id, {
+                format: original ? undefined : "markdown",
+                fallbackName: original?.fileName ?? `${canonical.title}.md`,
+              }))}
+            >
+              <Download size={14} aria-hidden="true" />
+              {original ? `下载原件（${original.fileName} · ${formatFileSize(original.size)}）` : "下载完整手册 (.md)"}
+            </button>
+            {original && (
+              <button
+                type="button"
+                className="button-secondary personal-action"
+                disabled={download.pending}
+                onClick={() => void download.run(() => downloadKnowledgeFile(canonical.id, {
+                  format: "markdown",
+                  fallbackName: `${canonical.title}.md`,
+                }))}
+              >
+                下载 Markdown
+              </button>
+            )}
+          </div>
+          {download.error && <p className="m-0 text-xs text-[var(--warning)]" role="alert">{download.error}</p>}
+        </div>
+
+        <div className="reference-excerpt grid gap-3">
+          {canonical.sections.map((section, index) => {
+            const selected = section.heading === canonical.matchedSection;
+            return (
+              <section
+                key={`${section.heading}-${index}`}
+                ref={selected ? matchedSectionRef : undefined}
+                className={selected
+                  ? "rounded-lg border border-solid border-[var(--line)] bg-[var(--accent-wash)] p-2.5"
+                  : "border-0 border-t border-solid border-[var(--line)] pt-2.5 first:border-t-0 first:pt-0"}
+              >
+                <h4 className="m-0 mb-1.5 text-sm font-semibold">{section.heading}</h4>
+                <PassageText
+                  text={section.text}
+                  highlights={selected || hasExactHighlight ? matchedQuotes : undefined}
+                  highlightFallback={false}
+                />
+              </section>
+            );
+          })}
+          {!hasExactHighlight && (
+            <details className="rounded-lg border border-solid border-[var(--line)] bg-[var(--wash)] p-2 text-xs">
+              <summary className="cursor-pointer text-[var(--subtle)]">查看本次检索核验摘录</summary>
+              <div className="mt-2">
+                <PassageText text={metadata.text} highlights={serverCitation?.highlights} highlightFallback={false} />
+              </div>
+            </details>
+          )}
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="reference-document">
-      <h3>{source.title}</h3>
+      <h3>{displayCitationTitle(source)}</h3>
       <div className="reference-meta">
-        <span>{source.section}</span>
+        <span>{displayCitationSection(source)}</span>
         <div className="flex flex-wrap gap-1.5" aria-label="引用版本与适用范围">
           {serverCitation && <span className="rounded bg-[var(--accent-wash)] px-1.5 py-0.5 text-xs text-[var(--accent-strong)]">版本 {serverCitation.version}</span>}
           {(metadata?.isCurrent === true || metadata?.isCurrent === false) && <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">{metadata.isCurrent ? "当前版本" : "历史版本"}</span>}
@@ -112,6 +234,22 @@ function ReferenceDocument({ source }: { source: CitationReference }) {
           {metadata && scopeLabels(metadata.scope).map((label) => <span key={label} className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">{label}</span>)}
         </div>
         {metadata && <span>{metadata.source}</span>}
+        {serverCitation?.downloadable && (
+          <div className="mt-1 flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              className="button-secondary personal-action"
+              disabled={download.pending}
+              onClick={() => void download.run(() => downloadKnowledgeFile(serverCitation.documentId, {
+                fallbackName: serverCitation.fileName ?? `${serverCitation.title}.md`,
+              }))}
+            >
+              <Download size={14} aria-hidden="true" />
+              {serverCitation.fileName ? `下载 ${serverCitation.fileName}` : "下载资料"}
+            </button>
+          </div>
+        )}
+        {download.error && <p className="m-0 text-xs text-[var(--warning)]" role="alert">{download.error}</p>}
       </div>
       <div className="reference-excerpt">
         {"excerpt" in source ? (
@@ -177,8 +315,8 @@ export function ReferenceDrawer({
                   aria-pressed={citationKey(citation) === selectedKey}
                   onClick={() => onSelect(citation)}
                 >
-                  <strong>{citation.title}</strong>
-                  <span>{"category" in citation && citation.category === "leader_script" ? `Leader 经验话术 · ${citation.section}` : citation.section}</span>
+                  <strong>{displayCitationTitle(citation)}</strong>
+                  <span>{displayCitationSection(citation)}</span>
                 </button>
               </li>
             ))}

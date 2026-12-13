@@ -19,6 +19,7 @@ export type FeedbackItem = {
   authorAccountId?: string
 }
 export type KnowledgeCategory = 'policy' | 'leader_script'
+export type KnowledgeTopic = 'consultation' | 'enrollment' | 'finance' | 'communication' | 'supervision' | 'forms' | 'other'
 export type ScriptVisibility = 'personal' | 'team'
 export type LeaderScriptFields = {
   title: string
@@ -67,6 +68,12 @@ export interface Citation extends PassageKey {
   category?: KnowledgeCategory
   highlights?: string[]
   visibility?: 'personal' | 'team'
+  canonicalDocumentId?: string
+  canonicalTitle?: string
+  canonicalTopic?: KnowledgeTopic
+  canonicalSection?: string
+  canonicalDownloadable?: boolean
+  canonicalFileName?: string
 }
 
 export type MemoryKind = 'preference' | 'fact'

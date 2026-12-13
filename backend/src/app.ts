@@ -7,7 +7,8 @@ import { AccountAuth, accountCookie, accountSessionSeconds, legacyCookie, sessio
 import type { ModelClient } from './agent/model-client.js'
 import { extractPersonalMemory } from './agent/memory-extraction.js'
 import { imageLimit, validateAttachment } from './attachment.js'
-import type { AccountRole, AgentAdapter, FeedbackCategory, MemoryKind, Run, SearchConditions } from './contracts.js'
+import { CanonicalKnowledgeStore, canonicalTopicLabels, isKnowledgeTopic } from './canonical-knowledge.js'
+import type { AccountRole, AgentAdapter, FeedbackCategory, KnowledgeTopic, MemoryKind, Run, SearchConditions } from './contracts.js'
 import { RequestError } from './contracts.js'
 import { openDatabase, writeTransaction } from './database.js'
 import { feedbackCategoryLabels, formatFeedbackCsv, formatFeedbackMarkdown } from './feedback-export.js'
@@ -117,6 +118,7 @@ export function createApp(options: AppOptions = {}) {
   })
   const db = options.db ?? openDatabase()
   const localKnowledge = new KnowledgeStore(db)
+  const canonical = new CanonicalKnowledgeStore(db)
   const team = options.teamKnowledge
   const files = new KnowledgeFileStore(db)
   const knowledge: Pick<KnowledgeStore, 'search' | 'catalog' | 'readDocument' | 'preview' | 'isCurrent'> & {
@@ -133,8 +135,16 @@ export function createApp(options: AppOptions = {}) {
         ...team.catalog(), ...local.filter((entry) => entry.category === 'leader_script')]) : local
     },
     readDocument(documentId, sectionQuery, owner) {
-      return isLinkedKnowledgeId(documentId) ? team?.readDocument(documentId, sectionQuery) ?? []
+      const direct = isLinkedKnowledgeId(documentId) ? team?.readDocument(documentId, sectionQuery) ?? []
         : localKnowledge.readDocument(documentId, sectionQuery, owner)
+      if (direct.length) return direct
+      if (!canonical.detail(documentId)) return []
+      for (const linkedId of canonical.linkedRetrievalIds(documentId)) {
+        const passages = isLinkedKnowledgeId(linkedId) ? team?.readDocument(linkedId, sectionQuery) ?? []
+          : localKnowledge.readDocument(linkedId, sectionQuery, owner)
+        if (passages.length) return passages
+      }
+      return []
     },
     preview(documentId, version, passageId, owner) {
       return isLinkedKnowledgeId(documentId) ? team?.preview(documentId, version, passageId) ?? null
@@ -172,6 +182,17 @@ export function createApp(options: AppOptions = {}) {
     return owner
   }
 
+  function requireLeader(request: FastifyRequest) {
+    if (authenticationRequired) {
+      const actor = requireAccount(request)
+      if (actor.user.role !== 'leader') {
+        throw new RequestError(403, 'FORBIDDEN', '仅 Leader 可查看或管理团队权威资料。')
+      }
+      return actor
+    }
+    return { ownerId: requireSession(request), user: undefined }
+  }
+
   function fileActor(request: FastifyRequest) {
     if (authenticationRequired) return requireAccount(request)
     const ownerId = accounts.legacyOwner(request.cookies[legacyCookie])
@@ -180,7 +201,8 @@ export function createApp(options: AppOptions = {}) {
   }
 
   function fileDocument(owner: string, id: string) {
-    return isLinkedKnowledgeId(id) ? team?.fileDocuments(id)[0] : localKnowledge.fileDocuments(owner, id)[0]
+    return isLinkedKnowledgeId(id) ? team?.fileDocuments(id)[0]
+      : localKnowledge.fileDocuments(owner, id)[0] ?? canonical.fileDocuments(id)[0]
   }
 
   function fileTarget(request: FastifyRequest, write = false) {
@@ -227,14 +249,29 @@ export function createApp(options: AppOptions = {}) {
   const runs = new RunService(store, knowledge, memory, {
     agent: options.agent,
     fileCatalog(owner) {
-      const documents = [...localKnowledge.fileDocuments(owner).filter(({ documentId }) => !isLinkedKnowledgeId(documentId)),
-        ...(team?.fileDocuments() ?? [])]
-      const attached = files.metaMap(documents.map(({ documentId }) => documentId), owner)
-      return documents.map((document) => describeDownload(document, attached.get(document.documentId)))
+      const canonicalDocs = canonical.fileDocuments()
+      const corpusDocs = [
+        ...localKnowledge.fileDocuments(owner).filter(({ documentId }) => !isLinkedKnowledgeId(documentId)),
+        ...(team?.fileDocuments() ?? []),
+      ]
+      const seen = new Set(canonicalDocs.map(({ documentId }) => documentId))
+      const combined = [...canonicalDocs]
+      const attached = files.metaMap([...canonicalDocs, ...corpusDocs].map(({ documentId }) => documentId), owner)
+      for (const doc of corpusDocs) {
+        if (seen.has(doc.documentId)) continue
+        const mapped = doc.ownerSession === null && Boolean(canonical.resolveCitation(doc.documentId))
+        if (mapped && !attached.has(doc.documentId)) continue
+        seen.add(doc.documentId)
+        combined.push(doc)
+      }
+      return combined.map((document) => describeDownload(document, attached.get(document.documentId)))
     },
     downloadableFile(owner, documentId) {
       const document = fileDocument(owner, documentId)
       return document && describeDownload(document, files.meta(documentId, owner))
+    },
+    resolveCanonical(documentId) {
+      return canonical.resolveCitation(documentId)
     },
     models,
     chunkDelay: options.chunkDelay,
@@ -497,14 +534,80 @@ export function createApp(options: AppOptions = {}) {
     if (!store.canPreview(session, { documentId, version, passageId })) throw notFound()
     const preview = knowledge.preview(documentId, version, passageId, session)
     if (!preview) throw notFound()
-    return { ...preview, isCurrent: knowledge.isCurrent(documentId, version),
-      scope: preview.scope ?? { campus: { kind: 'unknown' }, format: 'unknown' } }
+    const binding = preview.visibility === 'personal' || preview.category === 'leader_script'
+      ? undefined : canonical.resolveCitation(documentId)
+    const canonicalPreview = binding
+      ? canonical.resolvePreview(documentId, preview.section, files.meta(binding.canonicalDocumentId, session))
+      : undefined
+    return {
+      ...preview,
+      isCurrent: knowledge.isCurrent(documentId, version),
+      scope: preview.scope ?? { campus: { kind: 'unknown' }, format: 'unknown' },
+      ...(canonicalPreview ? { canonical: canonicalPreview } : {}),
+    }
+  })
+
+  app.get('/api/knowledge/canonical', (request) => {
+    const { ownerId } = requireLeader(request)
+    const rawTopic = objectField(request.query, 'topic')
+    let topic: KnowledgeTopic | undefined
+    if (rawTopic !== undefined && rawTopic !== '' && rawTopic !== 'all') {
+      if (!isKnowledgeTopic(rawTopic)) throw badInput('业务板块分类')
+      topic = rawTopic
+    }
+    const documents = canonical.list(topic)
+    const teamScripts = personalKnowledge.list(ownerId)
+      .filter((doc) => doc.visibility === 'team' && doc.category === 'leader_script')
+    const attached = files.metaMap([
+      ...documents.map(({ id }) => id),
+      ...teamScripts.map(({ id }) => id),
+    ], ownerId)
+    return {
+      topics: canonicalTopicLabels,
+      documents: documents.map((doc) => {
+        const attachedFile = attached.get(doc.id)
+        return { ...doc, downloadable: true as const, ...(attachedFile ? { attachedFile } : {}) }
+      }),
+      teamScripts: teamScripts.map((doc) => {
+        const attachedFile = attached.get(doc.id)
+        return { ...doc, ...(doc.status === 'ready' ? { downloadable: true as const } : {}), ...(attachedFile ? { attachedFile } : {}) }
+      }),
+    }
+  })
+
+  app.get('/api/knowledge/canonical/:id', (request) => {
+    const { ownerId } = requireLeader(request)
+    const id = identifier(objectField(request.params, 'id'), '权威文档编号')
+    const detail = canonical.detail(id)
+    if (!detail) throw notFound()
+    const attachedFile = files.meta(id, ownerId)
+    return { ...detail, downloadable: true as const, ...(attachedFile ? { attachedFile } : {}) }
+  })
+
+  app.patch('/api/knowledge/canonical/:id', (request) => {
+    const { ownerId } = requireLeader(request)
+    const id = identifier(objectField(request.params, 'id'), '权威文档编号')
+    const body = request.body
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw badInput('权威文档信息')
+    const updated = canonical.updateMetadata(id, {
+      title: objectField(body, 'title'),
+      topic: objectField(body, 'topic'),
+      summary: objectField(body, 'summary'),
+      sortOrder: objectField(body, 'sortOrder'),
+    })
+    const attachedFile = files.meta(id, ownerId)
+    return { ...updated, downloadable: true as const, ...(attachedFile ? { attachedFile } : {}) }
   })
 
   app.get('/api/knowledge/documents', (request) => {
     const owner = requireSession(request)
-    const documents = [...personalKnowledge.list(owner), ...(team?.list() ?? [])]
+    const view = objectField(request.query, 'view')
+    if (view !== undefined && view !== 'personal' && view !== 'all') throw badInput('资料视图')
+    const allDocuments = [...personalKnowledge.list(owner), ...(team?.list() ?? [])]
       .sort((left, right) => Number(left.category === 'leader_script') - Number(right.category === 'leader_script'))
+    const documents = view === 'personal'
+      ? allDocuments.filter((doc) => doc.visibility === 'personal')
+      : allDocuments
     const attached = files.metaMap(documents.filter(({ status }) => status === 'ready').map(({ id }) => id), owner)
     return { documents: documents.map((document) => {
       const attachedFile = attached.get(document.id)
@@ -540,7 +643,9 @@ export function createApp(options: AppOptions = {}) {
       return reply.type(original.mediaType).header('X-Content-Type-Options', 'nosniff')
         .header('Content-Disposition', attachmentDisposition(original.fileName)).send(Buffer.from(original.bytes))
     }
-    const markdown = isLinkedKnowledgeId(documentId) ? team?.downloadMarkdown(documentId) : localKnowledge.downloadMarkdown(documentId, ownerId)
+    const markdown = isLinkedKnowledgeId(documentId)
+      ? team?.downloadMarkdown(documentId)
+      : localKnowledge.downloadMarkdown(documentId, ownerId) ?? canonical.downloadMarkdown(documentId)
     if (markdown === undefined) throw notFound()
     return reply.type('text/markdown; charset=utf-8').header('X-Content-Type-Options', 'nosniff')
       .header('Content-Disposition', attachmentDisposition(markdownFileName(title))).send(Buffer.from(markdown, 'utf8'))
@@ -565,6 +670,22 @@ export function createApp(options: AppOptions = {}) {
   app.get('/api/knowledge/search', (request) => {
     const owner = requireSession(request)
     const query = requiredText(objectField(request.query, 'q'), '检索词', 500)
+    const scope = objectField(request.query, 'scope')
+    if (scope !== undefined && scope !== 'personal' && scope !== 'canonical' && scope !== 'all') {
+      throw badInput('检索范围')
+    }
+    if (scope === 'personal') {
+      return { matches: localKnowledge.searchPersonal(query, owner) }
+    }
+    if (scope === 'canonical') {
+      requireLeader(request)
+      const canonicalMatches = canonical.search(query).map((match) => ({
+        ...match,
+        passageId: 'canonical',
+      }))
+      const scriptMatches = localKnowledge.searchTeamScripts(query)
+      return { matches: [...canonicalMatches, ...scriptMatches] }
+    }
     return { matches: knowledge.search(query, {}, owner) }
   })
 

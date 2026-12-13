@@ -10,7 +10,7 @@ import { replySections } from './dialoguePresentation'
 import { useStreamingText } from './useStreamingText'
 import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
 import { usePersonalTask } from './usePersonalResource'
-import { attachmentUrl, citationKey, downloadKnowledgeFile, formatFileSize, traceLabels } from './workbenchApi'
+import { attachmentUrl, citationKey, downloadKnowledgeFile, formatFileSize, knowledgeTopicLabels, traceLabels } from './workbenchApi'
 import type { CitationReference } from './workbenchApi'
 
 interface ExchangeViewProps {
@@ -257,28 +257,44 @@ export function ExchangeView({
               {download.error && <p role="alert" className="m-0 text-sm text-[var(--warning)]">{download.error}</p>}
               {completedAnswer && completedAnswer.citations.length > 0 && (
                 <div className="answer-sources">
-                  {completedAnswer.citations.map((citation) => (
-                    <div key={citationKey(citation)} className="flex min-w-0 max-w-full items-stretch gap-1">
-                      <button className="citation-row min-w-0 flex-1" type="button" aria-controls={referencePanelId}
-                        onClick={(event) => onOpenCitation(citation, event.currentTarget)}>
-                        <span className="citation-icon"><FileText size={14} aria-hidden="true" /></span>
-                        <span className="citation-text">
-                          <strong>{citation.title}</strong><span>{citation.section}</span>
-                          {'visibility' in citation && citation.visibility && <span>{citation.visibility === 'personal' ? '个人资料' : '团队资料'}</span>}
-                        </span>
-                        <span className="citation-action">
-                          <span className="citation-link-label">查看原文</span><ChevronRight size={17} aria-hidden="true" />
-                        </span>
-                      </button>
-                      {'documentId' in citation && 'downloadable' in citation && citation.downloadable && (
-                        <button type="button" className="button-secondary personal-action shrink-0" disabled={download.pending}
-                          title="下载当前生效资料" aria-label={`下载 ${citation.fileName ?? citation.title}`}
-                          onClick={() => void download.run(() => downloadKnowledgeFile(citation.documentId, { fallbackName: citation.fileName }))}>
-                          <Download size={15} aria-hidden="true" />
+                  {completedAnswer.citations.map((citation) => {
+                    const hasCanonical = 'canonicalDocumentId' in citation && Boolean(citation.canonicalDocumentId)
+                    const displayTitle = hasCanonical && 'canonicalTitle' in citation && citation.canonicalTitle
+                      ? citation.canonicalTitle : citation.title
+                    const displaySection = hasCanonical && 'canonicalSection' in citation && citation.canonicalSection
+                      ? citation.canonicalSection : citation.section
+                    const topicLabel = 'canonicalTopic' in citation && citation.canonicalTopic
+                      ? knowledgeTopicLabels[citation.canonicalTopic] : undefined
+                    const downloadId = hasCanonical && 'canonicalDownloadable' in citation && citation.canonicalDownloadable
+                      ? citation.canonicalDocumentId
+                      : ('documentId' in citation && 'downloadable' in citation && citation.downloadable ? citation.documentId : undefined)
+                    const downloadName = hasCanonical && 'canonicalDownloadable' in citation && citation.canonicalDownloadable
+                      ? (citation.canonicalFileName ?? `${displayTitle}.md`)
+                      : ('fileName' in citation ? citation.fileName ?? `${displayTitle}.md` : `${displayTitle}.md`)
+                    return (
+                      <div key={citationKey(citation)} className="flex min-w-0 max-w-full items-stretch gap-1">
+                        <button className="citation-row min-w-0 flex-1" type="button" aria-controls={referencePanelId}
+                          onClick={(event) => onOpenCitation(citation, event.currentTarget)}>
+                          <span className="citation-icon"><FileText size={14} aria-hidden="true" /></span>
+                          <span className="citation-text">
+                            <strong>{displayTitle}</strong><span>{displaySection}</span>
+                            {topicLabel ? <span>{topicLabel}</span>
+                              : 'visibility' in citation && citation.visibility && <span>{citation.visibility === 'personal' ? '个人资料' : '团队资料'}</span>}
+                          </span>
+                          <span className="citation-action">
+                            <span className="citation-link-label">查看原文</span><ChevronRight size={17} aria-hidden="true" />
+                          </span>
                         </button>
-                      )}
-                    </div>
-                  ))}
+                        {downloadId && (
+                          <button type="button" className="button-secondary personal-action shrink-0" disabled={download.pending}
+                            title="下载当前生效资料" aria-label={`下载 ${downloadName}`}
+                            onClick={() => void download.run(() => downloadKnowledgeFile(downloadId, { fallbackName: downloadName }))}>
+                            <Download size={15} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               )}
               {trace && trace.length > 0 && <RunTracePanel key={runId ?? exchange.id} steps={trace} />}

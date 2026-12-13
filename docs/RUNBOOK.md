@@ -123,8 +123,27 @@ npm test
    npm run knowledge:attach-file -- example-agreement "C:\approved\示例协议.pdf"
    ```
 
-   CLI 使用本地生效的共享文档编号。知识库页也支持关联、替换和移除原件。个人资料由上传账号操作，团队资料由 Leader 操作。文件类型为 PDF、DOCX、XLSX、MD 或 TXT，每份原件上限为 20 MiB。
+   CLI 使用本地生效的共享文档编号或权威手册编号（`canonical_documents.id`）。知识库页也支持关联、替换和移除原件。个人资料由上传账号操作，团队资料由 Leader 操作。文件类型为 PDF、DOCX、XLSX、MD 或 TXT，每份原件上限为 20 MiB。
 3. 从知识库下载，或在对话中问「把《示例协议》文件发我」。原件会按原始字节下载。每份生效资料都可从预览区下载 Markdown，团队快照导出当前可见正文。待核样例在答复中保留待核提示。
+
+## 整理与同步权威人读手册
+
+后台 AI 检索切片与面向人类阅读/引用的权威手册分层维护：
+
+- **归拢已有切片**：导入完共享切片后运行一次（幂等，可重复执行）：
+
+  ```powershell
+  npm run knowledge:build-canonical
+  ```
+
+  会将现有共享切片按 7 大教务业务板块归拢为权威手册并建立溯源指针，不删改底层 AI 检索切片。
+- **同步导入新正式手册（防漂移）**：
+
+  ```powershell
+  npm run knowledge:import-canonical -- "C:\approved\refund-policy.md" --topic finance --summary "公司正式退费处理时限规范"
+  ```
+
+  会同时更新权威人读手册与后台 FTS5 检索索引，改一次人机同步。生产容器更新代码后，在容器内运行 `node backend/dist/build-canonical-knowledge.js` 即可为线上持久化库生成权威手册映射。
 
 ## 生产部署（Docker 单容器 + Nginx HTTPS）
 

@@ -373,6 +373,37 @@ export class KnowledgeStore {
     `).all(match, owner ?? null, conditions.campus ?? null, conditions.campus ?? null, conditions.format ?? null, conditions.format ?? null).map(toPassage);
   }
 
+  searchPersonal(query: string, owner: string): KnowledgePassage[] {
+    const terms = tokenize(query.slice(0, 500)).slice(0, 32);
+    if (terms.length === 0) return [];
+    const match = terms.map((term) => `"${term}"`).join(" OR ");
+    return this.db.prepare(`
+      SELECT ${selectedPassage}, d.scope_json AS scopeJson, d.owner_session AS ownerSession
+      FROM knowledge_search
+      JOIN knowledge_passages p ON p.row_id = knowledge_search.rowid
+      JOIN knowledge_documents d ON d.document_id = p.document_id AND d.version = p.version
+      WHERE knowledge_search MATCH ? AND d.active = 1 AND d.withdrawn = 0 AND d.owner_session = ?
+      ORDER BY bm25(knowledge_search, 3.0, 2.0, 1.0), p.row_id
+      LIMIT 12
+    `).all(match, owner).map(toPassage);
+  }
+
+  searchTeamScripts(query: string): KnowledgePassage[] {
+    const terms = tokenize(query.slice(0, 500)).slice(0, 32);
+    if (terms.length === 0) return [];
+    const match = terms.map((term) => `"${term}"`).join(" OR ");
+    return this.db.prepare(`
+      SELECT ${selectedPassage}, d.scope_json AS scopeJson, d.owner_session AS ownerSession
+      FROM knowledge_search
+      JOIN knowledge_passages p ON p.row_id = knowledge_search.rowid
+      JOIN knowledge_documents d ON d.document_id = p.document_id AND d.version = p.version
+      WHERE knowledge_search MATCH ? AND d.active = 1 AND d.withdrawn = 0
+        AND d.owner_session IS NULL AND d.category = 'leader_script'
+      ORDER BY bm25(knowledge_search, 3.0, 2.0, 1.0), p.row_id
+      LIMIT 6
+    `).all(match).map(toPassage);
+  }
+
   catalog(owner?: string): KnowledgeCatalogEntry[] {
     const rows = this.db.prepare(`
       SELECT d.document_id AS documentId, d.version, d.title, d.status, d.category,

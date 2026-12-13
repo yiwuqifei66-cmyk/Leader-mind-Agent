@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { prepareContext } from './agent/context.js'
 import { createAcademicAgent } from './agent/index.js'
 import type { EvidenceRanker, SearchMatch } from './agent/retrieval.js'
+import type { CanonicalCitationBinding } from './canonical-knowledge.js'
 import { RequestError, validateResult } from './contracts.js'
 import type { AgentAdapter, Answer, Citation, DownloadableFile, Run, RunTraceStep, SearchConditions, TracePhase } from './contracts.js'
 import type { KnowledgePassage, KnowledgeStore } from './knowledge.js'
@@ -38,11 +39,13 @@ export class RunService {
       agent?: AgentAdapter; models: ModelCatalog; chunkDelay?: number; rankEvidence?: EvidenceRanker
       fileCatalog?: (owner: string) => DownloadableFile[]
       downloadableFile?: (owner: string, documentId: string) => DownloadableFile | undefined
+      resolveCanonical?: (documentId: string) => CanonicalCitationBinding | undefined
       onError: (error: unknown, runId: string) => void
     },
   ) {
     this.models = options.models
     this.downloadableFile = options.downloadableFile
+    this.resolveCanonical = options.resolveCanonical
     const { fileCatalog } = options
     this.agents = new Map(this.models.choices.map(({ id, client }) => [id, options.agent ?? createAcademicAgent({
       search: (runId, query, signal, conditions) => {
@@ -69,6 +72,7 @@ export class RunService {
   }
 
   private readonly downloadableFile?: (owner: string, documentId: string) => DownloadableFile | undefined
+  private readonly resolveCanonical?: (documentId: string) => CanonicalCitationBinding | undefined
   private readonly onError: (error: unknown, runId: string) => void
 
   search(runId: string, query: string, conditions?: SearchConditions): SearchMatch[] {
@@ -107,7 +111,11 @@ export class RunService {
 
   private visibleFiles(owner: string, files: DownloadableFile[] | undefined, citations: Citation[]) {
     if (!files?.length) return []
-    const cited = new Set(citations.map(({ documentId }) => documentId))
+    const cited = new Set<string>()
+    for (const citation of citations) {
+      cited.add(citation.documentId)
+      if (citation.canonicalDocumentId) cited.add(citation.canonicalDocumentId)
+    }
     const ids = [...new Set(files.map(({ documentId }) => documentId))].filter((id) => cited.has(id))
     return ids.slice(0, 5).flatMap((id) => {
       const file = this.downloadableFile?.(owner, id)
@@ -116,10 +124,29 @@ export class RunService {
   }
 
   private citationDownload(owner: string, citation: Citation): Citation {
-    const { downloadable: _downloadable, fileName: _fileName, ...cite } = citation
+    const {
+      downloadable: _downloadable, fileName: _fileName,
+      canonicalDocumentId: _cid, canonicalTitle: _ctitle, canonicalTopic: _ctopic,
+      canonicalSection: _csection, canonicalDownloadable: _cdownloadable, canonicalFileName: _cfileName,
+      ...cite
+    } = citation
     const file = this.downloadableFile?.(owner, cite.documentId)
-    return { ...cite, ...(file ? { downloadable: true } : {}),
-      ...(file?.source === 'attachment' ? { fileName: file.fileName } : {}) }
+    const binding = cite.visibility === 'personal' || cite.category === 'leader_script'
+      ? undefined : this.resolveCanonical?.(cite.documentId)
+    const canonicalFile = binding ? this.downloadableFile?.(owner, binding.canonicalDocumentId) : undefined
+    return {
+      ...cite,
+      ...(file ? { downloadable: true } : {}),
+      ...(file?.source === 'attachment' ? { fileName: file.fileName } : {}),
+      ...(binding ? {
+        canonicalDocumentId: binding.canonicalDocumentId,
+        canonicalTitle: binding.canonicalTitle,
+        canonicalTopic: binding.canonicalTopic,
+        ...(binding.canonicalSection ? { canonicalSection: binding.canonicalSection } : {}),
+        ...(canonicalFile ? { canonicalDownloadable: true } : {}),
+        ...(canonicalFile?.source === 'attachment' ? { canonicalFileName: canonicalFile.fileName } : {}),
+      } : {}),
+    }
   }
 
   visibleRun(run: Run, owner: string): Run {

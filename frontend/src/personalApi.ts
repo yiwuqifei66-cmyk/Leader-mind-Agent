@@ -1,5 +1,5 @@
 import { post, request } from './workbenchApi'
-import type { AttachedFileMeta, CitationPreview, KnowledgeCategory } from './workbenchApi'
+import type { AttachedFileMeta, CanonicalSection, CitationPreview, KnowledgeCategory, KnowledgeTopic } from './workbenchApi'
 
 export interface KnowledgeDocument {
   id: string
@@ -22,6 +22,41 @@ export type KnowledgeDetail = KnowledgeDocument & { passages: KnowledgePassage[]
 export type KnowledgeMatch = KnowledgePassage & Pick<CitationPreview, 'documentId' | 'version' | 'title'> & {
   visibility?: KnowledgeDocument['visibility']
   status?: KnowledgeDocument['reviewStatus']
+  topic?: KnowledgeTopic
+}
+
+export interface CanonicalDocument {
+  id: string
+  title: string
+  topic: KnowledgeTopic
+  summary: string
+  version: string
+  status: 'sample' | 'reviewed'
+  sortOrder: number
+  sectionCount: number
+  linkedCorpusCount: number
+  updatedAt: string
+  downloadable: true
+  attachedFile?: AttachedFileMeta
+}
+
+export type CanonicalDetail = CanonicalDocument & {
+  markdown: string
+  sections: CanonicalSection[]
+  linkedDocumentIds: string[]
+}
+
+export type CanonicalListResponse = {
+  topics: Record<KnowledgeTopic, string>
+  documents: CanonicalDocument[]
+  teamScripts: KnowledgeDocument[]
+}
+
+export type CanonicalUpdateInput = {
+  title?: string
+  topic?: KnowledgeTopic
+  summary?: string
+  sortOrder?: number
 }
 
 export type ScriptVisibility = 'personal' | 'team'
@@ -75,6 +110,7 @@ export type MemoryJob = {
 }
 
 const knowledge = '/api/knowledge/documents'
+const canonical = '/api/knowledge/canonical'
 const scripts = '/api/knowledge/scripts'
 const drafts = `${scripts}/drafts`
 const memory = '/api/memory'
@@ -98,18 +134,28 @@ export function deleteKnowledgeFile(documentId: string) {
 }
 
 export const knowledgeApi = {
-  list: (signal?: AbortSignal) => request<{ documents: KnowledgeDocument[] }>(knowledge, { signal }),
+  list: (signal?: AbortSignal, view?: 'personal' | 'all') => request<{ documents: KnowledgeDocument[] }>(
+    view ? `${knowledge}?${new URLSearchParams({ view })}` : knowledge, { signal },
+  ),
   upload: (file: File) => request<KnowledgeDocument>(`${knowledge}?${new URLSearchParams({ fileName: file.name })}`, {
     method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
   }),
   detail: (id: string, signal?: AbortSignal, version?: string | number) => request<KnowledgeDetail>(
     `${knowledge}/${segment(id)}${version === undefined ? '' : `?${new URLSearchParams({ version: String(version) })}`}`, { signal },
   ),
-  search: (query: string, signal?: AbortSignal) => request<{ matches: KnowledgeMatch[] }>(
-    `/api/knowledge/search?${new URLSearchParams({ q: query })}`, { signal },
+  search: (query: string, signal?: AbortSignal, scope?: 'personal' | 'canonical' | 'all') => request<{ matches: KnowledgeMatch[] }>(
+    `/api/knowledge/search?${new URLSearchParams({ q: query, ...(scope ? { scope } : {}) })}`, { signal },
   ),
   retry: (id: string) => post<KnowledgeDocument>(`${knowledge}/${segment(id)}/retry`),
   remove: (id: string) => request<void>(`${knowledge}/${segment(id)}`, { method: 'DELETE' }),
+}
+
+export const canonicalKnowledgeApi = {
+  list: (signal?: AbortSignal, topic?: KnowledgeTopic | 'all') => request<CanonicalListResponse>(
+    topic && topic !== 'all' ? `${canonical}?${new URLSearchParams({ topic })}` : canonical, { signal },
+  ),
+  detail: (id: string, signal?: AbortSignal) => request<CanonicalDetail>(`${canonical}/${segment(id)}`, { signal }),
+  update: (id: string, fields: CanonicalUpdateInput) => patch<CanonicalDocument>(`${canonical}/${segment(id)}`, fields),
 }
 
 export const leaderScriptApi = {

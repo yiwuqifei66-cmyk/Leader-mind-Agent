@@ -16,6 +16,8 @@
     "account:set-role": "node --import tsx backend/src/set-account-role.ts",
     "feedback:export": "node --import tsx backend/src/export-feedback.ts",
     "knowledge:attach-file": "node --import tsx backend/src/attach-knowledge-file.ts",
+    "knowledge:build-canonical": "node --import tsx backend/src/build-canonical-knowledge.ts",
+    "knowledge:import-canonical": "node --import tsx backend/src/build-canonical-knowledge.ts --import",
     "knowledge:import": "npm run knowledge:import -w @leader/backend --",
     "knowledge:seed": "npm run knowledge:seed -w @leader/backend"
   },
