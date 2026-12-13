@@ -78,7 +78,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
   const loopFields = [
     'action', 'query', 'campus', 'format', 'documentId', 'section',
     'kind', 'title', 'paragraphs', 'deliverableKind', 'referenceIds',
-    'followUp', 'clarifications', 'conversationMode',
+    'followUp', 'conversationMode',
   ]
   const loopCall = (modelId: string) => ({ modelId, fields: loopFields })
   const loopPayload = (extra: Record<string, unknown>) => ({

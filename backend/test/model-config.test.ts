@@ -120,7 +120,7 @@ test('file settings take effect at startup and PowerShell settings override them
   const loopFields = [
     'action', 'query', 'campus', 'format', 'documentId', 'section',
     'kind', 'title', 'paragraphs', 'deliverableKind', 'referenceIds',
-    'followUp', 'clarifications', 'conversationMode',
+    'followUp', 'conversationMode',
   ]
   const loopPayload = (extra: Record<string, unknown>) => ({
     action: null, query: null, campus: null, format: null, documentId: null, section: null,

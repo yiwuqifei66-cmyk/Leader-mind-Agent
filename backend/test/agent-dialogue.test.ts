@@ -12,6 +12,7 @@ import { createApp } from '../src/app.js'
 import type { AgentInput, Answer, Run, Submission } from '../src/contracts.js'
 import { openDatabase } from '../src/database.js'
 import { KnowledgeStore } from '../src/knowledge.js'
+import { WorkbenchStore } from '../src/workbench-store.js'
 
 function fixture(id: string, section: string, quote: string, scope?: object) {
   return ['---', `id: ${id}`, 'version: 1', `title: ${section}`, 'status: reviewed', 'source: 合成验收',
@@ -269,6 +270,9 @@ test('trial answers give a safe draft and cited preparation before the next cond
   assert.equal(offline.result.title, '试听安排前需要审批')
   assert.deepEqual(offline.result.referenceIds.filter((id) => id.startsWith('trial-')), ['trial-offline/1/p1'])
   assert.match(offline.text, /由线上改为线下/u)
+  const changedBack = await ask('改线上')
+  assert.match(changedBack.text, /由线下改为线上/u)
+  assert.deepEqual(changedBack.result.referenceIds.filter((id) => id.startsWith('trial-')), ['trial-online/1/p1'])
   const newTopic = await ask('退费要核对哪些材料？')
   assert.equal(newTopic.result.kind, 'answered')
   assert.deepEqual(newTopic.result.referenceIds, ['refund-materials/1/p1'])
@@ -314,6 +318,17 @@ test('unknown trial details receive conditional evidence and can be supplied lat
   assert.ok(unknown.result.referenceIds.includes('trial-offline/1/p1'))
   const later = await ask('武汉校区，线下')
   assert.equal(later.result.title, '试听安排前需要审批')
+})
+
+test('a pending reschedule survives small talk and retains the requested time', async (t) => {
+  const { knowledge } = seed(t)
+  knowledge.importMarkdown(fixture('trial-change', '试听时间冲突与改约', '改约时先核实备选场次，和家长确认后再更新预约记录。'))
+  const { ask } = session(knowledge)
+  assert.equal((await ask('之前约的试听来不了了，我怎么回？')).result.kind, 'needs_more_info')
+  assert.equal((await ask('谢谢')).result.conversationMode, 'social')
+  const confirmed = await ask('不取消，改到周日上午。')
+  assert.equal(confirmed.result.kind, 'answered')
+  assert.match(confirmed.text, /周日上午.*备选.*更新预约记录/su)
 })
 
 test('a booking status question can replace the pending cancellation or reschedule choice', async (t) => {
@@ -412,4 +427,218 @@ test('new conversation answers survive real SSE and history, and malformed model
   assert.doesNotMatch(revision.stream.body, /event: delta/u)
   const afterFailure = await app.inject({ url: conversation, headers })
   assert.deepEqual(afterFailure.json().exchanges[0].run.answer, ok.run.answer)
+})
+
+function answered(question: string, overrides: Partial<Answer> = {}) {
+  const answer: Answer = { id: randomUUID(), kind: 'answered', title: '答复', steps: ['正文'], citations: [], ...overrides }
+  return { question, answer }
+}
+
+function contextFor(question: string, history: AgentInput['history']) {
+  return prepareContext({ runId: randomUUID(), question, history })
+}
+
+const socialTurn = answered('谢谢', { kind: 'conversation', conversationMode: 'social' })
+
+test('refinements and explicit references preserve the original referral case through long replies', async () => {
+  const topic = '老学员愿意转介绍，' + '朋友还在考虑课程。'.repeat(65) + '请给出跟进方案，不能承诺优惠。'
+  const history: AgentInput['history'] = [answered(topic, { steps: ['长'.repeat(16_000)] }), socialTurn]
+  const agent = createAcademicAgent({ catalog: () => [], search: () => [], model: {
+    async generate(request) {
+      const payload = JSON.parse(request.input)
+      assert.equal(payload.topicQuestion, topic)
+      assert.equal(payload.recentHistory[0].question, topic)
+      assert.equal(payload.businessLookupRequired, false)
+      return { action: 'conversation', conversationMode: 'general', paragraphs: ['回复'.repeat(4_000)] }
+    },
+  } })
+  for (const question of ['需要明确话术', '我上一个转介绍问题 给我明确流程和话术', '不是这个 是我问过的那个问题',
+    '给具体话术和流程', '补一下跟进时间节点', '再详细说说']) {
+    const result = await agent.generate({ question, history, runId: randomUUID() }, () => {}, AbortSignal.timeout(5_000))
+    assert.equal(result.kind, 'conversation')
+    assert.equal(result.clarifications, undefined)
+    history.push(answered(question, { kind: result.kind, steps: result.steps, conversationMode: result.conversationMode }))
+  }
+})
+
+test('pricing supplements keep the topic and do not turn trial timing into a booking task', () => {
+  const topic = '家长有价格异议，我应该怎么沟通？'
+  const history = [answered(topic)]
+  for (const question of ['总价高', '线下 直述 试听前', '发家长', '再详细说说']) {
+    const context = contextFor(question, history)
+    assert.equal(context.topicQuestion, topic)
+    assert.equal(context.continuation, 'follow_up')
+    assert.equal(context.scene, 'general')
+    assert.equal(context.intent, 'method')
+    if (question !== '总价高') assert.equal(context.format, 'offline')
+    assert.doesNotMatch(context.primaryQuery, /试听|转账/u)
+    history.push(answered(question))
+  }
+  assert.equal(contextFor('蓝色', history).continuation, undefined)
+  assert.equal(contextFor('蓝色', [answered('海报选什么色调？', { followUp: '喜欢什么颜色？' }), socialTurn]).continuation, 'follow_up')
+})
+
+test('new requests and incompatible supplements never inherit approval conditions', async () => {
+  const topic = '武汉校区线上试听能直接排吗？'
+  const history = [answered(topic, { followUp: '还需要帮助吗？' })]
+  for (const question of ['写一条朋友圈文案', '发我合同原件', '刚才那笔退费到账了吗？', '退费要核对哪些材料？',
+    '不是这个，我问的是退费材料', '不是这个，我要开班流程', '学员档案', '开班流程', '发票话术', '晨读', '排班', '督导',
+    '如：20 道单选，每题 5 分', '武汉校区', '帮我处理一下。']) {
+    const context = contextFor(question, history)
+    assert.equal(context.continuation, undefined, question)
+    if (question === '帮我处理一下。') continue
+    assert.equal(context.topicQuestion, question)
+    assert.equal(context.format, undefined)
+    assert.equal(context.correctedFrom, undefined)
+    if (question !== '武汉校区') assert.equal(context.campus, undefined)
+  }
+  const agent = createAcademicAgent({
+    catalog: () => [], fileCatalog: () => [], search: () => assert.fail('unexpected retrieval'),
+    model: { async generate() { return assert.fail('unexpected generation') } },
+  })
+  const ask = (question: string) => agent.generate({ question, history, runId: randomUUID() }, () => {}, AbortSignal.timeout(5_000))
+  assert.match((await ask('发我合同原件')).title, /文件/u)
+  const refund = await ask('刚才那笔退费到账了吗？')
+  assert.equal(refund.kind, 'needs_verification')
+  assert.match(refund.steps.join(''), /退款申请/u)
+})
+
+test('natural delivery requests bypass fixed guides and approval, checklist and refund intents', async () => {
+  for (const topic of ['线上试听能直接排吗？', '预约试听前要核对什么？', '这个学员能不能退费？', '咨询审核和公开课审核分别关注什么？']) {
+    const history = [answered(topic, { kind: 'needs_more_info' })]
+    const question = '需要明确话术'
+    const context = contextFor(question, history)
+    assert.equal(context.intent, 'method')
+    assert.equal(context.topicQuestion, topic)
+    assert.equal(context.continuation, 'follow_up')
+    const agent = createAcademicAgent({
+      catalog: () => [], search: () => assert.fail('fixed guide must not run'),
+      model: { async generate(request) {
+        assert.equal(JSON.parse(request.input).topicQuestion, topic)
+        return { action: 'conversation', conversationMode: 'draft', paragraphs: ['您好，稍后向您反馈。'] }
+      } },
+    })
+    const result = await agent.generate({ runId: randomUUID(), question, history }, () => {}, AbortSignal.timeout(5_000))
+    assert.equal(result.conversationMode, 'draft')
+    assert.equal(result.clarifications, undefined)
+  }
+})
+
+test('dedicated replies preserve corrections and rejected conditions stay orphaned', () => {
+  const topic = '线上试听能直接排吗？'
+  const history = [answered(topic, { kind: 'needs_more_info' }), answered('武汉校区')]
+  for (const [question, original, current] of [['改线下', 'online', 'offline'], ['改线上', 'offline', 'online']] as const) {
+    const context = contextFor(question, history)
+    assert.equal(context.topicQuestion, topic)
+    assert.equal(context.intent, 'trial_rule')
+    assert.equal(context.campus, '武汉校区')
+    assert.equal(context.format, current)
+    assert.equal(context.correctedFrom?.format, original)
+    assert.equal(context.continuation, undefined)
+    history.push(answered(question))
+  }
+  for (const prior of [
+    [answered('普通问题'), answered('帮我处理一下。', { kind: 'needs_more_info' })],
+    [answered('咨询审核和公开课审核分别关注什么？', { followUp: '哪个校区？' })],
+  ]) {
+    const orphan = contextFor('武汉校区', prior)
+    assert.equal(orphan.hasOrphanedConditions, true)
+    assert.equal(orphan.continuation, undefined)
+  }
+})
+
+test('failures, verification and fact memory stop natural continuity including the full model payload', async () => {
+  const fact = answered('隐私问题', {
+    kind: 'conversation', conversationMode: 'draft', steps: ['改写后的个人经历'],
+    usedMemories: [{ id: 'secret-id', text: '私密经历', kind: 'fact', scope: '通用' }],
+  })
+  const question = '需要明确话术'
+  for (const blocker of [{ question: '失败轮' }, answered('退费到账了吗？', { kind: 'needs_verification' }), fact]) {
+    const history = [answered('原始主题'), blocker, socialTurn]
+    for (const followUp of [question, '回到刚才', '直述']) {
+      assert.equal(contextFor(followUp, history).topicQuestion, followUp)
+    }
+  }
+  const preference = answered('普通问题', { steps: ['正文', '按你的工作习惯，可先列出验收场景。', '私有偏好'],
+    usedMemories: [{ id: 'pref', text: '私有偏好', kind: 'preference', scope: '通用' }],
+    attachmentEvidence: { attachmentId: 'hidden', name: '内部附件', mediaType: 'text/plain', size: 1, excerpts: [] } })
+  const agent = createAcademicAgent({ catalog: () => [], search: () => [], model: { async generate(request) {
+    assert.doesNotMatch(request.input, /隐私问题|个人经历|私密经历|secret-id|私有偏好|工作习惯|内部附件|hidden/u)
+    assert.deepEqual(JSON.parse(request.input).recentHistory, [{ question: '普通问题', answer: '答复 正文' }])
+    return { action: 'conversation', conversationMode: 'general', paragraphs: ['答复'] }
+  } } })
+  await agent.generate({ runId: randomUUID(), question: '这次不用参考个人记忆，需要明确话术', history: [preference, fact] },
+    () => {}, AbortSignal.timeout(5_000))
+})
+
+test('history budgets preserve eight original questions, the latest valid reply and a follow-up tail', () => {
+  const history = Array.from({ length: 9 }, (_, index) => answered(String(index) + '问'.repeat(797) + '约束',
+    { steps: ['答'.repeat(16_000)], followUp: '追'.repeat(400) }))
+  const recent = recentConversationHistory([...history, socialTurn, { question: '失败轮' }])
+  assert.equal(recent.length, 8)
+  assert.deepEqual(recent.map(({ question }) => question[0]), [...'12345678'])
+  assert.ok(recent.every(({ question }) => question.endsWith('约束') && question.length <= 800))
+  assert.ok(recent.reduce((sum, turn) => sum + turn.question.length, 0) <= 4_000)
+  assert.ok(recent.reduce((sum, turn) => sum + turn.question.length + turn.answer.length, 0) <= 8_000)
+  assert.ok(recent.slice(0, -1).every(({ answer }) => answer.length <= 450))
+  assert.equal(recent.at(-1)?.answer.length, 3_200)
+  assert.ok(recent.at(-1)?.answer.endsWith(' ' + '追'.repeat(160)))
+  assert.equal(recentConversationHistory([answered('前'.repeat(600) + '后'.repeat(600))])[0]?.question,
+    '前'.repeat(550) + '…' + '后'.repeat(249))
+  const fullExam = Array.from({ length: 20 }, (_, i) => `${i + 1}. 题目${i + 1}：${'内容'.repeat(30)}`).join(' ') + ' 答案：1.B 20.B'
+  const examRecent = recentConversationHistory([answered('帮我出测试题'), answered('如：20 道单选，每题 5 分', { steps: [fullExam] })])
+  assert.ok(examRecent.at(-1)?.answer.includes('20. 题目20：') && examRecent.at(-1)?.answer.includes('答案：1.B 20.B'))
+})
+
+test('tiny budgets, blank and repeated text and emoji never overflow or split surrogate pairs', () => {
+  const history = [answered('问题\n一', { steps: ['重复', '重复', '  '] }), answered('  '),
+    answered('😀'.repeat(600), { title: '😀', steps: ['🐱'.repeat(900)], followUp: '🐶'.repeat(200) })]
+  assert.deepEqual(recentConversationHistory(history)[0], { question: '问题 一', answer: '答复 重复' })
+  for (const limit of [0, 1, 2, 3, 4, 5, 24, 100, 1_501, 6_000]) {
+    const recent = recentConversationHistory(history, 8, limit)
+    assert.equal(recent.length > 0, limit >= 2)
+    assert.ok(recent.reduce((sum, turn) => sum + turn.question.length + turn.answer.length, 0) <= limit)
+    for (const { question, answer } of recent) {
+      assert.ok(question.length && answer.length)
+      assert.doesNotMatch(question + ' ' + answer, /[\uD800-\uDFFF]/u)
+    }
+  }
+})
+
+test('storage reads only twelve earlier messages, even on a historical retry with a later message', (t) => {
+  const { db } = seed(t)
+  const store = new WorkbenchStore(db)
+  const owner = randomUUID()
+  store.createSession(owner)
+  for (const distance of [9, 12, 13]) {
+    const id = randomUUID()
+    store.createConversation(owner, id)
+    const submit = (question: string, model = 'original') =>
+      store.submit(owner, id, randomUUID(), question, { resolve: () => model }).submission.runId
+    const topic = '家长有价格异议怎么沟通？'
+    for (let index = 0; index < distance; index += 1) {
+      const turn = index === 0 ? answered(topic) : socialTurn
+      store.complete(submit(turn.question), { ...turn.answer, id: randomUUID() }, [])
+    }
+    const original = submit('需要明确话术')
+    const input = store.agentInput(original)
+    assert.equal(input.history.length, Math.min(12, distance))
+    assert.equal(prepareContext(input).topicQuestion, distance <= 12 ? topic : input.question)
+    store.fail(original, { code: 'INVALID_AGENT_RESULT', message: '测试' })
+    store.complete(submit('后来的消息', 'newer'), answered('后来的消息').answer, [])
+    const retry = store.agentInput(store.retry(owner, original).submission.runId)
+    assert.equal(retry.modelId, 'original')
+    assert.deepEqual(retry.history, input.history)
+  }
+})
+
+test('ordinary dialogue accepts a full exam and applies the same joined length limit', async (t) => {
+  const { knowledge } = seed(t)
+  const paragraphs = [...Array(39).fill('题'), '解'.repeat(15_922)]
+  const { ask } = session(knowledge, { async generate() { return { paragraphs } } })
+  assert.deepEqual((await ask('出一份数学试卷')).result.steps, paragraphs)
+  paragraphs[0] += '字'
+  await assert.rejects(ask('再出一份数学试卷'), { code: 'INVALID_AGENT_RESULT' })
+  await assert.rejects(session(knowledge, { async generate() { return { paragraphs: Array(41).fill('题') } } })
+    .ask('出一份数学试卷'), { code: 'INVALID_AGENT_RESULT' })
 })

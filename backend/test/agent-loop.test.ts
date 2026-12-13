@@ -18,6 +18,8 @@ const sampleNotice = '以上依据含脱敏演示资料，办理时以教务确�
 const personalNotice = '以上含个人资料，仅供工作准备参考。'
 
 type LoopInput = {
+  topicQuestion: string
+  businessLookupRequired: boolean
   question: string
   recentHistory: { question: string; answer: string }[]
   catalog: KnowledgeCatalogEntry[]
@@ -130,10 +132,7 @@ function assertSeparated(run: Run, notice: string) {
   return answer
 }
 
-test('moments writing requests use the catalog for an answer or a sourced clarification', async (t) => {
-  const quickOptions = ['人设圈', '专业圈', '客户圈', '产品圈'].map((label, index) => ({
-    id: `moments-type-${index + 1}`, label, fill: `写一条${label}文案`,
-  }))
+test('moments writing requests deliver sourced copy without clarification cards', async (t) => {
   const [firstQuestion, secondQuestion] = ['帮我写一条朋友圈文案', '给我一个发朋友圈的文案'] as const
   const { model, calls } = modelFor(({ question, catalog, observations }) => {
     const document = catalog.find(({ title }) => title === momentsTitle)
@@ -146,8 +145,8 @@ test('moments writing requests use the catalog for an answer or a sourced clarif
     const referenceIds = [observations[0]!.referenceId]
     return question === firstQuestion
       ? { action: 'answer', kind: 'answered', title: '专业圈文案', paragraphs: [copyText], referenceIds }
-      : { action: 'clarify', title: '先选朋友圈类型', paragraphs: ['资料里有四种朋友圈写法。'],
-        followUp: '你想发哪一类朋友圈？', clarifications: quickOptions, referenceIds }
+      : { action: 'answer', kind: 'answered', title: '课堂观察文案', paragraphs: [copyText],
+        deliverableKind: 'parent_message', referenceIds }
   })
   const app = fixture(t, model)
   moments(app.knowledge)
@@ -172,9 +171,10 @@ test('moments writing requests use the catalog for an answer or a sourced clarif
   const secondSession = await app.session()
   const second = await secondSession.ask(secondQuestion)
   const secondAnswer = assertSeparated(second.run, sampleNotice)
-  assert.equal(secondAnswer.kind, 'needs_more_info')
-  assert.equal(secondAnswer.followUp, '你想发哪一类朋友圈？')
-  assert.deepEqual(secondAnswer.clarifications, quickOptions)
+  assert.equal(secondAnswer.kind, 'answered')
+  assert.equal(secondAnswer.followUp, undefined)
+  assert.equal(secondAnswer.clarifications, undefined)
+  assert.deepEqual(secondAnswer.deliverable, { kind: 'parent_message', text: copyText })
   assert.equal(secondAnswer.citations[0]?.documentId, momentsId)
   assert.ok(app.references(second.run.id).some(({ referenceId, published }) =>
     referenceId === calls[3]?.observations[0]?.referenceId && published === 1))
@@ -213,7 +213,7 @@ test('a search miss leads to a document read, and a repeated hit retains the ori
   assert.equal(assertSeparated(run, sampleNotice).citations.length, 1)
   assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 2, 1, 0])
   assert.deepEqual(calls[3]?.observations, calls[2]?.observations)
-  assert.deepEqual(requests.map(({ reasoningEffort }) => reasoningEffort), ['none', 'none', 'medium', 'medium'])
+  assert.deepEqual(requests.map(({ reasoningEffort }) => reasoningEffort), ['low', 'low', 'medium', 'medium'])
   assert.match(run.thinking ?? '', /\[检索资料\] quartzspaceship\n\[可用片段\] 0 段/u)
   assert.match(run.thinking ?? '', /\[读取文档\] teaching-moments\n\[可用片段\] 1 段\n正在对照已读资料。/u)
   assert.doesNotMatch(run.text, /正在对照已读资料|可用片段/u)
@@ -730,4 +730,164 @@ test('terminal model output error after observing passages retries once and succ
   assert.equal(attempts, 3)
   assert.equal(run.answer?.title, '朋友圈发布建议')
   assert.equal(run.answer?.citations[0]?.documentId, momentsId)
+})
+
+const generalResponse = { action: 'conversation', conversationMode: 'general', paragraphs: ['可以直接使用的答复。'] }
+
+test('the loop schema exposes four actions and accepts only empty legacy options', async (t) => {
+  const { model, requests, calls } = modelFor((_input, turn) => ({
+    ...generalResponse, clarifications: turn === 1 ? null : [], followUp: '不应带入对话',
+  }))
+  const session = await fixture(t, model).session()
+  for (const question of ['天空为什么是蓝色？', '再详细说说']) {
+    const { run } = await session.ask(question)
+    assert.equal(run.answer?.kind, 'conversation')
+    assert.equal(run.answer?.followUp, undefined)
+    assert.equal(run.answer?.clarifications, undefined)
+    assert.deepEqual(run.answer?.citations, [])
+  }
+  assert.equal(calls.length, 2)
+  assert.ok(calls.every((item) => item.businessLookupRequired === false))
+  const { schema, instructions } = requests[0]!
+  const properties = schema.properties as Record<string, { enum?: string[] }>
+  assert.deepEqual(properties.action?.enum, ['search_knowledge', 'read_document', 'answer', 'conversation'])
+  assert.ok(!Object.hasOwn(properties, 'clarifications'))
+  assert.deepEqual(schema.required, Object.keys(properties))
+  assert.doesNotMatch(instructions, /clarify|clarifications/u)
+  assert.match(instructions, /businessLookupRequired/u)
+  assert.match(instructions, /parent_message.*draft.*禁止附加/u)
+})
+
+const obsoleteAction = { action: 'clarify', clarifications: [{ id: 'x', label: '选项', fill: '选项' }] }
+
+test('an obsolete action retries before field validation and can still read a document', async (t) => {
+  const { model, calls } = modelFor(({ observations }, turn) => {
+    if (turn === 1) return obsoleteAction
+    if (turn === 2) return { action: 'read_document', documentId: momentsId, section: momentsSection }
+    return { action: 'answer', kind: 'answered', title: '朋友圈练习题', paragraphs: ['专业圈可以用什么素材？'],
+      referenceIds: [observations[0]!.referenceId] }
+  })
+  const app = fixture(t, model)
+  moments(app.knowledge)
+  const { run } = await (await app.session()).ask('根据朋友圈运营制度出题')
+  assert.equal(run.answer?.kind, 'answered')
+  assert.equal(run.answer?.citations[0]?.documentId, momentsId)
+  assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 3, 2])
+  assert.ok(calls.every(({ businessLookupRequired }) => businessLookupRequired))
+  assert.match(calls[1]?.retryFeedback ?? '', /search_knowledge.*read_document.*answer.*conversation/u)
+  assert.equal(calls[2]?.retryFeedback, undefined)
+})
+
+test('invalid actions, nonempty legacy fields and forbidden answer kinds fail after one repair', async () => {
+  const cases = [
+    [obsoleteAction, 'loop:action'],
+    [{ ...generalResponse, clarifications: obsoleteAction.clarifications }, 'loop:action_fields'],
+    [{ ...generalResponse, clarifications: false }, 'loop:action_fields'],
+    [{ action: 'answer', kind: 'needs_more_info', title: '条件', paragraphs: ['正文'] }, 'loop:answer_kind'],
+  ] as const
+  for (const [output, cause] of cases) {
+    const { model, calls } = modelFor(() => output)
+    const agent = createAcademicAgent({ model, catalog: () => [], search: () => assert.fail('unexpected search') })
+    await assert.rejects(agent.generate({ runId: randomUUID(), question: '出一套数学试卷', history: [] },
+      () => assert.fail('invalid output must not stream'), new AbortController().signal),
+    { code: 'INVALID_AGENT_RESULT', cause })
+    assert.equal(calls.length, 2)
+  }
+})
+
+test('three misses use low effort until the mandatory terminal turn', async (t) => {
+  const { model, requests } = modelFor(({ remainingToolCalls }) => remainingToolCalls
+    ? { action: 'search_knowledge', query: 'unmatched' }
+    : { action: 'answer', kind: 'insufficient', title: '缺少依据', paragraphs: ['请补充资料。'] })
+  const app = fixture(t, model)
+  moments(app.knowledge)
+  const { run } = await (await app.session()).ask('根据朋友圈运营制度出题')
+  assert.equal(run.answer?.kind, 'insufficient')
+  assert.deepEqual(requests.map(({ reasoningEffort }) => reasoningEffort), ['low', 'low', 'low', 'medium'])
+})
+
+test('long exams pass on the first attempt including exactly 40 paragraphs and 16000 units', async (t) => {
+  const boundary = [...Array(39).fill('题'), '解'.repeat(15_922)]
+  assert.equal(boundary.join('\n').length, 16_000)
+  const papers = [Array(25).fill('题'.repeat(360)), ['题'.repeat(9_000)], boundary]
+  const { model, calls } = modelFor((_input, turn) => ({ ...generalResponse, paragraphs: papers[turn - 1] }))
+  const session = await fixture(t, model).session()
+  const topic = '帮我出一份20题的数学试卷'
+  for (const [index, question] of [topic, '如：20 道单选，每题 5 分', '加个答案解析'].entries()) {
+    const { run } = await session.ask(question)
+    assert.equal(run.status, 'completed')
+    assert.deepEqual(run.answer?.steps, papers[index])
+    assert.equal(run.text, papers[index]!.join('\n\n'))
+    assert.equal(calls[index]?.topicQuestion, topic)
+  }
+  assert.equal(calls.length, 3)
+})
+
+const excessParagraphs = Array(41).fill('题')
+const excessLength = ['解'.repeat(16_001)]
+
+test('paragraph count and joined length share a single compression retry', async (t) => {
+  for (const paragraphs of [excessParagraphs, excessLength, ['甲'.repeat(8_000), '乙'.repeat(8_000)]]) {
+    const { model, calls } = modelFor((_input, turn) => turn === 1 ? { ...generalResponse, paragraphs } : generalResponse)
+    const { run } = await (await fixture(t, model).session()).ask('出一份数学试卷')
+    assert.equal(run.text, generalResponse.paragraphs[0])
+    assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 3])
+    assert.match(calls[1]?.retryFeedback ?? '', /合并.*40.*16000/u)
+  }
+})
+
+test('invalid bodies fail immediately even when oversized, and decoding consumes the same retry', async (t) => {
+  const malformed = [null, '正文', [], [''], ['   '], [42], [...Array(40).fill('ok'), '   ']]
+  const cases = [
+    ...malformed.map((paragraphs) => ({ paragraphs, attempts: 1, decode: false })),
+    { paragraphs: excessParagraphs, attempts: 2, decode: false },
+    { paragraphs: excessLength, attempts: 2, decode: true },
+  ]
+  for (const { paragraphs, attempts, decode } of cases) {
+    const { model, calls } = modelFor((_input, turn) => {
+      if (decode && turn === 1) throw new ModelOutputError('bad JSON')
+      return { ...generalResponse, paragraphs }
+    })
+    const app = fixture(t, model)
+    const { run, events } = await (await app.session()).ask('把上一版改短一点')
+    assert.equal(calls.length, attempts)
+    assert.equal(run.status, 'failed')
+    assert.equal(run.error?.code, 'INVALID_AGENT_RESULT')
+    assert.match(run.error?.message ?? '', /这次没能改成你要的格式/u)
+    assert.match(events, /event: failed/u)
+    assert.doesNotMatch(events, /event: delta/u)
+    assert.equal(run.text, '')
+    assert.equal(run.answer, undefined)
+    assert.deepEqual(app.references(run.id), [])
+  }
+})
+
+test('failed compression after retrieval publishes neither the evidence nor a partial answer', async (t) => {
+  const { model, calls } = modelFor(({ observations }, turn) => turn === 1
+    ? { action: 'read_document', documentId: momentsId, section: momentsSection }
+    : { action: 'answer', kind: 'answered', title: '练习题', paragraphs: excessLength,
+      referenceIds: [observations[0]!.referenceId] })
+  const app = fixture(t, model)
+  moments(app.knowledge)
+  const { run, events } = await (await app.session()).ask('根据朋友圈运营制度出题')
+  assert.deepEqual(calls.map(({ remainingToolCalls }) => remainingToolCalls), [3, 2, 2])
+  assert.equal(run.status, 'failed')
+  assert.equal(run.error?.code, 'INVALID_AGENT_RESULT')
+  assert.equal(run.text, '')
+  assert.doesNotMatch(events, /event: delta/u)
+  assert.deepEqual(app.references(run.id).map(({ published }) => published), [0])
+})
+
+test('cancellation before or during a compression retry stops generation and tools', async () => {
+  for (const abortAt of [1, 2]) {
+    const controller = new AbortController()
+    const { model, calls } = modelFor((_input, turn) => {
+      if (turn === abortAt) controller.abort()
+      return turn === 1 ? { ...generalResponse, paragraphs: excessLength } : { action: 'search_knowledge', query: '测试' }
+    })
+    const agent = createAcademicAgent({ model, catalog: () => [], search: () => assert.fail('cancelled search') })
+    await assert.rejects(agent.generate({ runId: randomUUID(), question: '出数学题', history: [] },
+      () => assert.fail('cancelled output'), controller.signal), { name: 'AbortError' })
+    assert.equal(calls.length, abortAt)
+  }
 })

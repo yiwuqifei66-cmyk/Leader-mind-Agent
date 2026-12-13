@@ -386,7 +386,7 @@ export class WorkbenchStore {
     const run = this.run(runId)
     const message = this.db.prepare('SELECT id, question, rowid, attachment_id FROM messages WHERE id = ?').get(run.messageId) as MessageRow
     const earlier = this.db.prepare(`SELECT id, question, rowid, attachment_id FROM messages WHERE conversation_id = ? AND rowid < ?
-      ORDER BY rowid DESC LIMIT 8`).all(run.conversationId, message.rowid) as MessageRow[]
+      ORDER BY rowid DESC LIMIT 12`).all(run.conversationId, message.rowid) as MessageRow[]
     const turns = earlier.map((entry) => ({ entry, answer: this.latestRun(entry.id).answer }))
     const latest = turns.find(({ answer }) => !isSocialAnswer(answer))
     const previousId = latest && (latest.answer?.attachmentEvidence?.attachmentId ?? latest.entry.attachment_id)

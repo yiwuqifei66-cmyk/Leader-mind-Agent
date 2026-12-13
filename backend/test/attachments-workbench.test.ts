@@ -363,3 +363,40 @@ test('different answers keep different verified excerpts from the same passage',
   const saved = (await s.app.inject({ url: s.conversation, headers: s.headers })).json<Conversation>()
   assert.deepEqual(saved.exchanges.map(({ run }) => run.answer?.citations[0]?.highlights), [a.highlights, b.highlights])
 })
+
+test('natural follow-ups keep corrected attachment conditions only until a new topic', async (t) => {
+  const requests: { question: string; topicQuestion: string; conditions: object }[] = []
+  const s = await setup(t, { async generate(request) {
+    const input = JSON.parse(request.input)
+    requests.push(input)
+    if (input.remainingToolCalls === 3 && input.businessLookupRequired) {
+      return { action: 'search_knowledge', query: '武汉校区预约试听审批' }
+    }
+    return { action: 'answer', kind: 'insufficient', title: '资料不足', paragraphs: ['请核实具体要求。'] }
+  } })
+  s.knowledge.importMarkdown(rule('online', 'online', '可以直接安排试听。'))
+  s.knowledge.importMarkdown(rule('offline', 'offline', '审批通过后方可安排试听。'))
+  const upload = await s.upload('试听.txt', Buffer.from('武汉校区\n线上试听\n审核通过'))
+  assert.equal(upload.statusCode, 201)
+  const topic = '这次试听能直接排吗？'
+  const first = await s.ask(topic, upload.json<AttachmentInfo>().attachmentId)
+  assert.equal(first.run.answer?.title, '试听可直接安排')
+  const changed = await s.ask('改线下')
+  const evidence = changed.run.answer?.attachmentEvidence
+  assert.equal(evidence?.fields?.format, 'online')
+  assert.deepEqual(evidence?.effectiveConditions, { campus: '武汉校区', format: 'offline' })
+  assert.equal(requests.length, 0)
+  assert.equal((await s.ask('需要明确话术')).run.status, 'completed')
+  assert.equal(requests.at(-1)?.topicQuestion, topic)
+  assert.deepEqual(requests.at(-1)?.conditions, evidence?.effectiveConditions)
+  for (const question of ['线上 直述 试听前', '再详细说说']) {
+    assert.equal((await s.ask(question)).run.status, 'completed')
+    assert.equal(requests.at(-1)?.topicQuestion, topic)
+    assert.deepEqual(requests.at(-1)?.conditions, { campus: '武汉校区', format: 'online' })
+  }
+  const unrelated = await s.ask('不是这个，我问的是退费材料')
+  assert.equal(unrelated.run.status, 'completed')
+  assert.equal(unrelated.run.answer?.attachmentEvidence, undefined)
+  assert.equal(requests.at(-1)?.topicQuestion, '不是这个，我问的是退费材料')
+  assert.deepEqual(requests.at(-1)?.conditions, {})
+})

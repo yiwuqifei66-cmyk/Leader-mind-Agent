@@ -128,7 +128,7 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 
 ## Agent 适配器与资料搜索
 
-适配器签名为 `generate(input, onDelta, signal, onPhase?, onThinking?): Promise<AgentResult>`。`input` 包含 `runId`、`question` 与当前对话中最多八条之前的 `history`，每条包含 `question` 及可选 `answer`，按提问顺序排列。同进程调用还能提供当前附件和相关历史附件。`onDelta` 接收要显示的文本片段，`signal` 用于响应取消，`onPhase` 接收可公开的运行步骤，`onThinking` 接收模型思考增量与知识工具提示。
+适配器签名为 `generate(input, onDelta, signal, onPhase?, onThinking?): Promise<AgentResult>`。`input` 包含 `runId`、`question` 与当前对话中最多十二条之前的 `history`，每条包含 `question` 及可选 `answer`，按提问顺序排列。同进程调用还能提供当前附件和相关历史附件。`onDelta` 接收要显示的文本片段，`signal` 用于响应取消，`onPhase` 接收可公开的运行步骤，`onThinking` 接收模型思考增量与知识工具提示。
 
 教务方法类问题先按问题和相关上下文检索。首轮未找到合适的资料时，Agent 改写检索词补查一次，并合并找到的片段。遇到具体学员或业务申请的实际状态，Agent 给出核实指引。资料或条件不足时，Agent 标明缺口或发起补问。
 

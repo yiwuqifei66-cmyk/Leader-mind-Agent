@@ -35,7 +35,7 @@ export function createAcademicAgent(options: {
       const observed = attachment ? await readAttachment(attachment, input.question, options.model, signal, previous) : undefined
       let context = prepareContext(input, observed)
       const knowledgeLoopEnabled = Boolean(options.model && (options.catalog || options.readDocument))
-      const guide = businessEvidenceGuide(context)
+      const guide = context.continuation ? undefined : businessEvidenceGuide(context)
       const askAppointmentChange = context.intent !== 'actual_record' && context.appointmentChange?.action === 'clarify'
       const hasChecklistTopic = Boolean(checklistTopic(context.question, input.history))
       const fixedBusiness = hasFixedBusinessPath(context, { hasGuide: Boolean(guide), hasChecklistTopic })
