@@ -15,10 +15,11 @@ import { feedbackCategoryLabels, formatFeedbackCsv, formatFeedbackMarkdown } fro
 import { attachmentDisposition, describeDownload, fileTooLarge, knowledgeFileLimit, KnowledgeFileStore, markdownFileName } from './knowledge-files.js'
 import { capKnowledgeCatalog, KnowledgeStore } from './knowledge.js'
 import { LeaderScripts } from './leader-scripts.js'
-import { ModelCatalog } from './model-catalog.js'
+import { ModelCatalog, type WorkbenchModelCatalog } from './model-catalog.js'
 import { documentLimit, PersonalKnowledge } from './personal-knowledge.js'
 import { PersonalMemory, type MemoryExtractor } from './personal-memory.js'
 import { RunService } from './run-service.js'
+import type { WebSearchProvider } from './web-search.js'
 import { createStaticHosting } from './static-hosting.js'
 import { isLinkedKnowledgeId, type TeamKnowledge } from './team-knowledge.js'
 import { notFound, WorkbenchStore, type AttachmentLimits } from './workbench-store.js'
@@ -97,6 +98,7 @@ export interface AppOptions {
   agent?: AgentAdapter
   model?: ModelClient
   models?: ModelCatalog
+  webSearch?: WebSearchProvider
   agentToken?: string
   chunkDelay?: number
   attachmentLimits?: AttachmentLimits
@@ -248,6 +250,7 @@ export function createApp(options: AppOptions = {}) {
     ?? ((input) => extractPersonalMemory({ ...input, model: models.resolve().client })))
   const runs = new RunService(store, knowledge, memory, {
     agent: options.agent,
+    webSearch: options.webSearch,
     fileCatalog(owner) {
       const canonicalDocs = canonical.fileDocuments()
       const corpusDocs = [
@@ -399,9 +402,9 @@ export function createApp(options: AppOptions = {}) {
     }).send({ ok: true })
   })
 
-  app.get('/api/workbench/models', (request) => {
+  app.get('/api/workbench/models', (request): WorkbenchModelCatalog => {
     requireSession(request)
-    return models.describe()
+    return { ...models.describe(), webSearchAvailable: Boolean(options.webSearch) }
   })
 
   app.get('/api/conversations', (request) => ({ conversations: store.listConversations(requireSession(request)) }))
@@ -454,6 +457,7 @@ export function createApp(options: AppOptions = {}) {
     const question = attachmentId && (rawQuestion === undefined || (typeof rawQuestion === 'string' && rawQuestion.length <= 6_000 && !rawQuestion.trim()))
       ? '' : requiredText(rawQuestion, '问题', 6_000)
     const rawModelId = objectField(request.body, 'modelId')
+    const webSearch = optionalBoolean(objectField(request.body, 'webSearch'), '联网搜索标记')
     const requested = rawModelId === undefined ? undefined : identifier(rawModelId, '模型')
     const { submission, start } = store.submit(session, id, requestId, question, {
       requested,
@@ -464,7 +468,7 @@ export function createApp(options: AppOptions = {}) {
         }
         return choice.id
       },
-    }, attachmentId)
+    }, attachmentId, webSearch)
     if (start) runs.start(submission.runId)
     return reply.code(202).send(submission)
   })

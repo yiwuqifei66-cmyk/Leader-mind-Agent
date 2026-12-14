@@ -53,6 +53,7 @@ export type DisplayAnswer = {
   conclusion?: RunAnswer["conclusion"];
   deliverable?: RunAnswer["deliverable"];
   notices?: RunAnswer["notices"];
+  webSources?: RunAnswer["webSources"];
   files?: RunAnswer["files"];
   followUp?: string;
   clarifications?: RunAnswer["clarifications"];
@@ -84,7 +85,10 @@ export type DisplayExchange = {
 
 type Selection = { kind: "server" | "legacy" | "practice"; id: string; temporary?: boolean };
 type SendFailure = { error?: string; modelUnavailable?: boolean };
-type PendingSend = { requestId: string; question: string; modelId: string; file?: File; attachment?: AttachmentInfo; temporary?: boolean } & SendFailure;
+type PendingSend = {
+  requestId: string; question: string; modelId: string; webSearch: boolean;
+  file?: File; attachment?: AttachmentInfo; temporary?: boolean;
+} & SendFailure;
 type RetryState = { messageId: string } & SendFailure;
 type Connection = "connecting" | "ready" | "offline";
 type DetailLoad = { id: string; error?: string };
@@ -215,6 +219,16 @@ export function useWorkbench(accountId?: string) {
   const [connectionError, setConnectionError] = useState("");
   const [connectionAttempt, setConnectionAttempt] = useState(0);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
+  const webSearchKey = `workbench.webSearch:${accountId ?? "anonymous"}`;
+  const [webSearchPreferred, setWebSearchPreferred] = useState(() => {
+    try {
+      return localStorage.getItem(webSearchKey) !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const webSearchAvailable = modelCatalog?.webSearchAvailable === true;
+  const webSearchEnabled = webSearchAvailable && webSearchPreferred;
   const [modelCatalogError, setModelCatalogError] = useState("");
   const [modelCatalogAttempt, setModelCatalogAttempt] = useState(0);
   const [modelPreferences, setModelPreferences] = useState(() => readConversationModelPreferences(accountId));
@@ -459,6 +473,16 @@ export function useWorkbench(accountId?: string) {
     saveConversationModelPreference(id, preference, accountId);
   }
 
+  function toggleWebSearch() {
+    if (!webSearchAvailable) return;
+    setWebSearchPreferred(!webSearchPreferred);
+    try {
+      localStorage.setItem(webSearchKey, String(!webSearchPreferred));
+    } catch {
+      // Storage may be blocked. The toggle still works for this session.
+    }
+  }
+
   function selectModel(modelId: string) {
     if (!serverId || !availableModels?.some(({ id }) => id === modelId)) return;
     rememberModelPreference(serverId, { modelId, draft: !knownConversation, temporary });
@@ -480,7 +504,7 @@ export function useWorkbench(accountId?: string) {
         setPendingSends((value) => ({ ...value, [id]: { ...submission, error: undefined, modelUnavailable: undefined } }));
       }
       const { messageId, runId } = await sendMessage(id, submission.requestId, submission.question, submission.modelId,
-        submission.attachment?.attachmentId);
+        submission.attachment?.attachmentId, submission.webSearch);
       // Reload the canonical transcript because another tab can write to this conversation.
       const synced = await getConversation(id, AbortSignal.timeout(1250)).catch(() => undefined);
       if (deletedConversations.current.has(id)) return;
@@ -540,7 +564,8 @@ export function useWorkbench(accountId?: string) {
 
     if (!serverId || connection !== "ready" || !selectedModel || runningRunId || needsDetail
       || currentSend || pendingOperations.current.has(serverId) || deletingConversations.current.has(serverId)) return false;
-    void submitRemote(serverId, { requestId: crypto.randomUUID(), question, modelId: selectedModel.id, file, temporary });
+    void submitRemote(serverId, { requestId: crypto.randomUUID(), question, modelId: selectedModel.id,
+      webSearch: webSearchEnabled, file, temporary });
     return true;
   }
 
@@ -636,7 +661,7 @@ export function useWorkbench(accountId?: string) {
     const exchange = exchanges.at(-1);
     if (!exchange || exchange.id !== id || !exchange.needsAnotherModel || !exchange.canResend) return false;
     void submitRemote(serverId, { requestId: crypto.randomUUID(), question: exchange.question, modelId: selectedModel.id,
-      attachment: exchange.attachment, file: currentSend?.file, temporary });
+      webSearch: webSearchEnabled, attachment: exchange.attachment, file: currentSend?.file, temporary });
     return true;
   }
 
@@ -683,6 +708,9 @@ export function useWorkbench(accountId?: string) {
     connection,
     connectionError,
     modelCatalog,
+    webSearchAvailable,
+    webSearchEnabled,
+    toggleWebSearch,
     availableModels,
     modelCatalogError,
     selectedModel,

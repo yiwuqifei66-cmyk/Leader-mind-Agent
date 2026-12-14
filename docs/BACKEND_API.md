@@ -21,12 +21,12 @@
 | `POST /api/auth/login` | 传 `{username,password}`，成功后返回当前账号状态并签发新会话。 |
 | `POST /api/auth/logout` | 撤销当前登录会话并清除 Cookie，返回退出后的账号状态。 |
 | `POST /api/workbench/session` | 验证当前登录会话，返回 `{"ok":true}`。 |
-| `GET /api/workbench/models` | 返回 `{models:[{id,label,supportsImage?}],defaultModelId}`。只列可用模型，不含地址或密钥。 |
+| `GET /api/workbench/models` | 返回 `{models:[{id,label,supportsImage?}],defaultModelId,webSearchAvailable?}`。只列可用模型与联网能力标记，不含地址或密钥。 |
 | `GET /api/conversations` | 返回 `conversations` 数组，每项包含 `id`、`title` 和 `updatedAt`。仅列出已有消息的对话。 |
 | `POST /api/conversations` | 传 `{"id":"<客户端生成的 UUID>"}`，返回对话详情，初始 `exchanges` 为空数组。 |
 | `GET /api/conversations/:id` | 返回对话详情。每个 `exchanges` 元素包含用户消息 `id`、`question`、可选的 `attachment` 和该消息最近一次的 `run`。 |
 | `DELETE /api/conversations/:id` | 删除当前账号的对话，返回 `200 {"deleted":true,"id":"<对话 UUID>"}`。对话不存在或属于其他账号时返回 `404 NOT_FOUND`。沿用工作台鉴权及同源校验。 |
-| `POST /api/conversations/:id/messages` | 传 `requestId`（UUID）、`question` 和可选的 `modelId`、`attachmentId`。有附件时可省略 `question`。成功返回 `202` 与 `messageId`、`runId`。重发时复用原发送编号、模型和附件。 |
+| `POST /api/conversations/:id/messages` | 传 `requestId`（UUID）、`question` 和可选的 `modelId`、`attachmentId`、`webSearch`（布尔，省略按 `false`，非布尔报 `400`）。有附件时可省略 `question`。成功返回 `202` 与 `messageId`、`runId`。重发时复用原发送编号、模型、附件与联网标记（不一致报 `409`）。 |
 | `GET /api/runs/:id` | 返回当前 `Run` 快照。 |
 | `GET /api/runs/:id/events` | 打开该次运行的 SSE，事件见下文。 |
 | `POST /api/runs/:id/retry` | 重试对话中任意一条提问的最新失败运行。同一对话空闲时可受理。成功返回 `202`、原 `messageId` 与新 `runId`。同一运行上的重复重试返回已有结果。 |
@@ -110,7 +110,8 @@ data: {"id":"4953583d-4d57-4b2b-8ed6-97585a325c7f","conversationId":"473c2726-d5
 | --- | --- |
 | `conclusion` | 显示在卡片首行的结论。省略时使用 `title`。 |
 | `deliverable` | `{kind,text}`。`kind` 为 `checklist`（可填写核对表）、`parent_message`（可发给家长的正文）或 `steps`（办理步骤）。`text` 为完整可复制正文，保留原有换行，无需添加标题、编号或资料说明。 |
-| `notices` | 资料说明的字符串数组，例如待核演示样例或个人资料说明。置于卡片底部，与原文入口相邻。 |
+| `notices` | 资料说明的字符串数组，例如待核演示样例、个人资料说明或外部网络参考边界声明。置于卡片底部，与原文入口相邻，绝不进入可复制正文。 |
+| `webSources` | 可选，外部网络参考来源数组（最多 5 条），每项含 `{id,title,url,siteName?,snippet?}`（仅允许合法公网 `http/https` URL）。与内部 `citations` 严格分离，随 `Answer` 持久化，刷新后保留。 |
 
 例如，预约前核对的 `deliverable` 可以是 `{"kind":"checklist","text":"校区：\n形式：线上 / 线下\n可用时段："}`，字段随本轮原文依据变化。可发送的家长正文使用「复制给家长」。资料说明独立展示，行动草稿和正文复制均跳过这些说明。
 
@@ -227,7 +228,7 @@ Agent 核对每个编号和完整原文后才发送文本，并汇总实际使�
 
 | 接口 | 补充字段与行为 |
 | --- | --- |
-| `Run` 与 SSE | `Run.trace?: {stepIndex, phase, at}[]`。追加事件名为 `trace`，载荷另带 `runId`。`stepIndex` 从 `1` 起按运行递增，`at` 为 ISO 时间。`phase` 取 `retrieving`、`checking_scope`、`composing`、`verifying_citations`，只报告实际开始的公开操作。轨迹按运行保存，随 `snapshot`、终态、运行读取和历史返回。轨迹事件不写入正文事件 ID。订阅收到轨迹后继续，实时流沿用现有终止条件，包括终态快照、`final`、`failed` 和连接失败。 |
+| `Run` 与 SSE | `Run.trace?: {stepIndex, phase, at}[]`。追加事件名为 `trace`，载荷另带 `runId`。`stepIndex` 从 `1` 起按运行递增，`at` 为 ISO 时间。`phase` 取 `retrieving`、`searching_web`、`checking_scope`、`composing`、`verifying_citations`，只报告实际开始的公开操作。轨迹按运行保存，随 `snapshot`、终态、运行读取和历史返回。轨迹事件不写入正文事件 ID。订阅收到轨迹后继续，实时流沿用现有终止条件，包括终态快照、`final`、`failed` 和连接失败。 |
 | `Run.answer` | `clarifications?: {id, label, fill}[]` 提供可填入草稿的快捷项。只在确实需要补充条件时发送。无字段时，前端使用已知试听补问文案或保留自由输入。 |
 | 单条 `Citation` | `highlights?: string[]` 提供本轮实际使用、已核验且能在对应片段 `text` 中逐字匹配的摘录。字段属于该答复中的引用，同一片段在不同答复中可有不同摘录。 |
 | 原文预览 | 新增 `isCurrent?: boolean` 和 `scope?: {campus?, format?}`，范围采用里程碑 A 的结构。当前版本与审核状态分别展示，范围未知时不推断为通用。撤回继续返回 `404`。 |

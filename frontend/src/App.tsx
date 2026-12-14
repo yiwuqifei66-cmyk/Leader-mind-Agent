@@ -9,6 +9,7 @@ import {
   BookOpen,
   CalendarClock,
   ClipboardCheck,
+  Globe,
   LibraryBig,
   MessageSquareWarning,
   PanelLeft,
@@ -660,6 +661,13 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
                       title="添加图片、Markdown 或 TXT" disabled={isGenerating || workbench.hasUnacceptedQuestion}
                       onClick={() => fileInput.current?.click()}>
                       <Paperclip size={18} aria-hidden="true" />
+                    </button>
+                    <button type="button" className="composer-web-search"
+                      disabled={!workbench.webSearchAvailable} aria-pressed={workbench.webSearchEnabled}
+                      title={!workbench.webSearchAvailable ? '当前环境未启用联网搜索'
+                        : workbench.webSearchEnabled ? '关闭联网，仅查内部资料' : '开启联网，允许检索外部参考'}
+                      onClick={workbench.toggleWebSearch}>
+                      <Globe size={16} aria-hidden="true" />联网
                     </button>
                   </>
                 )}

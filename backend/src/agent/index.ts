@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { RequestError, validateResult } from '../contracts.js'
 import type { AgentAdapter, AgentResult, DownloadableFile } from '../contracts.js'
+import type { WebSearchProvider } from '../web-search.js'
 import { generateAnswer, generateGuidedAnswer, isTeamKnowledgeId, verificationAnswer } from './answer.js'
 import { appointmentChangeClarifications } from './appointment-change.js'
 import { activeAttachment, attachmentAnswer, readAttachment, readsAttachmentDirectly } from './attachment-reader.js'
@@ -19,6 +20,7 @@ import { classifyRoute, hasFixedBusinessPath } from './router.js'
 export function createAcademicAgent(options: {
   search: Search; model?: ModelClient; chunkDelay?: number; rankEvidence?: EvidenceRanker
   catalog?: Catalog; readDocument?: ReadDocument
+  webSearch?: WebSearchProvider
   fileCatalog?: (runId: string) => DownloadableFile[]
   verifyReferences?: (runId: string, referenceIds: readonly string[], signal: AbortSignal) => boolean | Promise<boolean>
 }): AgentAdapter {

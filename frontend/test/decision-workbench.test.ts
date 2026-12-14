@@ -9,7 +9,7 @@ import { formatReplyForCopy, pendingClarification } from '../src/dialoguePresent
 import { availableReplyModels, canResendWithModel, createReplyStream, updateRun } from '../src/useWorkbench.ts'
 import type { DisplayAnswer, DisplayExchange } from '../src/useWorkbench.ts'
 import { advanceStreamingPosition, streamingCharacterInterval, streamingPosition } from '../src/useStreamingText.ts'
-import { deleteConversation, mergeRunTrace, subscribeRun } from '../src/workbenchApi.ts'
+import { deleteConversation, mergeRunTrace, sendMessage, subscribeRun } from '../src/workbenchApi.ts'
 import type { Run, RunTraceStep } from '../src/workbenchApi.ts'
 
 const { ExchangeView } = await tsImport('../src/ExchangeView.tsx', {
@@ -374,4 +374,51 @@ test('knowledge workspace shows only personal view for members and adds team can
   const leaderMarkup = renderToStaticMarkup(createElement(KnowledgeWorkspace, { role: 'leader' }))
   assert.match(leaderMarkup, /我的资料/u)
   assert.match(leaderMarkup, /团队资料管理/u)
+})
+
+test('message submission sends the explicit web choice while legacy requests omit it', async (t) => {
+  const requests: unknown[] = []
+  t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    requests.push(JSON.parse(init.body))
+    return Response.json({ messageId: 'message', runId: 'run' })
+  })
+  for (const webSearch of [false, true, undefined]) {
+    await sendMessage('id', 'request', 'question', undefined, undefined, webSearch)
+  }
+  const base = { requestId: 'request', question: 'question' }
+  assert.deepEqual(requests, [{ ...base, webSearch: false }, { ...base, webSearch: true }, base])
+})
+
+test('web-only answers show the search trace, safe external links and no experience action or copied metadata', () => {
+  const trace = mergeRunTrace([], [{ stepIndex: 1, phase: 'searching_web', at }])
+  const body = '先梳理活动参与条件。'
+  const answer: DisplayAnswer = {
+    id: 'answer', kind: 'insufficient', title: '活动设计参考', steps: [body],
+    deliverable: { kind: 'steps', text: body }, citations: [], notices: ['外部资料仅供参考。'], followUp: '具体口径请内部确认。',
+    webSources: [{ id: 'web-1', url: 'https://example.com/a', title: '活动案例', siteName: '公开网站', snippet: '案例摘要' },
+      { id: 'web-2', url: 'javascript:alert(1)', title: '危险链接' }],
+  }
+  const markup = renderExchange({ id: 'x', question: '活动怎么设计', trace, status: 'completed', answer })
+  assert.match(markup, /仅网络参考.*参考说明与待确认.*外部资料仅供参考.*网络参考来源.*活动案例.*公开网站.*案例摘要.*检索外部网络参考/su)
+  assert.match(markup, /href="https:\/\/example.com\/a" target="_blank" rel="noopener noreferrer"/u)
+  assert.doesNotMatch(markup, /证据不足|危险链接|javascript:|查看原文|候选经验/u)
+  assert.equal(formatReplyForCopy(answer), body)
+  assert.equal(createExperienceCandidate(answer, '场景', 'conversation'), undefined)
+})
+
+test('conversation and mixed responses keep external sources separate from copy, drafts and handbook citations', () => {
+  const body = '沟通建议正文。'
+  const base: DisplayAnswer = {
+    id: 'answer', kind: 'conversation', conversationMode: 'general', title: '通用答复', steps: [body], citations: [],
+    webSources: [{ id: 'web-1', url: 'http://example.com/a', title: '公开网页' }], notices: ['底部声明'],
+  }
+  const render = (answer: DisplayAnswer) => renderExchange({ id: 'x', question: '问题', status: 'completed', answer })
+  assert.match(render(base), /网络参考来源.*外部资料仅供参考.*公开网页/su)
+  assert.equal(formatReplyForCopy(base), body)
+  const mixed: DisplayAnswer = { ...base, kind: 'answered', conversationMode: undefined,
+    deliverable: { kind: 'parent_message', text: body },
+    citations: [{ documentId: 'doc', version: '1', passageId: 'p', title: '内部手册', section: '步骤', status: 'reviewed' }] }
+  assert.match(render(mixed), /底部声明.*内部手册.*查看原文.*网络参考来源.*公开网页/su)
+  assert.equal(formatReplyForCopy(mixed), body)
+  assert.doesNotMatch(createActionDraft(mixed), /底部声明|公开网页|example.com/u)
 })

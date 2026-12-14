@@ -79,6 +79,7 @@ export type CitationPreview = ServerCitation & {
 export type Clarification = { id: string; label: string; fill: string };
 
 export const traceLabels = {
+  searching_web: "检索外部网络参考",
   retrieving: "检索候选资料",
   checking_scope: "核对资料适用范围",
   composing: "组织答复步骤",
@@ -106,6 +107,8 @@ export function mergeRunTrace(previous: RunTraceStep[] = [], incoming: unknown):
 
 export type UsedMemory = { id: string; text: string; kind: "preference" | "fact"; scope: string };
 
+export type WebSource = { id: string; title: string; url: string; siteName?: string; snippet?: string };
+
 export type RunAnswer = {
   id: string;
   kind: "answered" | "needs_more_info" | "insufficient" | "needs_verification" | "attachment_read" | "conversation";
@@ -118,6 +121,7 @@ export type RunAnswer = {
   followUp?: string;
   clarifications?: Clarification[];
   citations: ServerCitation[];
+  webSources?: WebSource[];
   files?: DownloadableFile[];
   usedMemories?: UsedMemory[];
   attachmentEvidence?: AttachmentInfo & {
@@ -165,7 +169,11 @@ export type ConversationDetail = ConversationSummary & {
   exchanges: { id: string; question: string; run: Run; attachment?: AttachmentInfo }[];
 };
 
-export type ModelCatalog = { models: { id: string; label: string; supportsImage?: boolean }[]; defaultModelId: string };
+export type ModelCatalog = {
+  models: { id: string; label: string; supportsImage?: boolean }[];
+  defaultModelId: string;
+  webSearchAvailable?: boolean;
+};
 
 type AcceptedMessage = { messageId: string; runId: string };
 type Delta = { sequence: number; text: string };
@@ -304,9 +312,10 @@ export function uploadAttachment(conversationId: string, file: File) {
   });
 }
 
-export function sendMessage(conversationId: string, requestId: string, question: string, modelId?: string, attachmentId?: string) {
+export function sendMessage(conversationId: string, requestId: string, question: string, modelId?: string,
+  attachmentId?: string, webSearch?: boolean) {
   const base = `/api/conversations/${encodeURIComponent(conversationId)}`;
-  return post<AcceptedMessage>(`${base}/messages`, { requestId, question, modelId, attachmentId });
+  return post<AcceptedMessage>(`${base}/messages`, { requestId, question, modelId, attachmentId, webSearch });
 }
 
 export function getRun(id: string) {

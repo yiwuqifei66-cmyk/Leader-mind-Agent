@@ -144,6 +144,9 @@ export class WorkbenchStore {
         this.db.exec('ALTER TABLE conversations ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0')
       }
       const columns = this.db.prepare('PRAGMA table_info(messages)').all()
+      if (!columns.some(({ name }) => name === 'web_search')) {
+        this.db.exec('ALTER TABLE messages ADD COLUMN web_search INTEGER NOT NULL DEFAULT 0')
+      }
       if (!columns.some((column) => column.name === 'model_id')) {
         this.db.exec('ALTER TABLE messages ADD COLUMN model_id TEXT')
       }
@@ -310,19 +313,22 @@ export class WorkbenchStore {
     })) }
   }
 
-  submit(sessionId: string, conversationId: string, requestId: string, question: string, model?: ModelSelection, attachmentId?: string): {
+  submit(sessionId: string, conversationId: string, requestId: string, question: string,
+    model?: ModelSelection, attachmentId?: string, webSearch = false): {
     submission: Submission; start: boolean;
   } {
     return this.transaction(() => {
       if (!this.db.prepare('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?').get(conversationId, sessionId)) {
         throw notFound()
       }
-      const existing = this.db.prepare(`SELECT id, question, model_id, attachment_id FROM messages WHERE conversation_id = ? AND request_id = ?`)
-        .get(conversationId, requestId) as (MessageRow & { model_id: string | null }) | undefined
+      const existing = this.db.prepare(`SELECT id, question, model_id, attachment_id, web_search FROM messages
+        WHERE conversation_id = ? AND request_id = ?`).get(conversationId, requestId) as
+        (MessageRow & { model_id: string | null; web_search: number }) | undefined
       if (existing) {
         if (question !== existing.question || (attachmentId ?? null) !== existing.attachment_id
+          || Number(Boolean(webSearch)) !== Number(Boolean(existing.web_search))
           || (model?.requested !== undefined && model.requested !== existing.model_id)) {
-          throw new RequestError(409, 'REQUEST_CONFLICT', '这个发送编号已用于其他内容、附件或模型。')
+          throw new RequestError(409, 'REQUEST_CONFLICT', '这个发送编号已用于其他内容、附件、模型或联网设置。')
         }
         const first = this.db.prepare('SELECT id FROM runs WHERE message_id = ? AND retry_of IS NULL').get(existing.id) as { id: string }
         return { submission: { messageId: existing.id, runId: first.id }, start: false }
@@ -333,8 +339,9 @@ export class WorkbenchStore {
       const modelId = model?.resolve(model.requested, attachment?.mediaType) ?? null
       const messageId = randomUUID()
       const firstMessage = !this.db.prepare('SELECT 1 FROM messages WHERE conversation_id = ?').get(conversationId)
-      this.db.prepare(`INSERT INTO messages (id, conversation_id, request_id, question, model_id, attachment_id) VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(messageId, conversationId, requestId, question, modelId, attachmentId ?? null)
+      this.db.prepare(`INSERT INTO messages (id, conversation_id, request_id, question, model_id, attachment_id, web_search)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(messageId, conversationId, requestId, question, modelId, attachmentId ?? null, Number(webSearch))
       if (attachmentId) this.db.prepare('UPDATE attachments SET expires_at = NULL WHERE id = ?').run(attachmentId)
       const title = Array.from((question || attachment?.name || '新对话').replace(/\s+/gu, ' ')).slice(0, 60).join('')
       this.db.prepare(`UPDATE conversations SET updated_at = ?, title = CASE WHEN ? THEN ? ELSE title END WHERE id = ?`)
@@ -384,7 +391,8 @@ export class WorkbenchStore {
 
   agentInput(runId: string): AgentInput & { modelId?: string } {
     const run = this.run(runId)
-    const message = this.db.prepare('SELECT id, question, rowid, attachment_id FROM messages WHERE id = ?').get(run.messageId) as MessageRow
+    const message = this.db.prepare('SELECT id, question, rowid, attachment_id, web_search FROM messages WHERE id = ?')
+      .get(run.messageId) as MessageRow & { web_search: number }
     const earlier = this.db.prepare(`SELECT id, question, rowid, attachment_id FROM messages WHERE conversation_id = ? AND rowid < ?
       ORDER BY rowid DESC LIMIT 12`).all(run.conversationId, message.rowid) as MessageRow[]
     const turns = earlier.map((entry) => ({ entry, answer: this.latestRun(entry.id).answer }))
@@ -396,6 +404,7 @@ export class WorkbenchStore {
       runId,
       modelId: run.modelId,
       question: message.question,
+      ...(message.web_search ? { webSearch: true } : {}),
       ...(message.attachment_id ? { attachment: open(message.attachment_id) }
         : previousId ? { previousAttachment: open(previousId) } : {}),
       history: turns.reverse().map(({ entry, answer }) => ({ question: entry.question, ...(answer ? { answer } : {}) })),

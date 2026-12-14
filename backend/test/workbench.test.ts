@@ -142,6 +142,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     const cookie = await newSession(app)
     const list = await app.inject({ url: '/api/workbench/models', headers: { cookie } })
     assert.deepEqual(list.json(), {
+      webSearchAvailable: false,
       defaultModelId: 'deepseek-flash',
       models: [
         { id: 'deepseek-flash', label: 'deepseek-flash', supportsImage: true },
@@ -217,6 +218,7 @@ test('migrates old messages without inventing their historical model', async () 
   const { submission } = legacy.submit(session, id, randomUUID(), question)
   legacy.fail(submission.runId, { code: 'INTERRUPTED', message: '旧记录' })
   db.exec('ALTER TABLE messages DROP COLUMN model_id')
+  db.exec('ALTER TABLE messages DROP COLUMN web_search')
 
   const app = createApp({ db, chunkDelay: 0 })
   try {
@@ -224,6 +226,8 @@ test('migrates old messages without inventing their historical model', async () 
     assert.equal(run.modelId, undefined)
     assert.equal(run.status, 'failed')
     assert.ok(db.prepare('PRAGMA table_info(messages)').all().some((column) => column.name === 'model_id'))
+    assert.equal(db.prepare('SELECT web_search FROM messages').get()?.web_search, 0)
+    assert.equal(new WorkbenchStore(db).agentInput(submission.runId).webSearch, undefined)
   } finally {
     await app.close()
     db.close()
@@ -961,4 +965,63 @@ test('existing SQLite runs migrate with empty thinking and keep their original d
   assert.equal(Object.hasOwn(migrated.ownedRun(owner, runId), 'thinking'), false)
   migrated.append(runId, '', 0, '迁移后的思考')
   assert.equal(new WorkbenchStore(db).ownedRun(owner, runId).thinking, '迁移后的思考')
+})
+
+test('web availability, boolean validation, idempotency, retries and history preserve the original search setting', async (t) => {
+  const db = openDatabase(':memory:')
+  const settings: (boolean | undefined)[] = []
+  const source = { id: 'web-1', title: '行业参考', url: 'https://example.com/a' }
+  const app = createApp({ db, webSearch: { name: 'mock', async search() { return [] } },
+    agent: { async generate(input, _delta, _signal, onPhase) {
+      settings.push(input.webSearch)
+      if (settings.length === 1) throw new Error('retry me')
+      if (input.webSearch) onPhase?.('searching_web')
+      return { kind: 'insufficient', title: '参考方案', steps: ['公开资料'], referenceIds: [],
+        webSources: input.webSearch ? [source, { ...source, id: 'web-2', url: 'https://EXAMPLE.com:443/a' }] : undefined }
+    } } })
+  t.after(async () => { await app.close(); db.close() })
+  const cookie = await newSession(app)
+  const headers = { cookie }
+  assert.equal((await app.inject({ url: '/api/workbench/models', headers })).json().webSearchAvailable, true)
+  const id = await newConversation(app, cookie)
+  const url = '/api/conversations/' + id
+  const requestId = randomUUID()
+  const send = (webSearch?: unknown, request = requestId) => app.inject({
+    method: 'POST', url: url + '/messages', headers, payload: { requestId: request, question, webSearch },
+  })
+  for (const value of ['true', null, 1]) assert.equal((await send(value)).statusCode, 400)
+  const first = (await send(true)).json<Submission>()
+  assert.equal((await untilFinished(app, cookie, first.runId)).status, 'failed')
+  assert.deepEqual((await send(true)).json(), first)
+  for (const changed of [false, undefined]) {
+    const conflict = await send(changed)
+    assert.equal(conflict.statusCode, 409)
+    assert.match(conflict.body, /REQUEST_CONFLICT/u)
+  }
+  const retry = await app.inject({ method: 'POST', url: '/api/runs/' + first.runId + '/retry', headers })
+  const run = await untilFinished(app, cookie, retry.json<Submission>().runId)
+  assert.equal(run.status, 'completed')
+  assert.deepEqual(run.answer?.webSources, [source])
+  assert.deepEqual(run.answer?.citations, [])
+  const history = (await app.inject({ url, headers })).json<Conversation>()
+  assert.deepEqual(history.exchanges[0]?.run.answer?.webSources, [source])
+  assert.equal(history.exchanges[0]?.run.trace?.[0]?.phase, 'searching_web')
+  const second = randomUUID()
+  const legacy = (await send(undefined, second)).json<Submission>()
+  await untilFinished(app, cookie, legacy.runId)
+  assert.deepEqual((await send(false, second)).json(), legacy)
+  assert.deepEqual(settings, [true, true, undefined])
+})
+
+test('external links cannot satisfy the internal citation requirement for answered', async (t) => {
+  const db = openDatabase(':memory:')
+  const app = createApp({ db, agent: { async generate() {
+    return { kind: 'answered', title: '结论', steps: ['正文'], referenceIds: [],
+      webSources: [{ id: 'web-1', title: '公开资料', url: 'https://example.com/' }] }
+  } } })
+  t.after(async () => { await app.close(); db.close() })
+  const cookie = await newSession(app)
+  const response = await submit(app, cookie, await newConversation(app, cookie))
+  const run = await untilFinished(app, cookie, response.json<Submission>().runId)
+  assert.equal(run.error?.code, 'UNVERIFIED_ANSWER')
 })

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { createApp } from './app.js'
 import { loadWorkbenchModels } from './model-config.js'
 import { loadTeamKnowledge } from './team-knowledge.js'
+import { loadWorkbenchWebSearch } from './web-search.js'
 
 const workspaceRoot = fileURLToPath(new URL('../../', import.meta.url))
 
@@ -40,6 +41,7 @@ try {
   app = createApp({
     logger: true,
     models: loadWorkbenchModels(),
+    webSearch: loadWorkbenchWebSearch(),
     teamKnowledge,
     accountLogin: true,
     staticDir: resolveStaticDir(),

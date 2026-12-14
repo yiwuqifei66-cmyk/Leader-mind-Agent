@@ -1,3 +1,5 @@
+import { sanitizeWebUrl } from './web-search.js'
+
 export type AnswerKind = 'answered' | 'needs_more_info' | 'insufficient' | 'needs_verification' | 'attachment_read' | 'conversation'
 export type ConversationMode = 'social' | 'general' | 'draft'
 export type AnswerDeliverable = { kind: 'checklist' | 'parent_message' | 'steps'; text: string }
@@ -80,7 +82,25 @@ export type MemoryKind = 'preference' | 'fact'
 export type MemoryContextItem = { id: string; text: string; kind: MemoryKind; scope: string }
 export type PersonalMemoryContext = { version: number; items: MemoryContextItem[] }
 
-export type TracePhase = 'retrieving' | 'checking_scope' | 'composing' | 'verifying_citations'
+export interface WebSource {
+  id: string
+  title: string
+  url: string
+  siteName?: string
+  snippet?: string
+}
+
+export function isValidWebSource(value: unknown): value is WebSource {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const { id, title, url, siteName, snippet } = value as WebSource
+  return typeof id === 'string' && /^web-[1-5]$/u.test(id)
+    && typeof title === 'string' && Boolean(title.trim()) && title.length <= 160
+    && Boolean(sanitizeWebUrl(url))
+    && (siteName === undefined || (typeof siteName === 'string' && siteName.length <= 40))
+    && (snippet === undefined || (typeof snippet === 'string' && snippet.length <= 300))
+}
+
+export type TracePhase = 'retrieving' | 'searching_web' | 'checking_scope' | 'composing' | 'verifying_citations'
 export type RunTraceStep = { stepIndex: number; phase: TracePhase; at: string }
 export type Clarification = { id: string; label: string; fill: string }
 export type AttachmentMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'text/markdown' | 'text/plain'
@@ -96,6 +116,7 @@ export type AttachmentEvidence = AttachmentInfo & {
 }
 
 export interface AgentInput {
+  webSearch?: boolean
   runId: string
   question: string
   history: { question: string; answer?: Answer }[]
@@ -105,6 +126,7 @@ export interface AgentInput {
 }
 
 export interface AgentResult {
+  webSources?: WebSource[]
   kind: AnswerKind
   conversationMode?: ConversationMode
   title: string
@@ -154,6 +176,10 @@ export function validateResult(result: AgentResult): void {
   }
   const { kind, conversationMode, steps, conclusion, deliverable, notices, referenceIds,
     attachmentEvidence, usedMemoryIds, followUp, clarifications, excerpts, files } = result
+  const { webSources } = result
+  if (webSources !== undefined && (!Array.isArray(webSources) || webSources.length > 5 || !webSources.every(isValidWebSource))) {
+    throw new Error('Invalid web sources')
+  }
   if (files !== undefined && (kind === 'conversation' || !Array.isArray(files) || !files.every(isDownloadableFile))) {
     throw new Error('Invalid downloadable files')
   }

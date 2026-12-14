@@ -2,6 +2,7 @@ import type { ModelClient } from './agent/model-client.js'
 import { RequestError } from './contracts.js'
 
 export type ModelChoice = { id: string; label: string; client?: ModelClient }
+export type WorkbenchModelCatalog = ReturnType<ModelCatalog['describe']> & { webSearchAvailable: boolean }
 
 const localRules: ModelChoice = { id: 'local-rules', label: '本地规则' }
 

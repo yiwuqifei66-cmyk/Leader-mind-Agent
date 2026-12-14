@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
 import { createAcademicAgent } from '../src/agent/index.js'
+import { webOnlyNotice, webReferenceNotice } from '../src/agent/answer.js'
+import type { WebSearchProvider } from '../src/web-search.js'
 import { ModelOutputError, type ModelClient } from '../src/agent/model-client.js'
 import { createApp } from '../src/app.js'
 import type { MemoryContextItem, Run, RunTraceStep, Submission } from '../src/contracts.js'
@@ -18,6 +20,10 @@ const sampleNotice = '以上依据含脱敏演示资料，办理时以教务确�
 const personalNotice = '以上含个人资料，仅供工作准备参考。'
 
 type LoopInput = {
+  remainingWebSearches?: number
+  webSearchEnabled?: boolean
+  webObservations?: { id: string; url: string }[]
+  toolHistory: { action: string; matches: number; note?: string }[]
   topicQuestion: string
   businessLookupRequired: boolean
   question: string
@@ -56,9 +62,9 @@ function moments(store: KnowledgeStore) {
   ].join('\n\n')))
 }
 
-function fixture(t: TestContext, model?: ModelClient) {
+function fixture(t: TestContext, model?: ModelClient, webSearch?: WebSearchProvider) {
   const db = openDatabase(':memory:')
-  const app = createApp({ db, model, chunkDelay: 0 })
+  const app = createApp({ db, model, webSearch, chunkDelay: 0 })
   const knowledge = new KnowledgeStore(db)
   t.after(async () => {
     await app.close()
@@ -77,9 +83,9 @@ function fixture(t: TestContext, model?: ModelClient) {
     assert.equal(created.statusCode, 200)
 
     return {
-      async ask(question: string) {
+      async ask(question: string, webSearch?: boolean) {
         const submission = await app.inject({
-          method: 'POST', url: `${url}/messages`, headers, payload: { requestId: randomUUID(), question },
+          method: 'POST', url: `${url}/messages`, headers, payload: { requestId: randomUUID(), question, webSearch },
         })
         assert.equal(submission.statusCode, 202)
         const runUrl = `/api/runs/${submission.json<Submission>().runId}`
@@ -931,4 +937,179 @@ test('non-business moments writing avoids false business_conversation errors whi
   assert.equal(supervisionRun.status, 'failed')
   assert.equal(supervisionRun.error?.code, 'INVALID_AGENT_RESULT')
   assert.equal(supervision.calls[0]?.businessLookupRequired, true)
+})
+
+const webHit = { title: '市场调研', url: 'https://example.com/research', snippet: '公开参考' }
+const searchWeb = { action: 'search_web', query: '教培行业沟通方式' }
+const webAnswer = { action: 'answer', kind: 'answered', title: '先核对内部口径', paragraphs: ['先了解家长的实际顾虑。'],
+  referenceIds: [], webSourceIds: ['web-1'] }
+const webProvider: WebSearchProvider = { name: 'mock', async search() { return [webHit] } }
+
+test('business searches are forced through internal knowledge first, then use separate external and internal sources', async (t) => {
+  const queries: string[] = []
+  const { model, calls, requests } = modelFor(({ observations }, turn) => turn <= 2 ? searchWeb
+    : { ...webAnswer, referenceIds: [observations[0]!.referenceId] })
+  const app = fixture(t, model, { name: 'mock', async search(query) {
+    queries.push(query)
+    return [webHit, webHit, { ...webHit, url: 'http://localhost' }]
+  } })
+  app.knowledge.importMarkdown(markdown('team-pricing', '1', '家长嫌贵讲价怎么回',
+    '## 课程报价与价格异议\n\n家长嫌贵讲价时，先了解家长的实际顾虑。课程按统一标准报价，不能自行赠课。'))
+  const { run } = await (await app.session()).ask('家长嫌贵讲价怎么回，也参考一下市面上教培机构常见做法', true)
+  const answer = assertSeparated(run, webReferenceNotice)
+  assert.equal(answer.kind, 'answered')
+  assert.equal(answer.citations.length, 1)
+  assert.equal(answer.citations[0]?.documentId, 'team-pricing')
+  assert.deepEqual(answer.webSources, [{ ...webHit, id: 'web-1', siteName: 'example.com' }])
+  assert.deepEqual(queries, [searchWeb.query])
+  assert.deepEqual(calls.map((call) => call.remainingWebSearches), [1, 1, 0])
+  assert.deepEqual(calls[2]?.toolHistory.map((tool) => tool.action), ['search_knowledge', 'search_web'])
+  assert.deepEqual(calls[2]?.webObservations, answer.webSources)
+  assert.equal(calls[0]?.webSearchEnabled, true)
+  assert.match(JSON.stringify(requests[0]?.schema), /search_web.*webSourceIds/u)
+  assert.match(run.thinking ?? '', /先查内部资料.*联网检索/su)
+  assert.ok(run.trace?.some(({ phase }) => phase === 'searching_web'))
+})
+
+test('business keywords force a lookup even with an empty catalog and web-only answers get one correction', async (t) => {
+  const { model, calls } = modelFor(({ retryFeedback }, turn) => turn <= 2 ? searchWeb
+    : { ...webAnswer, kind: retryFeedback ? 'insufficient' : 'answered' })
+  const app = fixture(t, model, webProvider)
+  const { run } = await (await app.session()).ask('市面上教培机构做家长转介绍裂变活动通常怎么设计阶梯玩法？', true)
+  const answer = assertSeparated(run, webOnlyNotice)
+  assert.equal(calls[0]?.businessLookupRequired, false)
+  assert.equal(calls[1]?.toolHistory[0]?.action, 'search_knowledge')
+  assert.equal(calls.length, 4)
+  assert.match(calls[3]?.retryFeedback ?? '', /insufficient/u)
+  assert.equal(answer.kind, 'insufficient')
+  assert.deepEqual(answer.citations, [])
+  assert.equal(answer.webSources?.[0]?.url, webHit.url)
+})
+
+test('general questions can search directly, but a second web attempt consumes feedback rather than another search', async (t) => {
+  let searches = 0
+  const { model, calls } = modelFor(({ retryFeedback }) => retryFeedback
+    ? { ...generalResponse, webSourceIds: ['web-1'] } : searchWeb)
+  const app = fixture(t, model, { name: 'mock', async search() { searches++; return [webHit] } })
+  const { run } = await (await app.session()).ask('火星是什么颜色？', true)
+  assert.equal(searches, 1)
+  assert.equal(calls[1]?.remainingToolCalls, 2)
+  assert.match(calls[2]?.retryFeedback ?? '', /联网搜索次数已用完/u)
+  assert.equal(run.answer?.kind, 'conversation')
+  assert.deepEqual(run.answer?.notices, [webReferenceNotice])
+  assert.equal(run.answer?.webSources?.length, 1)
+  assert.ok(!run.text.includes(webReferenceNotice))
+})
+
+test('timeout, empty results and transport failure continue with a recorded fallback instead of failing the run', async (t) => {
+  for (const failure of [new DOMException('timeout', 'TimeoutError'), new Error('offline'), undefined]) {
+    const { model, calls } = modelFor((_input, turn) => turn === 1 ? searchWeb : generalResponse)
+    const app = fixture(t, model, { name: 'mock', async search() {
+      if (failure) throw failure
+      return []
+    } })
+    const { run } = await (await app.session()).ask('火星是什么颜色？', true)
+    assert.equal(run.status, 'completed')
+    assert.match(run.thinking ?? '', /外部参考暂不可用，继续使用内部资料/u)
+    assert.match(calls[1]?.toolHistory[0]?.note ?? '', /外部参考暂不可用/u)
+    assert.equal(run.answer?.webSources, undefined)
+    assert.equal(calls[1]?.remainingWebSearches, 0)
+  }
+})
+
+test('disabled, unavailable and deterministic paths never call search_web', async (t) => {
+  let searches = 0
+  const provider = { name: 'mock', async search() { searches++; return [] } }
+  for (const enabled of [true, false]) {
+    const { model, requests } = modelFor((_input, turn) => turn === 1 ? searchWeb : generalResponse)
+    const app = fixture(t, model, enabled ? undefined : provider)
+    const { run } = await (await app.session()).ask('火星是什么颜色？', enabled)
+    assert.equal(run.status, 'completed')
+    assert.doesNotMatch(JSON.stringify(requests[0]?.schema), /search_web|webSourceIds/u)
+  }
+  const { model, calls } = modelFor(() => searchWeb)
+  const app = fixture(t, model, provider)
+  for (const question of ['你好', '浦东校区线上试听能直接排吗？', '张三退款到账了吗？', '预约试听前要核对什么？', paymentQuestion]) {
+    const { run } = await (await app.session()).ask(question, true)
+    assert.equal(run.status, 'completed', question)
+  }
+  assert.equal(calls.length, 0)
+  assert.equal(searches, 0)
+})
+
+test('invented web IDs, URLs, external notices and source labels cannot reach visible output', async () => {
+  for (const [change, cause] of [
+    [{ webSourceIds: ['web-2'] }, 'loop:web_source_ids'],
+    [{ webSourceIds: [' web-1'] }, 'loop:web_source_ids'],
+    [{ title: webHit.url }, 'loop:visible_text_notice'],
+    [{ paragraphs: [webReferenceNotice] }, 'loop:visible_text_notice'],
+    [{ paragraphs: [webOnlyNotice] }, 'loop:visible_text_notice'],
+    [{ followUp: '参见web-1' }, 'loop:visible_text_notice'],
+  ] as const) {
+    const { model } = modelFor((_input, turn) => turn === 1 ? searchWeb : { ...webAnswer, kind: 'insufficient', ...change })
+    const agent = createAcademicAgent({ model, search: () => [], catalog: () => [], webSearch: webProvider })
+    await assert.rejects(agent.generate({ runId: randomUUID(), question: '火星是什么颜色？', history: [], webSearch: true },
+      () => assert.fail('unsafe text must never stream'), new AbortController().signal), { code: 'INVALID_AGENT_RESULT', cause })
+  }
+})
+
+test('aborting the parent during a search stops the loop before the fallback turn', async () => {
+  const controller = new AbortController()
+  const { model, calls } = modelFor(() => searchWeb)
+  const agent = createAcademicAgent({ model, search: () => [], catalog: () => [],
+    webSearch: { name: 'mock', async search() { controller.abort(); throw new Error('cancelled') } } })
+  await assert.rejects(agent.generate({ runId: randomUUID(), question: '火星是什么颜色？', history: [], webSearch: true },
+    () => assert.fail('cancelled'), controller.signal), { name: 'AbortError' })
+  assert.equal(calls.length, 1)
+})
+
+test('a web query copied from memory or history is rejected before search or thinking output', async () => {
+  const detail = '个人活动安排只有本地对话可见'
+  for (const query of ['查一下 个人活动安排 只有本地对话可见', '上轮私人话题', '联系 13800000000']) {
+    let searches = 0
+    const { model, calls } = modelFor((_input, turn) => turn === 1 ? { action: 'search_web', query } : generalResponse)
+    const agent = createAcademicAgent({ model, search: () => [], catalog: () => [],
+      webSearch: { name: 'mock', async search() { searches++; return [] } } })
+    let thinking = ''
+    await agent.generate({ runId: randomUUID(), question: '火星是什么颜色？', history: [{ question: '上轮私人话题' }],
+      personalMemory: { version: 1, items: [{ id: 'private', text: detail, kind: 'fact', scope: '私人' }] },
+      webSearch: true }, () => {}, new AbortController().signal, undefined, (text) => { thinking += text })
+    assert.equal(searches, 0)
+    assert.equal(thinking.includes(query), false)
+    assert.match(calls[1]?.toolHistory[0]?.note ?? '', /外部参考暂不可用/u)
+  }
+})
+
+test('multi-turn continuation keeps active topic keywords searchable while blocking verbatim internal excerpts', async () => {
+  const searched: string[] = []
+  const { model } = modelFor((_input, turn) => turn === 1
+    ? { action: 'search_web', query: '教培机构 家长嫌贵讲价 常见回应' }
+    : { ...webAnswer, kind: 'insufficient' })
+  const agent = createAcademicAgent({
+    model, search: () => [], catalog: () => [],
+    webSearch: { name: 'mock', async search(q) { searched.push(q); return [webHit] } },
+  })
+  const result = await agent.generate({
+    runId: randomUUID(),
+    question: '再参考一下市面常见做法',
+    history: [{ question: '家长嫌贵讲价怎么回', answer: { id: 'a1', kind: 'answered', title: '统一价格口径', steps: ['先共情再说明统一价格。'], citations: [] } }],
+    webSearch: true,
+  }, () => {}, new AbortController().signal)
+  assert.deepEqual(searched, ['教培机构 家长嫌贵讲价 常见回应'])
+  assert.equal(result.webSources?.[0]?.url, webHit.url)
+})
+
+test('web-enabled loop recovers with one feedback retry when the model calls a tool at remainingToolCalls 0', async () => {
+  const { model, calls } = modelFor(({ remainingToolCalls, retryFeedback }) => {
+    if (remainingToolCalls > 0) return { action: 'search_knowledge', query: 'no-hit' }
+    if (!retryFeedback) return searchWeb
+    return { action: 'answer', kind: 'insufficient', title: '暂无相关内部口径', paragraphs: ['当前内部资料暂缺，建议联系校区负责人核实。'],
+      referenceIds: [], webSourceIds: null }
+  })
+  const agent = createAcademicAgent({ model, search: () => [], catalog: () => [], webSearch: webProvider })
+  const result = await agent.generate({
+    runId: randomUUID(), question: '家长嫌贵讲价怎么回', history: [], webSearch: true,
+  }, () => {}, new AbortController().signal)
+  assert.equal(result.kind, 'insufficient')
+  assert.match(calls.at(-1)?.retryFeedback ?? '', /remainingToolCalls 为 0/u)
 })

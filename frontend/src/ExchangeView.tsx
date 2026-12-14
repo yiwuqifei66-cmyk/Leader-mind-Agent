@@ -1,4 +1,4 @@
-import { BookmarkPlus, ChevronRight, CircleAlert, Download, FileText } from 'lucide-react'
+import { ArrowUpRight, BookmarkPlus, ChevronRight, CircleAlert, Download, FileText, Globe } from 'lucide-react'
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { ActionDraftBar } from './ActionDraftBar'
 import { BrandMark } from './BrandMark'
@@ -105,6 +105,8 @@ export function ExchangeView({
   const assistantMessageId = answer?.id
   const candidate = answer && createExperienceCandidate(answer, question, conversationId, runId)
   const kind = answer?.kind
+  const webSources = answer?.webSources?.filter(({ url }) => /^https?:\/\//iu.test(url) && URL.canParse(url)) ?? []
+  const webOnly = answer?.kind === 'insufficient' && webSources.length > 0 && answer.citations.length === 0
   const unresolved = kind === 'needs_more_info' || kind === 'insufficient' || kind === 'needs_verification'
     ? unresolvedStatuses[kind] : undefined
   const evidence = answer?.attachmentEvidence
@@ -147,7 +149,7 @@ export function ExchangeView({
               )}
               {structuredAnswer && !failed && !finishing && (
                 <>
-                  {unresolved && <span className="answer-card-status">{unresolved}</span>}
+                  {unresolved && <span className="answer-card-status">{webOnly ? '仅网络参考' : unresolved}</span>}
                   <h2>{structuredAnswer.conclusion ?? structuredAnswer.title}</h2>
                 </>
               )}
@@ -218,7 +220,7 @@ export function ExchangeView({
                   <div className="answer-followup">
                     <CircleAlert size={17} aria-hidden="true" />
                     <div>
-                      <h3>{followUpHeadings[answer.kind ?? 'answered']}</h3>
+                      <h3>{webOnly ? '参考说明与待确认' : followUpHeadings[answer.kind ?? 'answered']}</h3>
                       <p>{answer.followUp}</p>
                     </div>
                   </div>
@@ -296,6 +298,22 @@ export function ExchangeView({
                     )
                   })}
                 </div>
+              )}
+              {completedAnswer && webSources.length > 0 && (
+                <section className="web-sources" aria-label="网络参考来源">
+                  <h3><Globe size={15} aria-hidden="true" />网络参考来源</h3>
+                  {completedAnswer.kind === 'conversation' && <p>外部资料仅供参考，正式办理与报价以公司现行制度为准。</p>}
+                  <ul>
+                    {webSources.map(({ id, url, title, siteName, snippet }) => (
+                      <li key={id}>
+                        <a href={url} target="_blank" rel="noopener noreferrer">
+                          <span>{title}</span><ArrowUpRight size={15} aria-hidden="true" />
+                        </a>
+                        <p>{siteName || new URL(url).hostname}{snippet && ` · ${snippet}`}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
               )}
               {trace && trace.length > 0 && <RunTracePanel key={runId ?? exchange.id} steps={trace} />}
               {completedAnswer?.usedMemories && completedAnswer.usedMemories.length > 0 && (

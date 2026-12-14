@@ -9,6 +9,7 @@ import type { KnowledgePassage, KnowledgeStore } from './knowledge.js'
 import type { ModelCatalog } from './model-catalog.js'
 import type { PersonalMemory } from './personal-memory.js'
 import type { WorkbenchStore } from './workbench-store.js'
+import { sanitizeWebUrl, type WebSearchProvider } from './web-search.js'
 
 type RunEvent =
   | { type: 'delta' | 'thinking'; payload: { sequence: number; text: string } }
@@ -28,6 +29,7 @@ export class RunService {
   private readonly active = new Map<string, { controller: AbortController; task: Promise<void> }>()
   private readonly agents: Map<string, AgentAdapter>
   private readonly models: ModelCatalog
+  private readonly webSearch?: WebSearchProvider
 
   constructor(
     private readonly store: WorkbenchStore,
@@ -37,6 +39,7 @@ export class RunService {
     private readonly memory: PersonalMemory,
     options: {
       agent?: AgentAdapter; models: ModelCatalog; chunkDelay?: number; rankEvidence?: EvidenceRanker
+      webSearch?: WebSearchProvider
       fileCatalog?: (owner: string) => DownloadableFile[]
       downloadableFile?: (owner: string, documentId: string) => DownloadableFile | undefined
       resolveCanonical?: (documentId: string) => CanonicalCitationBinding | undefined
@@ -44,6 +47,7 @@ export class RunService {
     },
   ) {
     this.models = options.models
+    this.webSearch = options.webSearch
     this.downloadableFile = options.downloadableFile
     this.resolveCanonical = options.resolveCanonical
     const { fileCatalog } = options
@@ -67,6 +71,7 @@ export class RunService {
       },
       fileCatalog: fileCatalog && ((runId) => fileCatalog(this.store.runOwner(runId, true).owner)),
       model: client, chunkDelay: options.chunkDelay, rankEvidence: options.rankEvidence,
+      webSearch: this.webSearch,
     })]))
     this.onError = options.onError
   }
@@ -198,7 +203,7 @@ export class RunService {
 
   private async execute(id: string, controller: AbortController): Promise<void> {
     const { signal } = controller
-    const timeout = setTimeout(() => controller.abort(new RequestError(504, 'AGENT_TIMEOUT', '回复超时，请重试。')), 45_000)
+    let timeout: ReturnType<typeof setTimeout> | undefined
     let removeAbortListener = () => {}
     let length = 0
     let flushTimer: ReturnType<typeof setTimeout> | undefined
@@ -231,6 +236,8 @@ export class RunService {
         removeAbortListener = () => signal.removeEventListener('abort', onAbort)
       })
       const { modelId, ...input } = this.store.agentInput(id)
+      const timeoutMs = input.webSearch && Boolean(this.webSearch) ? 60_000 : 45_000
+      timeout = setTimeout(() => controller.abort(new RequestError(504, 'AGENT_TIMEOUT', '回复超时，请重试。')), timeoutMs)
       const { owner, temporary } = this.store.runOwner(id)
       let personalMemory: ReturnType<PersonalMemory['context']>
       if (!temporary) {
@@ -305,7 +312,15 @@ export class RunService {
         throw new RequestError(502, 'UNVERIFIED_ANSWER', '答复的资料依据暂时无法核实，请重试。')
       }
       const downloads = this.visibleFiles(owner, files, citations)
+      const seenUrls = new Set<string>()
+      const webSources = (result.webSources ?? []).flatMap((source) => {
+        const url = sanitizeWebUrl(source.url)
+        if (!url || seenUrls.has(url)) return []
+        seenUrls.add(url)
+        return [{ ...source, url }]
+      })
       const answer: Answer = { ...(downloads.length ? { files: downloads } : {}), id: randomUUID(), kind, title, steps, ...(followUp ? { followUp } : {}),
+        ...(webSources.length ? { webSources } : {}),
         ...(conclusion ? { conclusion } : {}), ...(deliverable ? { deliverable } : {}),
         ...(notices ? { notices } : {}), ...(conversationMode ? { conversationMode } : {}),
         ...(kind === 'needs_more_info' && clarifications?.length ? { clarifications } : {}),

@@ -804,6 +804,23 @@ button > svg { flex: none; }
 }
 .answer-card .answer-footer > :is(details:not(.answer-trace), section, p) { flex: 1 1 100%; }
 .answer-card .answer-actions { margin-inline: auto 0; }
+.web-sources {
+  min-width: 0;
+  margin-block: 6px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--wash);
+  color: var(--subtle-on-wash);
+  overflow-wrap: anywhere;
+  font-size: .8125rem;
+  line-height: 1.55;
+}
+.web-sources h3 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: inherit; }
+.web-sources ul { display: grid; gap: 9px; margin: 7px 0 0; padding: 0; list-style: none; }
+.web-sources li { min-width: 0; }
+.web-sources a { display: inline-flex; max-width: 100%; gap: 4px; font-size: .875rem; text-underline-offset: 3px; }
+.web-sources a svg { flex: none; margin-top: 3px; }
+.web-sources p { margin: 3px 0 0; }
 .answer-trace { max-width: 100%; color: var(--subtle); font-size: .8125rem; }
 .answer-trace summary {
   display: flex;
@@ -1014,6 +1031,27 @@ button > svg { flex: none; }
 .composer textarea::placeholder { color: var(--subtle); opacity: 1; }
 .composer textarea:focus-visible { outline: none; }
 .composer-actions { grid-area: actions; display: flex; justify-content: flex-end; gap: 8px; min-width: 0; }
+.composer-web-search {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding-inline: 10px;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--subtle);
+  font-size: 14px;
+}
+.composer-web-search[aria-pressed="true"] {
+  background: var(--accent-selected);
+  border-color: var(--accent-border);
+  color: var(--accent-strong);
+  font-weight: 650;
+}
+.composer-web-search:enabled:hover { background: var(--accent); color: var(--on-accent); }
+.composer-web-search:disabled { opacity: .55; cursor: not-allowed; }
 .composer-model { position: relative; flex: 0 1 166px; width: 166px; min-width: 0; }
 .composer-model-trigger {
   display: flex;
@@ -1121,6 +1159,14 @@ button > svg { flex: none; }
   white-space: nowrap;
 }
 .send-button:disabled { border-color: var(--line); background: var(--sidebar); color: var(--subtle); }
+@container chat-column (max-width: 440px) {
+  .composer-actions { gap: 4px; }
+  .composer-attach-button { min-width: 36px; padding-inline: 6px; }
+  .composer-web-search { gap: 3px; padding-inline: 5px; }
+  .composer-model-trigger { padding-inline: 5px; }
+  .composer-model-menu { inset-inline-start: auto; inset-inline-end: 0; width: min(224px, 100cqi - 146px); }
+  .send-button { flex-basis: 70px; gap: 3px; padding-inline: 4px; font-size: 14px; }
+}
 .send-ripple {
   position: absolute;
   z-index: -1;
