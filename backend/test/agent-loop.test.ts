@@ -756,6 +756,8 @@ test('the loop schema exposes four actions and accepts only empty legacy options
   assert.doesNotMatch(instructions, /clarify|clarifications/u)
   assert.match(instructions, /businessLookupRequired/u)
   assert.match(instructions, /parent_message.*draft.*禁止附加/u)
+  assert.match(instructions, /真诚靠谱.*熟人教务老师.*日常大白话/u)
+  assert.match(instructions, /出题：.*硬事实业务题.*严禁出「为什么/u)
 })
 
 const obsoleteAction = { action: 'clarify', clarifications: [{ id: 'x', label: '选项', fill: '选项' }] }
