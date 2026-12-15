@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import { BookOpenCheck } from 'lucide-react'
 import { personalInputClass } from './PersonalWorkspace'
 import { usePersonalResource, usePersonalTask } from './usePersonalResource'
+import { formatScenarioScope, WikiScenarioCreator, type ScenarioSourceScope } from './WikiScenarioCreator'
 import { post, request } from './workbenchApi'
 
 type Source = { documentId: string; version: string; passageId: string }
@@ -16,7 +17,38 @@ type Review = {
   logs: { action: string; actor: string; pageId: string; at: string }[]
   modelAvailable: boolean
 }
-type Evidence = Source & { stale?: boolean; section?: string; title?: string; status?: string; text?: string }
+type Evidence = Source & {
+  ordinal?: string
+  stale?: boolean
+  section?: string
+  title?: string
+  status?: string
+  scope?: ScenarioSourceScope
+  text?: string
+}
+const SCENARIO_PREFIX = 'scenario-src-'
+const GROUNDED_LINE_RE = /^-\s*\[(S\d+)\]\s*(.+?)\s*[｜|]\s*摘句\s*[：:]\s*(?:「([^」]+)」|『([^』]+)』|"([^"]+)")\s*$/u
+
+function parseScenarioPreview(body: string) {
+  const items: { section: string; ordinal: string; statement: string; quote: string }[] = []
+  let section = ''
+  for (const raw of body.split(/\r?\n/u)) {
+    const line = raw.trim()
+    if (!line) continue
+    const heading = /^##\s+(.+)$/u.exec(line)
+    if (heading) { section = heading[1]!; continue }
+    const match = GROUNDED_LINE_RE.exec(line)
+    if (match) {
+      items.push({
+        section,
+        ordinal: match[1]!,
+        statement: match[2]!.trim(),
+        quote: (match[3] ?? match[4] ?? match[5] ?? '').trim(),
+      })
+    }
+  }
+  return items
+}
 const kinds = { scenario: '场景', strategy: '沟通方法', policy: '制度', workflow: '流程', source: '原文索引' }
 const actions: Record<string, string> = { scan: '扫描', propose: '提案', approve: '发布', reject: '驳回',
   edit: '修改', withdraw: '撤回', suggest: 'AI 整理', resolve: '处理问题' }
@@ -76,11 +108,22 @@ function Editor({ draft, review, reload }: { draft: Draft; review: Review; reloa
       <strong>核对原文 · {saved.sources.length} 段</strong>
       {evidence.error && <span role="alert">{evidence.error}</span>}
       {!saved.sources.length && '此页只有沟通建议，不能作为制度依据。'}
-      {evidence.data?.sources.map(s => <details key={s.documentId + s.passageId} open={s.stale || saved.sources.length === 1}>
-        <summary>{s.stale ? '已失效' : s.status === 'reviewed' ? '已审核' : '待核样例'} · {s.section || s.documentId} · {s.version} / {s.passageId}</summary>
-        <p className={prose}>{s.text || '请驳回旧草稿后重新扫描。'}</p>
+      {evidence.data?.sources.map((s, index) => <details key={s.documentId + s.version + s.passageId} open={s.stale || saved.sources.length <= 2}>
+        <summary>
+          [{s.ordinal || `S${index + 1}`}] {s.stale ? '已失效' : s.status === 'reviewed' ? '已审核' : '待核样例'} · {s.title ? `${s.title} / ` : ''}{s.section || s.documentId} · {s.version} / {s.passageId}{s.scope ? ` · ${formatScenarioScope(s.scope)}` : ''}
+        </summary>
+        <p className={prose}>{s.text || '请驳回旧草稿后重新扫描或重新创建场景。'}</p>
       </details>)}
     </div>
+    {saved.id.startsWith(SCENARIO_PREFIX) && <div className={panel}>
+      <strong>逐项出处对照</strong>
+      {parseScenarioPreview(body).length === 0
+        ? <p className={muted}>当前正文未识别到「- [S编号] 结论｜摘句：「原文」」条目，保存或发布时服务端会拒绝无出处条款。</p>
+        : parseScenarioPreview(body).map((item, index) => <div key={index} className="grid gap-1">
+          <p className={prose}>[{item.ordinal}] {item.section ? `（${item.section}）` : ''}{item.statement}</p>
+          <p className={muted}>摘句：「{item.quote}」</p>
+        </div>)}
+    </div>}
     <label>标题<input className={personalInputClass} value={title} onChange={e => setTitle(e.target.value)} /></label>
     <label>正文（Markdown）<textarea className={personalInputClass} rows={7} value={body} onChange={e => setBody(e.target.value)} /></label>
     <label>别名，用顿号分隔<input className={personalInputClass} value={aliases} onChange={e => setAliases(e.target.value)} /></label>
@@ -118,6 +161,7 @@ function ReviewBoard() {
   const { data, reload, error } = usePersonalResource(useCallback(signal => request<Review>('/api/wiki', { signal }), []))
   const [selected, setSelected] = useState('')
   const [published, setPublished] = useState(false)
+  const [creating, setCreating] = useState(false)
   const [history, setHistory] = useState('')
   const [summary, setSummary] = useState('')
   if (!data) return <p role="status">{error || '正在读取知识库…'}</p>
@@ -135,8 +179,9 @@ function ReviewBoard() {
   }
   return <div className={panel}>
     <div className="flex flex-wrap gap-2">
-      <button className={published ? secondary : primary} onClick={() => setPublished(false)}>待审核 {data.drafts.length}</button>
-      <button className={published ? primary : secondary} onClick={() => setPublished(true)}>已发布 {data.pages.length}</button>
+      <button className={!creating && !published ? primary : secondary} onClick={() => { setCreating(false); setPublished(false) }}>待审核 {data.drafts.length}</button>
+      <button className={!creating && published ? primary : secondary} onClick={() => { setCreating(false); setPublished(true) }}>已发布 {data.pages.length}</button>
+      <button className={creating ? primary : secondary} disabled={task.pending} onClick={() => setCreating(value => !value)}>从原文创建场景</button>
       <button className={secondary} disabled={task.pending} onClick={() => void task.run(async () => {
         const result = await post<{ documents: number; passages: number; created: number }>('/api/wiki/scan')
         setSummary('扫描了 ' + result.documents + ' 份共享资料，共 ' + result.passages + ' 段，新增 ' + result.created + ' 份草稿。')
@@ -144,6 +189,17 @@ function ReviewBoard() {
       })}>扫描共享资料</button>
       <button className={secondary} onClick={reload}>刷新</button>
     </div>
+    {creating && <WikiScenarioCreator
+      modelAvailable={data.modelAvailable}
+      onCancel={() => setCreating(false)}
+      onCreated={(_draftId, pageId) => {
+        setCreating(false)
+        setPublished(false)
+        setSelected(pageId)
+        setSummary('已生成场景草稿，请逐项核对原文后再保存或发布。')
+        reload()
+      }}
+    />}
     {summary && <p role="status" className={muted}>{summary}</p>}
     {(task.error || error) && <span role="alert">{task.error || error}</span>}
     <details><summary>待核实问题 · {data.issues.length}</summary>
@@ -152,12 +208,13 @@ function ReviewBoard() {
           await post('/api/wiki/issues/resolve', { id: issue.id }); reload()
         })}>标为已处理</button>}</p>)}
     </details>
-    {!page ? <p className={muted}>{published ? '还没有已发布的页面。' : '暂无待审草稿。扫描只创建草稿，不会自动发布。'}</p> :
+    {!creating && !page && <p className={muted}>{published ? '还没有已发布的页面。' : '暂无待审草稿。扫描只创建草稿，不会自动发布。'}</p>}
+    {!creating && page &&
       <select aria-label="选择知识页" className={personalInputClass} value={page.id} onChange={e => setSelected(e.target.value)}>
         {items.map(p => <option key={p.id} value={p.id}>{kinds[p.kind]} · {p.title}</option>)}
       </select>}
-    {!published && draft && <Editor key={draft.id + draft.revision} draft={draft} review={data} reload={reload} />}
-    {published && current && <>
+    {!creating && !published && draft && <Editor key={draft.id + draft.revision} draft={draft} review={data} reload={reload} />}
+    {!creating && published && current && <>
       <strong>第 {current.version} 版 · {current.stale ? '原文失效，已停用' : '生效中'}</strong>
       <Snapshot page={current} />
       <div className="flex flex-wrap gap-2">

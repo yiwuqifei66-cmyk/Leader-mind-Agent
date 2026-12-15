@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { RequestError } from './contracts.js';
 import { writeTransaction } from './database.js';
 import { tokenize } from './knowledge.js';
+import { isStructuredScenarioId, validateStructuredScenarioPage } from './wiki-scenario.js';
 
 export type WikiSource = { documentId: string; version: string; passageId: string };
 export type WikiPage = {
@@ -548,6 +549,114 @@ export class WikiStore {
       ? { ...page, version: row.version } : null;
   }
 
+  findDraftOrHistoryState(pageId: string): { kind: 'none' } | { kind: 'pending'; draft: WikiDraft } | { kind: 'processed' } {
+    const validPageId = validateSafeId(pageId, 'INVALID_PAGE_ID', '页面 ID');
+    const pending = this.db
+      .prepare(
+        `
+        SELECT id, page_id, status, base_version, revision, payload_json, canonical_json
+        FROM wiki_change_requests
+        WHERE page_id = ? AND status = 'pending'
+        LIMIT 1
+        `,
+      )
+      .get(validPageId) as unknown as WikiChangeRequestRow | undefined;
+
+    if (pending) {
+      return {
+        kind: 'pending',
+        draft: {
+          id: pending.id,
+          page: JSON.parse(pending.payload_json) as WikiPage,
+          baseVersion: pending.base_version,
+          revision: pending.revision,
+        },
+      };
+    }
+
+    const processed = this.db
+      .prepare(
+        `
+        SELECT 1 AS ok
+        FROM wiki_change_requests
+        WHERE page_id = ? AND status <> 'pending'
+        LIMIT 1
+        `,
+      )
+      .get(validPageId) as unknown as ExistsRow | undefined;
+
+    if (processed) {
+      return { kind: 'processed' };
+    }
+
+    const pageRow = this.db
+      .prepare(`SELECT 1 AS ok FROM wiki_pages WHERE page_id = ? AND latest_version > 0 LIMIT 1`)
+      .get(validPageId) as unknown as ExistsRow | undefined;
+
+    return pageRow ? { kind: 'processed' } : { kind: 'none' };
+  }
+
+  proposeScenario(page: WikiPage, actor: string, beforeWrite?: () => void): WikiDraft {
+    const validActor = validateActor(actor);
+    const validPage = normalizeAndValidatePage(page);
+    const canonical = canonicalizePage(validPage);
+
+    return writeTransaction(this.db, () => {
+      const state = this.findDraftOrHistoryState(validPage.id);
+      if (state.kind === 'pending') {
+        return state.draft;
+      }
+      if (state.kind === 'processed') {
+        throw new RequestError(
+          409,
+          'WIKI_SCENARIO_EXISTS',
+          '该主题与所选原文组合已处理过（已发布、已驳回或已撤回），请从已发布页面创建修订稿或调整主题与原文范围。',
+        );
+      }
+
+      beforeWrite?.();
+      this.assertValidSources(validPage.sources);
+      if (isStructuredScenarioId(validPage.id)) {
+        validateStructuredScenarioPage(this.db, validPage);
+      }
+
+      const draftId = randomUUID();
+      const revision = 1;
+      const now = new Date().toISOString();
+
+      this.db
+        .prepare(
+          `
+          INSERT INTO wiki_change_requests (
+            id, page_id, status, base_version, revision,
+            payload_json, canonical_json,
+            created_by, updated_by, created_at, updated_at
+          ) VALUES (?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?, ?)
+          `,
+        )
+        .run(
+          draftId,
+          validPage.id,
+          revision,
+          canonical,
+          canonical,
+          validActor,
+          validActor,
+          now,
+          now,
+        );
+
+      this.recordLog('propose', validActor, validPage.id, now);
+
+      return {
+        id: draftId,
+        page: validPage,
+        baseVersion: 0,
+        revision,
+      };
+    });
+  }
+
   propose(page: WikiPage, actor: string): WikiDraft {
     const validActor = validateActor(actor);
     const validPage = normalizeAndValidatePage(page);
@@ -555,6 +664,9 @@ export class WikiStore {
 
     return writeTransaction(this.db, () => {
       this.assertValidSources(validPage.sources);
+      if (isStructuredScenarioId(validPage.id)) {
+        validateStructuredScenarioPage(this.db, validPage);
+      }
 
       const pending = this.db
         .prepare(
@@ -660,6 +772,9 @@ export class WikiStore {
       }
 
       this.assertValidSources(validPage.sources);
+      if (isStructuredScenarioId(validPage.id)) {
+        validateStructuredScenarioPage(this.db, validPage);
+      }
 
       const nextRevision = existing.revision + 1;
       const now = new Date().toISOString();
@@ -726,6 +841,9 @@ export class WikiStore {
       }
 
       this.assertValidSources(page.sources);
+      if (isStructuredScenarioId(page.id)) {
+        validateStructuredScenarioPage(this.db, page);
+      }
 
       const pageRow = this.db
         .prepare(

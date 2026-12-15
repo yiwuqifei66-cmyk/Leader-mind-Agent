@@ -4,6 +4,7 @@ import type { ModelClient } from './agent/model-client.js'
 import { RequestError } from './contracts.js'
 import type { KnowledgeStore } from './knowledge.js'
 import { scanWiki, suggestWiki, wikiIssues } from './wiki-ingest.js'
+import { createScenarioDraft, isStructuredScenarioId, searchScenarioSources, suggestStructuredScenario } from './wiki-scenario.js'
 import type { WikiStore } from './wiki-store.js'
 
 type Options = {
@@ -56,6 +57,34 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
 
   app.post('/api/wiki/scan', request => scanWiki(db, wiki, reviewer(request)))
 
+  app.get('/api/wiki/scenario-sources', request => {
+    reviewer(request)
+    const queryObj = (request.query ?? {}) as Record<string, unknown>
+    const rawQ = queryObj.q
+    const rawPage = queryObj.page
+    const rawPageSize = queryObj.pageSize
+    if (rawQ !== undefined && typeof rawQ !== 'string') {
+      throw new RequestError(400, 'INVALID_INPUT', '检索关键词必须是文本。')
+    }
+    const parseOptionalInt = (raw: unknown, label: string): number | undefined => {
+      if (raw === undefined || raw === '') return undefined
+      if (typeof raw !== 'string' || !/^\d+$/u.test(raw)) {
+        throw new RequestError(400, 'INVALID_INPUT', `${label}必须是正整数。`)
+      }
+      return Number(raw)
+    }
+    return searchScenarioSources(db, {
+      query: rawQ,
+      page: parseOptionalInt(rawPage, '页码'),
+      pageSize: parseOptionalInt(rawPageSize, '每页数量'),
+    })
+  })
+
+  app.post('/api/wiki/scenarios', async request => {
+    const actor = reviewer(request)
+    return await createScenarioDraft(db, wiki, model, request.body, actor)
+  })
+
   app.post('/api/wiki/issues/resolve', request => {
     const actor = reviewer(request)
     wiki.resolveIssue(numberField(request.body, 'id'), actor)
@@ -80,7 +109,9 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
   app.post('/api/wiki/drafts/:id/suggest', async request => {
     const actor = reviewer(request)
     const draft = currentDraft(request)
-    const result = await suggestWiki(draft.page, wiki, knowledge, model)
+    const result = isStructuredScenarioId(draft.page.id)
+      ? await suggestStructuredScenario(db, draft.page, wiki, model)
+      : await suggestWiki(draft.page, wiki, knowledge, model)
     currentDraft(request)
     wiki.recordIssues(result.issues.map(message => ({ pageId: draft.page.id, message })), actor, draft.page.id)
     return result
@@ -90,10 +121,21 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
     reviewer(request)
     const draft = wiki.drafts().find(item => item.id === request.params.id)
     if (!draft) throw new RequestError(404, 'NOT_FOUND', '找不到草稿。')
-    return { sources: draft.page.sources.map(key => {
+    const structured = isStructuredScenarioId(draft.page.id)
+    return { sources: draft.page.sources.map((key, index) => {
       const hit = knowledge.preview(key.documentId, key.version, key.passageId)
-      if (!hit || hit.category !== 'policy' || !knowledge.isCurrent(key.documentId, key.version)) return { ...key, stale: true }
-      return { ...key, status: hit.status, title: hit.title, section: hit.section, text: hit.text }
+      const invalid = !hit || hit.category !== 'policy' || hit.visibility === 'personal'
+        || !knowledge.isCurrent(key.documentId, key.version) || (structured && hit.status !== 'reviewed')
+      if (invalid) return { ...key, ordinal: `S${index + 1}`, stale: true }
+      return {
+        ...key,
+        ordinal: `S${index + 1}`,
+        status: hit.status,
+        title: hit.title,
+        section: hit.section,
+        ...(hit.scope ? { scope: hit.scope } : {}),
+        text: hit.text,
+      }
     }) }
   })
 

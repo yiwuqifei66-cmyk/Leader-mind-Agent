@@ -65,16 +65,17 @@ export function createAcademicAgent(options: {
           wiki = options.wikiLookup(input.runId, context)
         } catch {
           // A damaged or unavailable index must not disable the normal knowledge tools.
-          wiki = { guides: [], passages: [], isCurrent: () => true }
+          wiki = { mode: 'none', guides: [], passages: [], isCurrent: () => true }
         }
       }
+      const activeWiki = wiki && (wiki.guides.length > 0 || wiki.passages.length > 0 || priceTopic) ? wiki : undefined
       if (fileCatalog) {
         onPhase?.('retrieving')
         answer = await answerFileRequest({ ...options, input, signal, files: fileCatalog(input.runId) })
       } else if (model && knowledgeLoopEnabled && route !== 'social' && !direct && !fixedBusiness) {
         try {
           answer = await runKnowledgeLoop({ ...options, model, input, context, signal, onPhase,
-            onThinking: wiki?.guides.length ? undefined : onThinking, wiki, priceTopic })
+            onThinking: activeWiki?.guides.length ? undefined : onThinking, wiki: activeWiki, priceTopic })
         } catch (error) {
           signal.throwIfAborted()
           if (!priceTopic || (error instanceof RequestError && error.code !== 'MODEL_UNAVAILABLE')) throw error

@@ -14,6 +14,7 @@
 
 | 切片 | 状态 | 允许路径（建议） | 验收 / 停手条件 |
 | --- | --- | --- | --- |
+| Wiki 优先 W1 跨文档场景 | 开发完成，隔离联调通过，真实模型与老师验收待做 | backend/src/wiki-*、agent、WikiReview 与配套测试和[试用指南](LLM_WIKI.md) | 2026-12-15 合成资料、脚本模型。类型与构建通过，后端 248/248（含 Wiki 27/27）、前端 19/19、浏览器 11/11。验证分项出处、补查和缺项、同库关闭回退及换版失效。未改线上。 |
 | LLM Wiki 首期 · 2026-12-15 | 开发完成，隔离库联调通过，真实模型与老师验收待做 | 后端、知识库审核页、[试用指南](LLM_WIKI.md) | 开关默认关闭。62 份资料共 167 段，排除 1 段，生成 66 份草稿，重复扫描新增 0。Grok 复测类型检查和构建通过，后端 235/235、前端 19/19。原十题本地规则 11/11 轮。 |
 | 知识库人机双层解耦与权威引用重构 | 开发完成 · 本地自动化与 62 份语料归拢验证通过 · 浏览器与线上同步待验证 | `backend/`（`canonical-knowledge.ts`、`build-canonical-knowledge.ts`、`contracts.ts`、`knowledge.ts`、`run-service.ts`、`app.ts`、`attach-knowledge-file.ts` 及测试）、`frontend/`（`workbenchApi.ts`、`personalApi.ts`、`ExchangeView.tsx`、`ReferenceDrawer.tsx`、`KnowledgeWorkspace.tsx` 及测试）、`package.json` 及文档 | 四项检查由 grok CLI 与宿主双重复核通过（`npm run check`、`npm run build`、后端 **177/177**、前端 **16/16**）。本机 `npm run knowledge:build-canonical` 归拢出 **8** 份分业务板块权威手册并映射覆盖 **62/62** 份底层切片。覆盖气泡映射权威手册、抽屉章节阅读与降级核验摘录、普通成员仅见个人视图与 `403` 越权拦截、Leader 分类编辑与 PDF 原件对话调取、权威撤回平滑降级及 `importCanonical` 防漂移。 |
 | 试用期临时行为待改：`WORKBENCH_DEFAULT_ROLE=leader` | **临时开启中 · 正式上线前必改回** | `docker-compose.yml`（移除或改 `member`） | 当前试用期线上配置默认所有注册/登录账号生效 `leader` 以便测试全部功能；数据库仍落 `member`，正式上线关闭开关后自动恢复普通权限并按需用 `account:set-role` 授权真正 Leader。 |

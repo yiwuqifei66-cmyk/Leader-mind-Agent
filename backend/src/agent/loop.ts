@@ -12,7 +12,15 @@ import { ModelOutputError, type ModelClient, type ModelRequest } from './model-c
 import { memoryForKnowledgeLoop } from './personal-memory.js'
 import type { Search, SearchMatch } from './retrieval.js'
 import type { WikiContext } from '../wiki-query.js'
+import { SCENARIO_OBSERVATION_LIMIT } from '../wiki-scenario.js'
 import { checkPriceDraft } from './wiki-draft.js'
+import {
+  buildWikiGuidesPayload,
+  isReviewedSharedPolicy,
+  ordinaryWikiInstructions,
+  safeInsufficientScenarioAnswer,
+  verifyScenarioAnswer,
+} from './wiki-scene.js'
 
 export type Catalog = (runId: string, signal: AbortSignal) => KnowledgeCatalogEntry[] | Promise<KnowledgeCatalogEntry[]>
 export type ReadDocument = (runId: string, documentId: string, section: string | undefined,
@@ -142,7 +150,12 @@ function readParagraphs(value: unknown, fail: typeof invalidResult): string[] {
   return value.map((part: string) => part.trim())
 }
 
-function readReferences(value: unknown, observed: Map<string, SearchMatch>, required: boolean): SearchMatch[] {
+function readReferences(
+  value: unknown,
+  observed: Map<string, SearchMatch>,
+  required: boolean,
+  strictRunRefIds = false,
+): SearchMatch[] {
   if (!required && value == null) return []
   if (!Array.isArray(value) || value.length > maxToolCalls * maxMatches || (required && !value.length)) {
     throw invalidResult('loop:reference_ids')
@@ -155,6 +168,7 @@ function readReferences(value: unknown, observed: Map<string, SearchMatch>, requ
       references.add(exact)
       continue
     }
+    if (strictRunRefIds) throw invalidResult('loop:reference_ids')
     const matches = [...observed.values()].filter(({ documentId }) => documentId === id)
     if (matches.length !== 1) throw invalidResult('loop:reference_ids')
     references.add(matches[0]!)
@@ -171,10 +185,10 @@ function verifyVisibleText(parts: string[], fail = invalidResult): void {
     || noticeTexts.some((notice) => part.includes(notice)))) throw fail('loop:visible_text_notice')
 }
 
-function observe(hit: SearchMatch) {
+function observe(hit: SearchMatch, limit = maxExcerptLength) {
   const { referenceId, documentId, version, title, section, status, visibility, scope, category } = hit
   return { referenceId, documentId, version, title, section, status, visibility, scope, category,
-    excerpt: withoutTeamSampleMetadata(hit).text.trim().slice(0, maxExcerptLength) }
+    excerpt: withoutTeamSampleMetadata(hit).text.trim().slice(0, limit) }
 }
 
 const revisionRequest = /上一(?:版|段|句)|刚才(?:那段|的回复)|那个版本|接着写|再(?:简短|正式|礼貌)|(?:改|缩)短一点|换(?:种|个)语气|改(?:成|为).{0,5}(?:英文|中文|简短|礼貌)/u
@@ -184,7 +198,7 @@ function revisionInvalidResult(cause?: string): RequestError {
 }
 
 function terminalResult(action: 'answer' | 'conversation', output: Record<string, unknown>,
-  observed: Map<string, SearchMatch>, question: string): AgentResult {
+  observed: Map<string, SearchMatch>, question: string, strictRunRefIds = false): AgentResult {
   const fail = action === 'conversation' && revisionRequest.test(question) ? revisionInvalidResult : invalidResult
   const steps = readParagraphs(output.paragraphs, fail)
   if (action === 'conversation') {
@@ -207,7 +221,7 @@ function terminalResult(action: 'answer' | 'conversation', output: Record<string
   if (deliverableKind !== 'steps' && deliverableKind !== 'parent_message') throw invalidResult('loop:deliverable_kind')
   verifyVisibleText([title, ...steps, ...(followUp ? [followUp] : [])])
 
-  const passages = readReferences(output.referenceIds, observed, kind === 'answered')
+  const passages = readReferences(output.referenceIds, observed, kind === 'answered', strictRunRefIds)
   const referenceIds = passages.map(({ referenceId }) => referenceId)
   const notices = noticesForReferences(passages, referenceIds)
   const excerpts = passages.map((hit) => ({
@@ -268,7 +282,8 @@ function readWebSources(value: unknown, web?: WebState): WebSource[] {
   return [...sources]
 }
 
-function validateAction(raw: unknown, observed: Map<string, SearchMatch>, question: string, web?: WebState): LoopDecision {
+function validateAction(raw: unknown, observed: Map<string, SearchMatch>, question: string, web?: WebState,
+  strictRunRefIds = false): LoopDecision {
   const output = asRecord(raw)
   const action = output && actionName(output, web)
   if (!output || !action) throw invalidResult('loop:action')
@@ -278,7 +293,7 @@ function validateAction(raw: unknown, observed: Map<string, SearchMatch>, questi
       && (output.referenceIds == null || (Array.isArray(output.referenceIds) && !output.referenceIds.length))) {
       throw invalidResult('loop:web_only_answer')
     }
-    const result = terminalResult(action, output, observed, question)
+    const result = terminalResult(action, output, observed, question, strictRunRefIds)
     if (webSources.length) {
       result.webSources = webSources
       result.notices = [...(result.notices ?? []), action === 'conversation' || result.referenceIds.length ? webReferenceNotice : webOnlyNotice]
@@ -314,18 +329,21 @@ priceTopic 是当前用户的价格异议写作需求。按最后补充的对象
 
 async function generateAction(model: ModelClient, payload: Record<string, unknown>,
   reasoningEffort: ModelRequest['reasoningEffort'], observed: Map<string, SearchMatch>, question: string,
-  signal: AbortSignal, onThinking?: ModelRequest['onThinking'], web?: WebState): Promise<LoopDecision> {
+  signal: AbortSignal, promptMode: 'none' | 'price' | 'scenario', onThinking?: ModelRequest['onThinking'],
+  web?: WebState): Promise<LoopDecision> {
   let retryFeedback: string | undefined
   for (;;) {
     try {
-      const prompt = 'wikiGuides' in payload
+      const prompt = promptMode === 'price'
         ? instructions.replace('统一价格、不支持分期等硬口径', '有依据的统一价格等口径') + wikiInstructions
-        : instructions
+        : promptMode === 'scenario'
+          ? instructions + ordinaryWikiInstructions
+          : instructions
       const raw = await model.generate({ instructions: web ? prompt + webInstructions : prompt,
         schema: web ? webSchema : schema, reasoningEffort, onThinking,
         input: JSON.stringify(retryFeedback ? { ...payload, retryFeedback } : payload) }, signal)
       signal.throwIfAborted()
-      return validateAction(raw, observed, question, web)
+      return validateAction(raw, observed, question, web, promptMode === 'scenario')
     } catch (error) {
       signal.throwIfAborted()
       if (error instanceof ModelOutputError) {
@@ -388,11 +406,20 @@ export async function runKnowledgeLoop({ input, context, model, search, webSearc
   if (!catalog && !readDocument) throw invalidResult('loop:tools_unavailable')
   const { runId, question, history } = input
   const directory = await catalog?.(runId, signal) ?? []
-  const { requiresLookup, allowConversationDraft } = lookupPolicy(context.topicQuestion, directory)
+  const basePolicy = lookupPolicy(context.topicQuestion, directory)
+  const isPriceWiki = Boolean(priceTopic)
+  const isScenarioWiki = !isPriceWiki && wiki?.mode === 'scenario' && wiki.guides.some(guide => guide.structured)
+  const hasLegacyScenarioWiki = !isPriceWiki && !isScenarioWiki && wiki?.mode === 'scenario' && wiki.guides.length > 0
+  const promptMode: 'none' | 'price' | 'scenario' = isPriceWiki ? 'price' : isScenarioWiki ? 'scenario' : 'none'
+  const requiresLookup = basePolicy.requiresLookup || isScenarioWiki
+  const allowConversationDraft = isScenarioWiki ? false : basePolicy.allowConversationDraft
   const recentHistory = recentConversationHistory(history)
   const observed = new Map<string, SearchMatch>()
   for (const hit of wiki?.passages ?? []) observed.set(hit.referenceId, hit)
-  const finish = (result: AgentResult) => priceTopic ? checkPriceDraft(result, priceTopic, observed) : result
+  const finish = (result: AgentResult) =>
+    isPriceWiki ? checkPriceDraft(result, priceTopic!, observed)
+      : isScenarioWiki ? verifyScenarioAnswer(result, observed, wiki?.guides)
+        : result
   const webSearchEnabled = Boolean(input.webSearch && webSearch)
   const internalFirst = requiresLookup || businessWebTopic.test(context.topicQuestion)
     || coreBusinessTopics.some((topic) => topic.test(context.topicQuestion))
@@ -401,8 +428,11 @@ export async function runKnowledgeLoop({ input, context, model, search, webSearc
   let webSearchCalls = 0
   const toolHistory: ToolAttempt[] = []
   const conditions = { campus: context.campus, format: context.format }
+  const mappedGuides = wiki && (isPriceWiki || isScenarioWiki || hasLegacyScenarioWiki)
+    ? buildWikiGuidesPayload(wiki, observed) : undefined
   const stableInput = {
-    ...(wiki ? { wikiGuides: wiki.guides, priceTopic } : {}),
+    ...(isPriceWiki ? { wikiGuides: mappedGuides ?? [], priceTopic } : {}),
+    ...((isScenarioWiki || hasLegacyScenarioWiki) ? { wikiGuides: mappedGuides ?? [] } : {}),
     catalog: directory, businessLookupRequired: requiresLookup, question, topicQuestion: context.topicQuestion,
     conditions, recentHistory,
     personalMemory: memoryForKnowledgeLoop(context, input.personalMemory) }
@@ -411,12 +441,27 @@ export async function runKnowledgeLoop({ input, context, model, search, webSearc
   for (let count = knowledgeToolCalls; count <= maxToolCalls; count += 1) {
     signal.throwIfAborted()
     const remainingWebSearches = maxWebSearches - webSearchCalls
-    const payload = { ...stableInput, observations: [...observed.values()].map(observe), toolHistory,
+    const excerptLimit = isScenarioWiki ? SCENARIO_OBSERVATION_LIMIT : maxExcerptLength
+    const payload = { ...stableInput, observations: [...observed.values()].map(hit => observe(hit, excerptLimit)), toolHistory,
       remainingToolCalls: maxToolCalls - count,
       ...(webSearchEnabled ? { webObservations: [...observedWeb.values()], webSearchEnabled, remainingWebSearches } : {}) }
     const reasoningEffort = observed.size || observedWeb.size || count === maxToolCalls ? 'medium' : 'low'
-    const decision = await generateAction(model, payload, reasoningEffort, observed, question, signal, onThinking,
-      webSearchEnabled ? { observedWeb, remainingWebSearches, remainingToolCalls: maxToolCalls - count } : undefined)
+    let decision: LoopDecision
+    try {
+      decision = await generateAction(model, payload, reasoningEffort, observed, question, signal, promptMode, onThinking,
+        webSearchEnabled ? { observedWeb, remainingWebSearches, remainingToolCalls: maxToolCalls - count } : undefined)
+    } catch (error) {
+      if (
+        isScenarioWiki
+        && count === maxToolCalls
+        && error instanceof RequestError
+        && error.code === 'INVALID_AGENT_RESULT'
+        && error.cause === 'loop:tool_budget_exhausted'
+      ) {
+        return safeInsufficientScenarioAnswer(wiki?.guides)
+      }
+      throw error
+    }
     signal.throwIfAborted()
     let tool: ToolAction
     if ('tool' in decision) {
@@ -435,7 +480,10 @@ export async function runKnowledgeLoop({ input, context, model, search, webSearc
       return finish(decision.result)
     }
 
-    if (count === maxToolCalls) throw invalidResult('loop:tool_budget')
+    if (count === maxToolCalls) {
+      if (isScenarioWiki) return safeInsufficientScenarioAnswer(wiki?.guides)
+      throw invalidResult('loop:tool_budget')
+    }
     if (tool.action === 'search_web') {
       webSearchCalls += 1
       const allowed = publicKeywords(tool.query, input, context, observed, wiki)
@@ -473,7 +521,8 @@ export async function runKnowledgeLoop({ input, context, model, search, webSearc
     signal.throwIfAborted()
     onPhase?.('checking_scope')
     const usable = matches.filter((hit) => fitsKnownScope(context, hit)
-      && isUsableKnowledgePassage(withoutTeamSampleMetadata(hit).text)).slice(0, maxMatches)
+      && isUsableKnowledgePassage(withoutTeamSampleMetadata(hit).text)
+      && (!isScenarioWiki || isReviewedSharedPolicy(hit))).slice(0, maxMatches)
     for (const hit of usable) if (!observed.has(hit.referenceId)) observed.set(hit.referenceId, hit)
     onThinking?.(`[可用片段] ${usable.length} 段\n`)
     toolHistory.push({ ...tool, matches: usable.length })
