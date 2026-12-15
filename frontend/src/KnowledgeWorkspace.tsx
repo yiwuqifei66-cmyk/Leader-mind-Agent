@@ -2,6 +2,7 @@ import { BookOpen, Download, FileText, Pencil, Search, Upload } from 'lucide-rea
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { LeaderScriptDialog } from './LeaderScriptDialog'
+import { WikiReview } from './WikiReview'
 import { canonicalKnowledgeApi, deleteKnowledgeFile, knowledgeApi, leaderScriptApi, uploadKnowledgeFile } from './personalApi'
 import type { CanonicalDocument, KnowledgeDocument, LeaderScriptDraft } from './personalApi'
 import { displayPersonalDate, personalInputClass, WorkspaceSection, WorkspaceStatus } from './PersonalWorkspace'
@@ -413,6 +414,7 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
         )}
       </header>
 
+      {role && <WikiReview />}
       <div className="flex flex-wrap gap-2">
         {activeTab === 'personal' && <>
           <input ref={uploadInput} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" multiple hidden onChange={(event) => {

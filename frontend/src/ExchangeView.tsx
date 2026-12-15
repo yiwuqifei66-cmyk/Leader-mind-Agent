@@ -107,6 +107,7 @@ export function ExchangeView({
   const kind = answer?.kind
   const webSources = answer?.webSources?.filter(({ url }) => /^https?:\/\//iu.test(url) && URL.canParse(url)) ?? []
   const webOnly = answer?.kind === 'insufficient' && webSources.length > 0 && answer.citations.length === 0
+  const draftOnly = answer?.kind === 'insufficient' && answer.deliverable?.kind === 'parent_message' && !answer.citations.length
   const unresolved = kind === 'needs_more_info' || kind === 'insufficient' || kind === 'needs_verification'
     ? unresolvedStatuses[kind] : undefined
   const evidence = answer?.attachmentEvidence
@@ -149,7 +150,7 @@ export function ExchangeView({
               )}
               {structuredAnswer && !failed && !finishing && (
                 <>
-                  {unresolved && <span className="answer-card-status">{webOnly ? '仅网络参考' : unresolved}</span>}
+                  {unresolved && <span className="answer-card-status">{webOnly ? '仅网络参考' : draftOnly ? '沟通参考' : unresolved}</span>}
                   <h2>{structuredAnswer.conclusion ?? structuredAnswer.title}</h2>
                 </>
               )}
