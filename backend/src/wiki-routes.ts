@@ -1,0 +1,130 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { ModelClient } from './agent/model-client.js'
+import { RequestError } from './contracts.js'
+import type { KnowledgeStore } from './knowledge.js'
+import { scanWiki, suggestWiki, wikiIssues } from './wiki-ingest.js'
+import type { WikiStore } from './wiki-store.js'
+
+type Options = {
+  db: DatabaseSync
+  wiki?: WikiStore
+  knowledge: KnowledgeStore
+  model?: ModelClient
+  reviewers: ReadonlySet<string>
+  accountId: (request: FastifyRequest) => string
+}
+
+function numberField(body: unknown, key: string) {
+  const value = (body as Record<string, unknown> | undefined)?.[key]
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    throw new RequestError(400, 'INVALID_INPUT', '请提供当前版本号。')
+  }
+  return value
+}
+
+export function registerWikiRoutes(app: FastifyInstance, options: Options) {
+  const { wiki, db, accountId, reviewers, knowledge, model } = options
+  app.get('/api/wiki/access', request => ({ canReview: !!wiki && reviewers.has(accountId(request)) }))
+  if (!wiki) return
+
+  function reviewer(request: FastifyRequest) {
+    const id = accountId(request)
+    if (!reviewers.has(id)) throw new RequestError(403, 'FORBIDDEN', '仅指定的知识审核员可以操作。')
+    return id
+  }
+
+  function currentDraft(request: FastifyRequest) {
+    const id = (request.params as { id: string }).id
+    const draft = wiki!.drafts().find(item => item.id === id)
+    if (!draft || draft.revision !== numberField(request.body, 'revision')) {
+      throw new RequestError(409, 'WIKI_CHANGED', '草稿已变化，请刷新后重试。')
+    }
+    return draft
+  }
+
+  app.get('/api/wiki', request => {
+    reviewer(request)
+    return { pages: wiki.pages(), drafts: wiki.drafts(), issues: wikiIssues(db, wiki),
+      logs: wiki.logs().slice(0, 50), modelAvailable: !!model }
+  })
+
+  app.get<{ Params: { id: string } }>('/api/wiki/pages/:id/history', request => {
+    reviewer(request)
+    return { versions: wiki.history(request.params.id) }
+  })
+
+  app.post('/api/wiki/scan', request => scanWiki(db, wiki, reviewer(request)))
+
+  app.post('/api/wiki/issues/resolve', request => {
+    const actor = reviewer(request)
+    wiki.resolveIssue(numberField(request.body, 'id'), actor)
+    return { ok: true }
+  })
+
+  app.post<{ Params: { id: string } }>('/api/wiki/pages/:id/revise', request => {
+    const actor = reviewer(request)
+    const page = wiki.pages().find(item => item.id === request.params.id)
+    if (!page || page.stale || page.version !== numberField(request.body, 'version')) {
+      throw new RequestError(409, 'WIKI_CHANGED', '页面或来源已变化，请重新扫描。')
+    }
+    const { version, stale, ...content } = page
+    return wiki.propose(content, actor)
+  })
+
+  app.post<{ Params: { id: string } }>('/api/wiki/pages/:id/withdraw', request => {
+    wiki.withdraw(request.params.id, numberField(request.body, 'version'), reviewer(request))
+    return { ok: true }
+  })
+
+  app.post('/api/wiki/drafts/:id/suggest', async request => {
+    const actor = reviewer(request)
+    const draft = currentDraft(request)
+    const result = await suggestWiki(draft.page, wiki, knowledge, model)
+    currentDraft(request)
+    wiki.recordIssues(result.issues.map(message => ({ pageId: draft.page.id, message })), actor, draft.page.id)
+    return result
+  })
+
+  app.get<{ Params: { id: string } }>('/api/wiki/drafts/:id/sources', request => {
+    reviewer(request)
+    const draft = wiki.drafts().find(item => item.id === request.params.id)
+    if (!draft) throw new RequestError(404, 'NOT_FOUND', '找不到草稿。')
+    return { sources: draft.page.sources.map(key => {
+      const hit = knowledge.preview(key.documentId, key.version, key.passageId)
+      if (!hit || hit.category !== 'policy' || !knowledge.isCurrent(key.documentId, key.version)) return { ...key, stale: true }
+      return { ...key, status: hit.status, title: hit.title, section: hit.section, text: hit.text }
+    }) }
+  })
+
+  app.patch('/api/wiki/drafts/:id', request => {
+    const actor = reviewer(request)
+    const draft = currentDraft(request)
+    const input = request.body as Record<string, unknown>
+    // Evidence pointers and page identity are server-owned, even for reviewers.
+    const { title, body, links, aliases } = input
+    if (typeof title !== 'string' || typeof body !== 'string' || !Array.isArray(links) || !Array.isArray(aliases)
+      || !links.every(link => typeof link === 'string') || !aliases.every(alias => typeof alias === 'string')) {
+      throw new RequestError(400, 'INVALID_INPUT', '请检查标题、正文、别名和链接。')
+    }
+    return wiki.edit(draft.id, draft.revision, { ...draft.page, title, body, links, aliases }, actor)
+  })
+
+  app.post('/api/wiki/drafts/:id/approve', request => {
+    const actor = reviewer(request)
+    const draft = currentDraft(request)
+    if (draft.page.kind === 'policy' && draft.page.sources.some(key =>
+      knowledge.preview(key.documentId, key.version, key.passageId)?.status !== 'reviewed')) {
+      throw new RequestError(409, 'WIKI_UNREVIEWED', '正式制度必须有已审核的原文。')
+    }
+    wiki.approve(draft.id, draft.revision, actor)
+    return { ok: true }
+  })
+
+  app.post('/api/wiki/drafts/:id/reject', request => {
+    const actor = reviewer(request)
+    const draft = currentDraft(request)
+    wiki.reject(draft.id, draft.revision, actor)
+    return { ok: true }
+  })
+}

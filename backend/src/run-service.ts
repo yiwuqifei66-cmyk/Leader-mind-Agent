@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { prepareContext } from './agent/context.js'
 import { createAcademicAgent } from './agent/index.js'
+import type { AgentContext } from './agent/context.js'
+import type { WikiContext } from './wiki-query.js'
 import type { EvidenceRanker, SearchMatch } from './agent/retrieval.js'
 import type { CanonicalCitationBinding } from './canonical-knowledge.js'
 import { RequestError, validateResult } from './contracts.js'
@@ -40,6 +42,7 @@ export class RunService {
     options: {
       agent?: AgentAdapter; models: ModelCatalog; chunkDelay?: number; rankEvidence?: EvidenceRanker
       webSearch?: WebSearchProvider
+      wiki?: (context: AgentContext) => WikiContext<KnowledgePassage>
       fileCatalog?: (owner: string) => DownloadableFile[]
       downloadableFile?: (owner: string, documentId: string) => DownloadableFile | undefined
       resolveCanonical?: (documentId: string) => CanonicalCitationBinding | undefined
@@ -50,7 +53,7 @@ export class RunService {
     this.webSearch = options.webSearch
     this.downloadableFile = options.downloadableFile
     this.resolveCanonical = options.resolveCanonical
-    const { fileCatalog } = options
+    const { fileCatalog, wiki } = options
     this.agents = new Map(this.models.choices.map(({ id, client }) => [id, options.agent ?? createAcademicAgent({
       search: (runId, query, signal, conditions) => {
         signal.throwIfAborted()
@@ -72,6 +75,10 @@ export class RunService {
       fileCatalog: fileCatalog && ((runId) => fileCatalog(this.store.runOwner(runId, true).owner)),
       model: client, chunkDelay: options.chunkDelay, rankEvidence: options.rankEvidence,
       webSearch: this.webSearch,
+      wikiLookup: wiki && ((runId, context) => {
+        const data = wiki(context)
+        return { ...data, passages: this.registerReferences(runId, data.passages) }
+      }),
     })]))
     this.onError = options.onError
   }

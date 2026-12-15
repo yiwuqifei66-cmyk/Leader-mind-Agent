@@ -16,11 +16,15 @@ import { applyPersonalMemory, retainAppliedMemory } from './personal-memory.js'
 import { retrieveEvidence } from './retrieval.js'
 import type { EvidenceRanker, Search, SearchMatch } from './retrieval.js'
 import { classifyRoute, hasFixedBusinessPath } from './router.js'
+import type { WikiContext } from '../wiki-query.js'
+import type { AgentContext } from './context.js'
+import { priceDraftTopic, safePriceDraft } from './wiki-draft.js'
 
 export function createAcademicAgent(options: {
   search: Search; model?: ModelClient; chunkDelay?: number; rankEvidence?: EvidenceRanker
   catalog?: Catalog; readDocument?: ReadDocument
   webSearch?: WebSearchProvider
+  wikiLookup?: (runId: string, context: AgentContext) => WikiContext
   fileCatalog?: (runId: string) => DownloadableFile[]
   verifyReferences?: (runId: string, referenceIds: readonly string[], signal: AbortSignal) => boolean | Promise<boolean>
 }): AgentAdapter {
@@ -52,12 +56,33 @@ export function createAcademicAgent(options: {
       const fileCatalog = !fixedBusiness && !direct && route !== 'social' && route !== 'draft'
         && !isDraftRequest(input.question) && isFileRequest(input.question) ? options.fileCatalog : undefined
       let usedKnowledgeLoop = false
+      let wiki: WikiContext | undefined
+      let priceTopic: string | undefined
+      if (options.wikiLookup && !fileCatalog && !fixedBusiness && !observed && route !== 'social') {
+        priceTopic = priceDraftTopic(context, input)
+        if (priceTopic) context = { ...context, topicQuestion: priceTopic }
+        try {
+          wiki = options.wikiLookup(input.runId, context)
+        } catch {
+          // A damaged or unavailable index must not disable the normal knowledge tools.
+          wiki = { guides: [], passages: [], isCurrent: () => true }
+        }
+      }
       if (fileCatalog) {
         onPhase?.('retrieving')
         answer = await answerFileRequest({ ...options, input, signal, files: fileCatalog(input.runId) })
       } else if (model && knowledgeLoopEnabled && route !== 'social' && !direct && !fixedBusiness) {
-        answer = await runKnowledgeLoop({ ...options, model, input, context, signal, onPhase, onThinking })
+        try {
+          answer = await runKnowledgeLoop({ ...options, model, input, context, signal, onPhase,
+            onThinking: wiki?.guides.length ? undefined : onThinking, wiki, priceTopic })
+        } catch (error) {
+          signal.throwIfAborted()
+          if (!priceTopic || (error instanceof RequestError && error.code !== 'MODEL_UNAVAILABLE')) throw error
+          answer = safePriceDraft(priceTopic)
+        }
         usedKnowledgeLoop = answer !== undefined
+      } else if (priceTopic) {
+        answer = safePriceDraft(priceTopic)
       }
       if (answer) {
         onPhase?.('composing')
@@ -123,6 +148,10 @@ export function createAcademicAgent(options: {
         if (result.steps.length && !result.deliverable) {
           result.deliverable = { kind: 'steps', text: result.steps.join('\n') }
         }
+      }
+      if (wiki && !wiki.isCurrent()) {
+        if (!priceTopic) throw new RequestError(409, 'WIKI_CHANGED', '引用资料已变化，请重新提问。')
+        result = safePriceDraft(priceTopic)
       }
       validateResult(result)
       const { deliverable, steps } = result

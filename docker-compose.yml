@@ -16,5 +16,7 @@ services:
       # 试用期临时开关：让新注册和登录账号默认生效 leader 角色，方便测试全部功能。
       # 正式上线前必须删除此项或改为 member（关闭后普通账号自动恢复为 member，无需手工改库）。
       WORKBENCH_DEFAULT_ROLE: leader
+      WORKBENCH_WIKI_ENABLED: "${WORKBENCH_WIKI_ENABLED:-false}"
+      WORKBENCH_WIKI_REVIEWER_IDS: "${WORKBENCH_WIKI_REVIEWER_IDS:-}"
     volumes:
       - ${WORKBENCH_DATA_DIR:-/opt/leader-workbench/data}:/app/.data

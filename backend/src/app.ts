@@ -19,6 +19,9 @@ import { ModelCatalog, type WorkbenchModelCatalog } from './model-catalog.js'
 import { documentLimit, PersonalKnowledge } from './personal-knowledge.js'
 import { PersonalMemory, type MemoryExtractor } from './personal-memory.js'
 import { RunService } from './run-service.js'
+import { WikiStore } from './wiki-store.js'
+import { registerWikiRoutes } from './wiki-routes.js'
+import { wikiContext } from './wiki-query.js'
 import type { WebSearchProvider } from './web-search.js'
 import { createStaticHosting } from './static-hosting.js'
 import { isLinkedKnowledgeId, type TeamKnowledge } from './team-knowledge.js'
@@ -94,6 +97,8 @@ function authorizedAgent(header: string | undefined, token: string): boolean {
 }
 
 export interface AppOptions {
+  wikiEnabled?: boolean
+  wikiReviewerIds?: readonly string[]
   db?: DatabaseSync
   agent?: AgentAdapter
   model?: ModelClient
@@ -121,6 +126,15 @@ export function createApp(options: AppOptions = {}) {
   const db = options.db ?? openDatabase()
   const localKnowledge = new KnowledgeStore(db)
   const canonical = new CanonicalKnowledgeStore(db)
+  const wikiEnabled = options.wikiEnabled ?? process.env.WORKBENCH_WIKI_ENABLED === 'true'
+  let wiki: WikiStore | undefined
+  if (wikiEnabled) {
+    try {
+      wiki = new WikiStore(db)
+    } catch {
+      app.log.warn('Wiki storage unavailable. Using the original knowledge store.')
+    }
+  }
   const team = options.teamKnowledge
   const files = new KnowledgeFileStore(db)
   const knowledge: Pick<KnowledgeStore, 'search' | 'catalog' | 'readDocument' | 'preview' | 'isCurrent'> & {
@@ -249,6 +263,7 @@ export function createApp(options: AppOptions = {}) {
   const memory = new PersonalMemory(db, options.memoryExtractor
     ?? ((input) => extractPersonalMemory({ ...input, model: models.resolve().client })))
   const runs = new RunService(store, knowledge, memory, {
+    wiki: wiki ? context => wikiContext(wiki, localKnowledge, context) : undefined,
     agent: options.agent,
     webSearch: options.webSearch,
     fileCatalog(owner) {
@@ -350,6 +365,12 @@ export function createApp(options: AppOptions = {}) {
   })
 
   app.get('/api/health', () => ({ ok: true }))
+  registerWikiRoutes(app, {
+    db, wiki, knowledge: localKnowledge, model: models.resolve().client,
+    accountId: request => requireAccount(request).user.id,
+    reviewers: new Set(options.wikiReviewerIds ?? (process.env.WORKBENCH_WIKI_REVIEWER_IDS ?? '')
+      .split(',').map(id => id.trim()).filter(Boolean)),
+  })
   app.get('/api/auth/me', accountState)
   if (authenticationRequired) {
     function signIn(request: FastifyRequest, reply: FastifyReply, token: string) {

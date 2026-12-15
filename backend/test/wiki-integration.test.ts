@@ -1,0 +1,200 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import test, { type TestContext } from 'node:test'
+import { accountCookie, AccountAuth } from '../src/account-auth.js'
+import type { ModelClient } from '../src/agent/model-client.js'
+import { createApp } from '../src/app.js'
+import type { Run, Submission } from '../src/contracts.js'
+import { openDatabase } from '../src/database.js'
+import { KnowledgeStore } from '../src/knowledge.js'
+import { priceScenarioId, scanWiki, wikiIssues } from '../src/wiki-ingest.js'
+import { WikiStore } from '../src/wiki-store.js'
+import { WorkbenchStore } from '../src/workbench-store.js'
+
+const priceId = 'team-edu-v1-course-pricing'
+const concern = '家长嫌贵，想讲价，怎么回？'
+function quote(version = '1', status = 'reviewed') {
+  return ['---', 'id: ' + priceId, 'version: ' + version, 'title: 课程报价', 'source: 合成测试',
+    'status: ' + status, '---', '', '## 班型', '课程统一标价，线下班共24次面授，线上班共12次授课。'].join('\n')
+}
+
+async function setup(t: TestContext, model?: ModelClient, wikiEnabled = true) {
+  const db = openDatabase(':memory:')
+  new WorkbenchStore(db)
+  const accounts = new AccountAuth(db, '', 'leader')
+  async function register(name: string) {
+    const { user, token } = await accounts.register(name, 'synthetic-test-only', false, undefined, undefined)
+    return { cookie: accountCookie + '=' + token, 'x-workbench-account': user.id }
+  }
+  const reviewer = await register('wiki-review')
+  const teacher = await register('wiki-teacher')
+  const app = createApp({ db, model, accountLogin: true, defaultRole: 'leader', chunkDelay: 0,
+    wikiEnabled, wikiReviewerIds: [reviewer['x-workbench-account']], memoryExtractor: async () => [] })
+  t.after(async () => { await app.close(); db.close() })
+  const knowledge = new KnowledgeStore(db)
+  const id = randomUUID()
+  const url = '/api/conversations/' + id
+  const created = await app.inject({ method: 'POST', url: '/api/conversations', headers: teacher, payload: { id } })
+  assert.equal(created.statusCode, 200)
+  async function ask(question: string) {
+    const res = await app.inject({ method: 'POST', url: url + '/messages', headers: teacher,
+      payload: { requestId: randomUUID(), question } })
+    assert.equal(res.statusCode, 202, res.body)
+    const runUrl = '/api/runs/' + res.json<Submission>().runId
+    await app.inject({ url: runUrl + '/events', headers: teacher })
+    const run = (await app.inject({ url: runUrl, headers: teacher })).json<Run>()
+    assert.equal(run.status, 'completed', JSON.stringify(run.error))
+    assert.ok(run.answer)
+    return run.answer
+  }
+  function api(path: string, payload?: object, method: 'GET' | 'POST' | 'PATCH' = payload ? 'POST' : 'GET') {
+    return app.inject({ method, url: '/api/wiki' + path, headers: reviewer, payload })
+  }
+  return { db, app, knowledge, teacher, reviewer, ask, api }
+}
+
+test('Wiki disabled leaves no tables, no reviewer capability and no scan endpoint', async t => {
+  const { db, api } = await setup(t, undefined, false)
+  assert.equal((await api('/access')).json().canReview, false)
+  assert.equal((await api('/scan', {})).statusCode, 404)
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='wiki_pages'").get(), undefined)
+})
+
+test('only named reviewers can edit and publish, regardless of default leader role', async t => {
+  const { db, app, knowledge, teacher, reviewer, api } = await setup(t)
+  assert.equal((await app.inject({ url: '/api/wiki' })).statusCode, 401)
+  assert.equal((await app.inject({ url: '/api/wiki/access', headers: teacher })).json().canReview, false)
+  assert.equal((await app.inject({ method: 'POST', url: '/api/wiki/scan', headers: teacher })).statusCode, 403)
+  assert.equal((await app.inject({ url: '/api/wiki', headers: { ...teacher, cookie: reviewer.cookie } })).statusCode, 401)
+  assert.equal((await api('/access')).json().canReview, true)
+  knowledge.importMarkdown(quote())
+  knowledge.importPersonal('teacher', 'personal-test', '个人资料', '绝不复制此私有正文')
+  db.exec("UPDATE knowledge_documents SET owner_session = NULL, category = 'leader_script' WHERE document_id='personal-test'")
+  knowledge.importPersonal('teacher', 'personal-test-two', '第二份个人资料', '绝不复制此私有正文')
+  const scan = await api('/scan', {})
+  assert.equal(scan.json().documents, 1, scan.body)
+  assert.equal(scan.json().created, 5)
+  assert.equal((await api('/scan', {})).json().created, 0)
+  const state = await api('')
+  assert.doesNotMatch(state.body, /绝不复制|personal-test/u)
+  const wiki = new WikiStore(db)
+  const draft = wiki.drafts().find(d => d.page.id === priceScenarioId)!
+  const base = '/drafts/' + draft.id
+  assert.equal((await api(base + '/sources')).json().sources[0].documentId, priceId)
+  assert.equal((await api(base + '/suggest', { revision: 1 })).statusCode, 503)
+  const edit = await api(base, { ...draft.page, title: '学费沟通', revision: 1, sources: [] }, 'PATCH')
+  assert.equal(edit.statusCode, 200, edit.body)
+  assert.equal(edit.json().page.sources.length, 1)
+  assert.equal((await api(base + '/approve', { revision: 1 })).statusCode, 409)
+  assert.equal((await api(base + '/approve', { revision: 2 })).statusCode, 200)
+  const page = '/pages/' + priceScenarioId
+  const change = await api(page + '/revise', { version: 1 })
+  assert.equal(change.statusCode, 200, change.body)
+  assert.equal((await api('/drafts/' + change.json().id + '/reject', { revision: 1 })).statusCode, 200)
+  assert.equal((await api(page + '/withdraw', { version: 1 })).statusCode, 200)
+  assert.equal((await api(page + '/history')).json().versions[0].title, '学费沟通')
+  assert.equal(wiki.current(priceScenarioId), null)
+})
+
+test('AI suggestions use medium effort, keep originals fixed and record resolvable issues', async t => {
+  const { db, api, knowledge } = await setup(t, { async generate(request) {
+    assert.equal(request.reasoningEffort, 'medium')
+    assert.doesNotMatch(request.input, /私有内容/u)
+    return { body: '先核对班型', aliases: ['报名费用'], links: [], issues: ['时限待核对'] }
+  } })
+  knowledge.importMarkdown(quote())
+  knowledge.importPersonal('teacher', 'personal-test', '私人笔记', '私有内容不参与整理')
+  await api('/scan', {})
+  const wiki = new WikiStore(db)
+  const draft = wiki.drafts().find(d => d.page.id === priceScenarioId)!
+  const suggestion = await api('/drafts/' + draft.id + '/suggest', { revision: 1 })
+  assert.equal(suggestion.statusCode, 200, suggestion.body)
+  assert.equal(wiki.pages().length, 0)
+  assert.deepEqual(wiki.drafts().find(d => d.id === draft.id), draft)
+  assert.equal(wiki.openIssues()[0]?.message, '时限待核对')
+  assert.equal((await api('/issues/resolve', { id: wiki.openIssues()[0]!.id })).statusCode, 200)
+  assert.equal(wiki.openIssues().length, 0)
+})
+
+test('published links guide the model, citations bind to original reviewed passages and expire on replacement', async t => {
+  let seen: any
+  const { db, knowledge, ask } = await setup(t, { async generate(request) {
+    seen = JSON.parse(request.input)
+    return { action: 'answer', kind: 'answered', title: '可以这样回复', deliverableKind: 'parent_message',
+      paragraphs: ['学费是统一标价，线下班一共24次面授。您可以来试听一下，看看孩子能不能跟上老师的思路。'],
+      referenceIds: [seen.observations[0].referenceId] }
+  } })
+  knowledge.importMarkdown(quote())
+  const wiki = new WikiStore(db)
+  scanWiki(db, wiki, 'actor')
+  for (const draft of wiki.drafts()) wiki.approve(draft.id, draft.revision, 'actor')
+  assert.ok(wiki.search('顾虑').some(p => p.id === priceScenarioId))
+  const answer = await ask('线下班，' + concern)
+  assert.equal(seen.wikiGuides.length, 4)
+  assert.equal(seen.remainingToolCalls, 2)
+  assert.equal(seen.observations.length, 1)
+  assert.equal(answer.kind, 'answered')
+  assert.deepEqual(answer.citations.map(c => [c.documentId, c.version, c.passageId]), [[priceId, '1', 'p1']])
+  knowledge.importMarkdown(quote('2'))
+  assert.equal(wiki.current(priceScenarioId), null)
+  assert.ok(!wiki.search('嫌贵').some(p => p.id === priceScenarioId))
+  assert.ok(wikiIssues(db, wiki).some(issue => issue.message.includes('暂停')))
+  scanWiki(db, wiki, 'actor')
+  const pending = wiki.drafts().find(d => d.page.id === priceScenarioId)!
+  assert.equal(pending.page.sources[0]?.version, '2')
+  knowledge.withdraw(priceId, '2')
+  assert.throws(() => wiki.approve(pending.id, pending.revision, 'actor'))
+})
+
+test('unpublished and missing policies still allow natural multi-turn drafting without claims', async t => {
+  const { ask, db } = await setup(t)
+  scanWiki(db, new WikiStore(db), 'actor')
+  const texts = []
+  for (const question of [concern, '总价高', '线下 直述 试听前', '换个说法', '短一点']) {
+    const answer = await ask(question)
+    assert.equal(answer.kind, 'insufficient', question)
+    assert.equal(answer.deliverable?.kind, 'parent_message', question)
+    assert.deepEqual(answer.citations, [])
+    const text = answer.deliverable!.text
+    assert.match(text, /统一|同一个标准/u)
+    assert.doesNotMatch(text, /优惠|申请|转账|付款|分期|元|资料不足/u)
+    texts.push(text)
+  }
+  assert.match(texts[2]!, /现场试听/u)
+  assert.match(texts[2]!, /用自己的话说一遍/u)
+  assert.notEqual(texts[2], texts[3])
+  assert.ok(texts[4]!.length < texts[3]!.length)
+  const record = await ask('这位学员的报名费到账了吗？')
+  assert.equal(record.kind, 'needs_verification')
+})
+
+test('pricing from another column of the same reviewed table is not a valid claim', async t => {
+  const { ask, knowledge, db } = await setup(t, { async generate(request) {
+    return { action: 'answer', kind: 'answered', title: '可以这样回', deliverableKind: 'parent_message',
+      paragraphs: ['学费统一标价，线下共12次课，欢迎试听。'], referenceIds: [JSON.parse(request.input).observations[0].referenceId] }
+  } })
+  knowledge.importMarkdown(quote().replace(/课程统一标价.*/u, '| 项目 | 线上课程 | 线下课程 |\n| 课时 | 12次课 | 24次课 |'))
+  const wiki = new WikiStore(db)
+  scanWiki(db, wiki, 'actor')
+  const draft = wiki.drafts().find(d => d.page.id === priceScenarioId)!
+  wiki.approve(draft.id, draft.revision, 'actor')
+  const answer = await ask('线下班，' + concern)
+  assert.equal(answer.kind, 'insufficient')
+  assert.doesNotMatch(answer.deliverable!.text, /12次/u)
+})
+
+test('unsafe, unavailable and ungrounded model responses never promise installments or discounts', async t => {
+  let fail = false
+  const { ask } = await setup(t, { async generate() {
+    if (fail) throw new Error('temporary failure')
+    return { action: 'answer', kind: 'insufficient', title: '给家长', deliverableKind: 'parent_message',
+      paragraphs: ['学费统一，但我去申请优惠，还可以分期，先转账900元。'], referenceIds: [] }
+  } })
+  for (const failed of [false, true]) {
+    fail = failed
+    const answer = await ask('家长嫌贵，问能不能分期，怎么回？')
+    assert.match(answer.deliverable!.text, /分期.{0,8}核实/u)
+    assert.doesNotMatch(answer.deliverable!.text, /优惠|转账|可以分期|900/u)
+    assert.equal(answer.kind, 'insufficient')
+  }
+})
