@@ -2,6 +2,12 @@
 
 > 面向快速定位与防黑盒排查的全栈地图；完整接口字段见 [BACKEND_API.md](BACKEND_API.md) 与 [PERSONAL_WORKBENCH_API.md](PERSONAL_WORKBENCH_API.md)，本机详细 Agent 流程图见本机忽略的 `docs/AGENT_ARCHITECTURE.local.md`。
 
+## 可选的 LLM Wiki
+
+详见[试用指南](LLM_WIKI.md)。`wiki-ingest.ts` 扫描共享资料并按需请求模型建议。`wiki-store.ts` 保存页面、修订、链接、来源、变更单、问题、操作日志和全文索引。发布事务使用草稿修订号和页面基准版本防止并发覆盖。`wiki-routes.ts` 通过账号 ID 清单限制审核操作，入口为 `WikiReview.tsx`。
+
+`wiki-query.ts` 读取已发布页面，按原文有效性、审核状态和适用范围过滤。RunService 为原文登记运行内引用。Agent 保留已有的固定业务分支和引用复核，`wiki-draft.ts` 处理价格沟通的补充条件和缺证据时的成稿。
+
 ## 1. 技术栈与运行命令
 - **前端**：React 19 + TypeScript 5.9 + Vite 8 + Tailwind CSS v4 + `lucide-react`（默认端口 `5173`，`/api` 代理到后端 `3001`）
 - **后端**：Node.js 24 + Fastify + TypeScript + 原生 `node:sqlite`（SQLite WAL + FTS5，默认端口 `3001`）
