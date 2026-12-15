@@ -121,7 +121,7 @@ const uninformativeTerms = new Set([
   "麻烦", "请问", "帮我", "能否", "一下子", "能不能", "可不可以",
 ]);
 
-function tokenize(text: string): string[] {
+export function tokenize(text: string): string[] {
   const normalized = text.normalize("NFKC").toLowerCase();
   const terms = new Set<string>();
 
