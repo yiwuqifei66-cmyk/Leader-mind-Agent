@@ -55,7 +55,6 @@ async function setup(t: TestContext) {
     wikiEnabled: true,
     wikiMaintenanceEnabled: false,
     wikiOrganizationEnabled: true,
-    wikiCatalogOptions: { weeklyIntervalMs: 0 },
     wikiReviewerIds: [user.id],
     memoryExtractor: async () => [],
   })

@@ -104,7 +104,6 @@ async function setup(
     wikiMaintenanceOptions: { pollIntervalMs: 0, eventPollIntervalMs: 0, modelTimeoutMs: 5_000 },
     wikiOrganizationEnabled: opts.wikiOrganizationEnabled ?? true,
     wikiCatalogOptions: {
-      weeklyIntervalMs: 0,
       autoIncrementalEnabled: false,
       ...(opts.modelTimeoutMs !== undefined ? { modelTimeoutMs: opts.modelTimeoutMs } : {}),
       ...(opts.maxChangesPerBatch !== undefined ? { maxChangesPerBatch: opts.maxChangesPerBatch } : {}),

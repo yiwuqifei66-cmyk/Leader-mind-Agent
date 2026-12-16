@@ -34,7 +34,6 @@ export type WikiCatalogOptions = {
   maxPassagesPerGroup?: number
   maxModelCallsPerRun?: number
   maxTransientRetries?: number
-  weeklyIntervalMs?: number
   maxSummaryNodesPerBatch?: number
   pollIntervalMs?: number
   eventPollIntervalMs?: number
@@ -87,7 +86,6 @@ const DEFAULT_MAX_CHANGES_PER_BATCH = 10
 const DEFAULT_MAX_PASSAGES_PER_GROUP = 6
 const DEFAULT_MAX_MODEL_CALLS_PER_RUN = 10
 const DEFAULT_MAX_TRANSIENT_RETRIES = 1
-const DEFAULT_WEEKLY_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000
 const DEFAULT_MAX_SUMMARY_NODES_PER_BATCH = 20
 const DEFAULT_POLL_INTERVAL_MS = 60_000
 const DEFAULT_EVENT_POLL_INTERVAL_MS = 2_000
@@ -268,7 +266,6 @@ export class WikiCatalogService {
   private readonly maxPassagesPerGroup: number
   private readonly maxModelCallsPerRun: number
   private readonly maxTransientRetries: number
-  private readonly weeklyIntervalMs: number
   private readonly maxSummaryNodesPerBatch: number
   private readonly pollIntervalMs: number
   private readonly eventPollIntervalMs: number
@@ -280,7 +277,6 @@ export class WikiCatalogService {
   private wakeTimer?: ReturnType<typeof setTimeout>
   private pollTimer?: ReturnType<typeof setInterval>
   private eventPollTimer?: ReturnType<typeof setInterval>
-  private weeklyTimer?: ReturnType<typeof setInterval>
   private activeController?: AbortController
   private stopped = false
 
@@ -297,7 +293,6 @@ export class WikiCatalogService {
     this.maxPassagesPerGroup = Math.max(1, Math.min(6, options.maxPassagesPerGroup ?? DEFAULT_MAX_PASSAGES_PER_GROUP))
     this.maxModelCallsPerRun = Math.max(1, options.maxModelCallsPerRun ?? DEFAULT_MAX_MODEL_CALLS_PER_RUN)
     this.maxTransientRetries = Math.max(0, Math.min(1, options.maxTransientRetries ?? DEFAULT_MAX_TRANSIENT_RETRIES))
-    this.weeklyIntervalMs = options.weeklyIntervalMs ?? DEFAULT_WEEKLY_INTERVAL_MS
     this.maxSummaryNodesPerBatch = Math.max(1, options.maxSummaryNodesPerBatch ?? DEFAULT_MAX_SUMMARY_NODES_PER_BATCH)
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
     this.eventPollIntervalMs = options.eventPollIntervalMs
@@ -328,7 +323,7 @@ export class WikiCatalogService {
     this.kick()
   }
 
-  /** Recover interrupted running jobs on server startup and start optional polling/weekly schedules. */
+  /** Recover interrupted jobs and start optional incremental change polling. */
   recover(): void {
     if (!this.enabled || this.stopped) return
     const now = new Date().toISOString()
@@ -388,18 +383,6 @@ export class WikiCatalogService {
       }, this.pollIntervalMs)
       this.pollTimer.unref()
     }
-
-    if (!this.weeklyTimer && this.weeklyIntervalMs > 0) {
-      this.weeklyTimer = setInterval(() => {
-        if (this.stopped) return
-        try {
-          this.enqueueScan({ mode: 'weekly_summary' }, CATALOG_ACTOR)
-        } catch {
-          // Resilient to transient SQLite busy states.
-        }
-      }, this.weeklyIntervalMs)
-      this.weeklyTimer.unref()
-    }
   }
 
   async stop(): Promise<void> {
@@ -407,11 +390,9 @@ export class WikiCatalogService {
     if (this.wakeTimer) clearTimeout(this.wakeTimer)
     if (this.pollTimer) clearInterval(this.pollTimer)
     if (this.eventPollTimer) clearInterval(this.eventPollTimer)
-    if (this.weeklyTimer) clearInterval(this.weeklyTimer)
     this.wakeTimer = undefined
     this.pollTimer = undefined
     this.eventPollTimer = undefined
-    this.weeklyTimer = undefined
     this.waitingForSlot = false
     this.autoCheckPending = false
     this.unsubscribeSlotIdle?.()
@@ -2104,7 +2085,7 @@ export class WikiCatalogService {
     return { topicTitle, parentNodeId, departmentTag, topicSummary, entries, relations }
   }
 
-  /** W3.2 Weekly summary-only organization pipeline (reads ONLY fresh, same-scope catalog nodes, summaries, member metadata & change flags, paginating nodes & pages beyond 40 across scopes). */
+  /** Summary scans keep the historical weekly_summary mode for manual requests and recovery. */
   private async runWeeklySummaryJob(job: CatalogJobRow, signal: AbortSignal): Promise<void> {
     this.store.invalidateStaleProposals()
 

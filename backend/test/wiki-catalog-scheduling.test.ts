@@ -84,7 +84,6 @@ function createHarness(
   const service = new WikiCatalogService(db, wiki, () => currentModel, {
     enabled: true,
     slot,
-    weeklyIntervalMs: 0,
     pollIntervalMs: 0,
     eventPollIntervalMs: 0,
     ...opts.catalogOptions,
@@ -147,6 +146,25 @@ function createHarness(
     getLastEventId,
   }
 }
+
+test('catalog recovery registers only incremental polls, once each', t => {
+  const { service } = createHarness(t, {
+    catalogOptions: { eventPollIntervalMs: 5_000, pollIntervalMs: 60_000 },
+  })
+  const intervals = t.mock.method(globalThis, 'setInterval')
+  service.recover()
+  service.recover()
+
+  const delays = intervals.mock.calls.map(call => call.arguments[1])
+  assert.deepEqual(delays.sort((a, b) => Number(a) - Number(b)), [5_000, 60_000])
+})
+
+test('catalog recovery schedules no periodic scans when incremental polling is off', t => {
+  const { service } = createHarness(t)
+  const intervals = t.mock.method(globalThis, 'setInterval')
+  service.recover()
+  assert.equal(intervals.mock.callCount(), 0)
+})
 
 function makeSimpleIncrementalResponse(passages: Array<{ candidateId: string; title: string }>, topicTitle = '默认主题') {
   return {
@@ -808,7 +826,7 @@ test('closes WikiGapStore on app preClose so closed app stops capturing gaps on 
     db,
     wikiEnabled: true,
     wikiOrganizationEnabled: true,
-    wikiCatalogOptions: { weeklyIntervalMs: 0, pollIntervalMs: 0, eventPollIntervalMs: 0 },
+    wikiCatalogOptions: { pollIntervalMs: 0, eventPollIntervalMs: 0 },
     wikiMaintenanceEnabled: false,
     wikiMaintenanceOptions: { pollIntervalMs: 0, eventPollIntervalMs: 0 },
     memoryExtractor: async () => [],
