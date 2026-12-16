@@ -28,6 +28,12 @@ const guides = {
     text: /(?:支付|付款|缴费).{0,10}记录[\s\S]*报名状态[\s\S]*排课/u,
     title: '分别核对支付、报名和排课',
   },
+  learningProgress: {
+    query: '回复家长学习问询 核实作业 口语表现 课堂反馈',
+    section: /回复家长学习问询|家长问询与学生关怀|学习表现反馈/u,
+    text: /作业.*(?:练习|表现|口语)/u,
+    title: '给家长的学习反馈草稿',
+  },
   classOutcome: {
     query: '不确定课堂效果 评估适配 观察表现 最希望看到什么变化 试听后反馈',
     section: /课堂效果|评估适配|(?:质疑|担心|不确定).{0,10}(?:效果|成效)/u,
@@ -91,7 +97,8 @@ export function businessEvidenceGuide(context: AgentContext): BusinessEvidenceGu
     task = 'reviewRelation'
   } else if (/家长/u.test(question) && /效果|成效|学了.{0,8}(?:有用|管用)/u.test(question)
     && /回复?|怎么.{0,10}说|话术|直接发/u.test(question)) {
-    task = 'classOutcome'
+    const enrolled = /已经上课|上了.{0,8}课|学了.{0,8}(?:周|天|月|节)|开课后|在读/u.test(question)
+    task = enrolled ? 'learningProgress' : 'classOutcome'
   } else if (/报名方式|报名链接/u.test(question) && /核对|确认|先对|先.{0,8}对(?:哪|一|下)/u.test(question)) {
     task = 'enrollmentCheck'
   } else if (/凭证|支付|付款|缴费/u.test(question) && /报名/u.test(question) && /排课/u.test(question)
@@ -156,6 +163,14 @@ export function businessWorkflowEvidence(
       { ...payment, displayText: '核对系统支付记录，看是否与家长提供的凭证一致。' },
       { ...enrollment, displayText: '查看报名记录，确认报名状态。' },
       { ...schedule, displayText: '单独核对排课记录，排课时间需单独确认，确认是否已排课及上课时间。' },
+    ]
+  }
+  if (guide.task === 'learningProgress') {
+    const evidence = lineEvidence(passage, /作业.*(?:练习|表现|口语)/u)
+    if (!evidence) return []
+    return [
+      { ...evidence, displayText: '能理解您想知道孩子这段时间学得怎么样。您最近在哪些情况下最担心孩子的表现？' },
+      { ...evidence, displayText: '我先和老师核对最近的课堂练习和作业，找出孩子能独立完成的部分和还需要帮助的地方，核对后再和您沟通下一步怎么练。' },
     ]
   }
   if (guide.task === 'classOutcome') {

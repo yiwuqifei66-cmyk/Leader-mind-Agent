@@ -27,6 +27,7 @@ export type ReadDocument = (runId: string, documentId: string, section: string |
   signal: AbortSignal) => SearchMatch[] | Promise<SearchMatch[]>
 
 type LoopOptions = {
+  observed?: Map<string, SearchMatch>
   wiki?: WikiContext
   priceTopic?: string
   input: AgentInput
@@ -98,6 +99,7 @@ category 为 leader_script 的原文是沟通经验。仅在沟通或拟写话�
 判断：问能不能安排、能不能退费、差价怎么算时，deliverableKind 填 steps。title 直接给结论，paragraphs 只列 2–4 条关键条件和下一步动作。
 出题：要求出考核题、测试题或新人练习题时，必须出有唯一明确标准答案的硬事实业务题——优先检索报价、优惠、退费、开票、排班、红黄线、电子协议等含确切口径的资料，直接考原文写死的数字、比例、金额、时限、次数、必填材料清单或红线阈值（例如「线上/线下优惠价和时限分别是多少」「开课前/开课后个人原因退费各扣多少违约金」「个人发票需要哪三项材料、大概几天出票」「迟到超多少分钟认定为旷课」）。严禁出「为什么这样要求」「主要用来做什么」「属于哪一类概念/入口」这类理解性虚题，严禁把多个概念硬拼成拗口题干；单选题的正确选项字母（A/B/C/D）须均匀分散，不得连续全选同一字母；若用户指定的某板块在资料里缺少明确数字或比例，不拿理解题充数，优先用资料里有确切数据的硬事实出题，并在 followUp 直接说明资料中暂缺该板块的具体数值或比例。
 paragraphs 必须有实质正文，最多 40 段，用换行拼接后总长不超过 16000 字。deliverableKind 为 parent_message 或 conversationMode 为 draft 时，paragraphs 只放成稿，禁止附加末尾轻提示、追问或写作建议。非成稿 answer 如需轻提示可放在可选 followUp 中。conversation 不带 followUp。
+退费、督导、投诉和调班涉及金额、比例、强制要求或处罚时，仅可逐句引用适用的 reviewed 共享 policy 正文。样例只供沟通参考，不能把其中的数字、打卡或审批要求写进正文。缺失正式依据时说明无法确认，并指出核实岗位与记录。手续费和违约金分开判断，不将调班直接套用转课退补差规则，不假设缺勤原因。询问完整试听流程时覆盖到场、结束反馈和后续交接，缺少环节时说明需向谁核实。
 正文只写有依据的业务内容，不写「待核实」「待确认」「以…为准」「访谈分开描述」「原资料旧版」等资料说明。
 标题、正文和补问都不得写引用编号或资料来源提示。禁止复述“脱敏演示资料”“办理时以教务确认的现行口径为准”等底部提示。这些说明由工作台单独展示。`
 
@@ -400,7 +402,8 @@ function publicKeywords(query: string, input: AgentInput, context: AgentContext,
   })
 }
 
-export async function runKnowledgeLoop({ input, context, model, search, webSearch, catalog, readDocument, signal, onPhase, onThinking, wiki, priceTopic }:
+export async function runKnowledgeLoop({ input, context, model, search, webSearch, catalog, readDocument, signal, onPhase, onThinking, wiki, priceTopic,
+  observed = new Map<string, SearchMatch>() }:
   LoopOptions): Promise<AgentResult> {
   signal.throwIfAborted()
   if (!catalog && !readDocument) throw invalidResult('loop:tools_unavailable')
@@ -414,7 +417,6 @@ export async function runKnowledgeLoop({ input, context, model, search, webSearc
   const requiresLookup = basePolicy.requiresLookup || isScenarioWiki
   const allowConversationDraft = isScenarioWiki ? false : basePolicy.allowConversationDraft
   const recentHistory = recentConversationHistory(history)
-  const observed = new Map<string, SearchMatch>()
   for (const hit of wiki?.passages ?? []) observed.set(hit.referenceId, hit)
   const finish = (result: AgentResult) =>
     isPriceWiki ? checkPriceDraft(result, priceTopic!, observed)

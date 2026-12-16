@@ -76,7 +76,8 @@ function isActualRecord(question: string): boolean {
   const hasEntity = entity.test(question)
   const hasCase = caseRecord.test(question)
   const hasRecordTarget = person.test(question) || hasCase || identified.test(question)
-  if (bookingOutcome.test(question) || scheduledOutcome.test(question) || paymentOutcome.test(question)) return true
+  if (bookingOutcome.test(question) || scheduledOutcome.test(question) || paymentOutcome.test(question)
+    || /预约(?:是否|有没有|是不是)(?:已经|已)?成功/u.test(question)) return true
   if (progress.test(question) && (hasEntity || hasCase)) return true
 
   // A request to look up booking requirements or list missing details is still a rule question.

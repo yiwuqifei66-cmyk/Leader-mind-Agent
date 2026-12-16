@@ -6,7 +6,7 @@ import { businessWorkflowEvidence, type BusinessEvidenceGuide } from './business
 import { trialChecklistFields } from './checklist.js'
 import { formatLabel } from './context.js'
 import type { AgentContext } from './context.js'
-import { approvalSteps, potentialApprovalScenarios, preparationSteps } from './evidence.js'
+import { approvalSteps, fitsKnownScope, potentialApprovalScenarios, preparationSteps } from './evidence.js'
 import type { DisplayEvidence, EvidenceStep } from './evidence.js'
 import type { ModelClient } from './model-client.js'
 import { invoiceMaterialsEvidence, refundScreenshotEvidence } from './operations-evidence.js'
@@ -88,6 +88,9 @@ export function verificationAnswer(question: string): AgentResult {
     title = today ? '目前无法确认这笔退款的进度，也看不到今天能否到账' : '目前无法确认退款的实际进展'
     const target = /哪些|哪几笔|多少/u.test(question) ? '符合查询条件的每笔申请' : '该学员这一笔'
     step = `请负责教务查看退款申请及审批记录，核对${target}的当前节点和更新时间。`
+  } else if (/课时|剩余课次/u.test(question)) {
+    title = '目前无法确认剩余课时或到期日'
+    step = '请有权限的教务人员查看课时台账，核对已用和剩余课时，再查课程有效期及延期记录，确认实际到期日。'
   } else if (/档案|学籍|(?:报了|在学)(?:什么|哪)/u.test(question)) {
     title = '目前看不到该学员的档案信息'
     step = '请有权限的教务人员查看该学员档案，核对当前课程、在读阶段和更新时间。'
@@ -149,7 +152,7 @@ export function generateGuidedAnswer(context: AgentContext, guide: BusinessEvide
       : sources.map((passage) => businessWorkflowEvidence(context, guide, passage)).find((items) => items.length) ?? []
   if (!evidence.length) return makeAnswer('insufficient', '现有资料不足', [], [], [noEvidenceStep])
   const answer = makeAnswer('answered', guide.title, evidence, passages)
-  if (guide.task === 'classOutcome') {
+  if (guide.task === 'classOutcome' || guide.task === 'learningProgress') {
     const singleParagraph = wantsSingleParagraph(context.question)
     const text = answer.steps.join(singleParagraph ? '' : '\n')
     if (singleParagraph) answer.steps = [text]
@@ -255,10 +258,46 @@ function describeCorrection(context: AgentContext): string | undefined {
   return `本轮${changes.join('，')}，已按${context.campus ?? ''}${format}试听的条件重新核对。`
 }
 
+// A single high-scoring sentence cannot establish an end-to-end workflow.
+function workflowReference(context: AgentContext, passages: SearchMatch[]): AgentResult | undefined {
+  const topic = context.topicQuestion
+  const attendance = /缺勤|缺课|没有上课/u.test(topic)
+  const opening = /开班.{0,6}(?:清单|检查|准备)/u.test(topic)
+  const trial = /试听|试课/u.test(topic) && /全流程|完整流程|到.{0,6}(?:结束|课后)|从.{0,20}到/u.test(topic)
+  if (!attendance && !opening && !trial) return undefined
+  const patterns = attendance
+    ? [/到课.{0,18}(?:核实|记录)|核对.{0,12}到课/u, /请假|补学/u]
+    : opening
+      ? [/班型.*名额|名单.*名额/u, /建群|班级教务/u, /首课安排|上课日期/u, /回执|实际到课/u, /学习总结/u]
+      : [/学习目标|学习需求/u, /可用时段|场次未确认/u, /申请表.*审核/u, /试听通知|交接信息/u, /试听后.*反馈/u]
+  const sources = passages.filter(hit => hit.category !== 'leader_script' && fitsKnownScope(context, hit))
+  const candidates = sources.flatMap(hit => withoutTeamSampleMetadata(hit).text.split(/[。\n]/u)
+    .map(quote => quote.replace(/^[-*]\s+/u, '').trim()).filter(quote => quote.length >= 8 && quote.length <= 160
+      && !/必须|应提前|罚款|扣分|价格|优惠|[0-9%％]|示例话术|回给我|「|」/u.test(quote))
+    .map(quote => ({ referenceId: hit.referenceId, quote })))
+  const evidence = patterns.flatMap(pattern => {
+    const match = candidates.find(item => pattern.test(item.quote))
+    return match ? [match] : []
+  })
+  const title = attendance ? '缺勤跟进参考' : opening ? '开班准备与首课跟进参考' : '试听流程参考'
+  const next = attendance
+    ? '建议先核实缺勤原因，联系学员或家长并记录反馈。连续缺勤是否需要升级，请向教务负责人核实。'
+    : opening
+      ? '请向带班负责人核对开班前名单、首课通知与到课、课后反馈各阶段的分工和未完成项。'
+      : '请向试听负责人核对预约是否成功、实际到场情况、课后反馈和后续跟进安排。'
+  const complete = evidence.length === patterns.length && evidence.every(item =>
+    sources.some(hit => hit.referenceId === item.referenceId && hit.status === 'reviewed'))
+  return makeAnswer(complete ? 'answered' : 'insufficient', title, evidence, sources, complete ? [] : [next])
+}
+
 export async function generateAnswer(
   context: AgentContext, passages: SearchMatch[], model: ModelClient | undefined, signal: AbortSignal,
 ): Promise<AgentResult> {
   signal.throwIfAborted()
+  if (!model && context.intent === 'method') {
+    const workflow = workflowReference(context, passages)
+    if (workflow) return workflow
+  }
   const scripts = new Set(passages.filter((hit) => hit.category === 'leader_script').map(({ referenceId }) => referenceId))
   const available = passages.slice(0, 5).flatMap((hit) => {
     return preparationSteps(context, withoutTeamSampleMetadata(hit)).slice(0, 6)

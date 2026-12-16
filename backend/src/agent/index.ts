@@ -19,6 +19,7 @@ import { classifyRoute, hasFixedBusinessPath } from './router.js'
 import type { WikiContext } from '../wiki-query.js'
 import type { AgentContext } from './context.js'
 import { priceDraftTopic, safePriceDraft } from './wiki-draft.js'
+import { guardPolicyClaims, refundFallback } from './policy-guard.js'
 
 export function createAcademicAgent(options: {
   search: Search; model?: ModelClient; chunkDelay?: number; rankEvidence?: EvidenceRanker
@@ -52,6 +53,7 @@ export function createAcademicAgent(options: {
       if (knowledgeLoopEnabled && fixedBusiness && route !== 'social') route = 'business'
 
       let answer: AgentResult | undefined
+      const observedSources = new Map<string, SearchMatch>()
       const model = options.model
       const fileCatalog = !fixedBusiness && !direct && route !== 'social' && route !== 'draft'
         && !isDraftRequest(input.question) && isFileRequest(input.question) ? options.fileCatalog : undefined
@@ -74,7 +76,7 @@ export function createAcademicAgent(options: {
         answer = await answerFileRequest({ ...options, input, signal, files: fileCatalog(input.runId) })
       } else if (model && knowledgeLoopEnabled && route !== 'social' && !direct && !fixedBusiness) {
         try {
-          answer = await runKnowledgeLoop({ ...options, model, input, context, signal, onPhase,
+          answer = await runKnowledgeLoop({ ...options, model, input, context, signal, onPhase, observed: observedSources,
             onThinking: activeWiki?.guides.length ? undefined : onThinking, wiki: activeWiki, priceTopic })
         } catch (error) {
           signal.throwIfAborted()
@@ -102,11 +104,15 @@ export function createAcademicAgent(options: {
           const evidence = await retrieveEvidence(context, options.search, input.runId, signal,
             () => onPhase?.('checking_scope'), options.rankEvidence, guide)
           passages = evidence.passages
+          for (const passage of passages) observedSources.set(passage.referenceId, passage)
           matchedGuide = evidence.matchedGuide
         }
         const answerModel = passages.some(({ documentId }) => isTeamKnowledgeId(documentId)) ? undefined : model
         onPhase?.('composing')
-        if (route !== 'business') {
+        if (!model && route === 'draft' && /退款|退费|退还.{0,10}费/u.test(context.topicQuestion)
+          && /家长/u.test(context.topicQuestion)) {
+          answer = refundFallback(context.topicQuestion, true)
+        } else if (route !== 'business') {
           answer = await answerConversation(route, context, input, model, signal, onThinking)
         } else if (context.intent === 'actual_record') {
           answer = verificationAnswer(context.topicQuestion)
@@ -154,6 +160,7 @@ export function createAcademicAgent(options: {
         if (!priceTopic) throw new RequestError(409, 'WIKI_CHANGED', '引用资料已变化，请重新提问。')
         result = safePriceDraft(priceTopic)
       }
+      if (!fileCatalog && !direct) result = guardPolicyClaims(context, result, observedSources)
       validateResult(result)
       const { deliverable, steps } = result
       const body = deliverable && (deliverable.kind !== 'steps' || deliverable.text !== steps.join('\n'))

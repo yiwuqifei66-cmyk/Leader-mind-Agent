@@ -21,15 +21,60 @@ const sceneEvidence = {
 }
 
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' })
+
+// Common actors such as 家长 or 老师 alone do not establish a match for these workflows.
+const workflowAnchors: Array<[RegExp, RegExp]> = [
+  [/投诉/u, /投诉|争议|申诉|升级处理/u],
+  [/缺勤|缺课|没(?:有)?(?:来上课|上课|到课)/u, /到课|缺课|考勤|请假|缺勤|出勤/u],
+  [/(?<!试)听课|巡班|课堂督导/u, /(?<!试)听课|巡班|教学督导|课堂观察|教师反馈/u],
+  [/开班.{0,6}(?:清单|检查|准备)/u, /开班|建群|首课|建联/u],
+  [/(?<!回)复课/u, /(?<!回)复课|恢复上课/u],
+  [/转班|换班/u, /调班|转班|换班|班级调整/u],
+  [/作业/u, /作业|教学跟进|课后反馈/u],
+  [/价格|报价|收费标准/u, /价格|报价|收费标准/u],
+  [/赠送课时|课时转给|课时转让/u, /赠送课时|课时转给|课时转让|课时转赠/u],
+  [/换.{0,3}老师|换.{0,3}教师/u, /换.{0,3}老师|换.{0,3}教师|教学交接|师资调整/u],
+  [/级别测评|水平测试|重新测试/u, /测评|水平测试|重新测试/u],
+  [/调整班级|换到.{0,5}级别/u, /调班|调整班级|转班|调级|升班/u],
+]
+const genericTerms = new Set([
+  '家长', '学员', '孩子', '学生', '老师', '教师', '教务', '这个', '那个', '这名', '帮我', '问题', '事情',
+  '希望', '想要', '课程', '学习', '进行', '工作', '提出', '要求', '已经', '直接', '现在', '目前', '出现',
+  '之后', '安排', '情况', '一下子',
+  '结果', '准确', '一个', '觉得', '下课', '我们', '质疑', '沟通', '资料', '检查', '系统',
+  '学校', '家庭', '一点', '完整', '提前', '时间', '结束', '修改', '调整', '联系', '自己',
+  '上课', '分钟', '经常', '还有', '其他', '反馈', '记录', '近期', '回复', '进度', '办理',
+])
+const sensitiveTopics = [
+  /退费|退款|退还|违约金/u, /红线|黄线|处罚|违规|扣分/u,
+  /付款|支付|转账|收款|收据|发票|缴费/u, /朋友圈|发圈|私域/u, /报价|价格|收费|价目/u,
+]
 const commonWords = /^(?:哪些|什么|怎么|如何|应该|需要|能否|是否|可以|一下|多少|请问|步骤|流程|处理|方法|具体|相关|办法|怎么做|怎么办)$/
 
 function matchScore(context: AgentContext, hit: SearchMatch): number {
   const heading = `${hit.title} ${hit.section}`
   const text = `${heading} ${hit.text}`
+  const workflow = context.intent === 'method'
+    ? workflowAnchors.find(([request]) => request.test(context.topicQuestion)) : undefined
+  if (workflow && !workflow[1].test(heading) && !(hit.status === 'reviewed' && workflow[1].test(hit.text))) return 0
+  if (/投诉.{0,6}(?:老师|教师)/u.test(context.topicQuestion) && /退款|退费/u.test(hit.section)
+    && !/退费|退款/u.test(context.topicQuestion)) return 0
+  if (workflow && workflow[1].test(hit.section)) return 4
   if (context.scene === 'general') {
-    return Array.from(segmenter.segment(context.topicQuestion.toLowerCase()))
+    const shared = hit.category !== 'leader_script' && hit.visibility !== 'personal'
+    if (shared && !workflow && sensitiveTopics.some(topic => topic.test(hit.section))
+      && !sensitiveTopics.some(topic => topic.test(hit.section) && topic.test(context.topicQuestion))) return 0
+    const terms = new Set(Array.from(segmenter.segment(context.topicQuestion.toLowerCase()))
       .filter(({ isWordLike, segment }) => isWordLike && segment.length >= 2 && !commonWords.test(segment))
-      .filter(({ segment }) => text.toLowerCase().includes(segment)).length
+      .map(({ segment }) => segment))
+    const lowerText = text.toLowerCase()
+    const matched = [...terms].filter(term => lowerText.includes(term))
+    if (shared) {
+      const specific = matched.filter(term => !genericTerms.has(term))
+      const headingMatch = specific.some(term => heading.toLowerCase().includes(term))
+      if (!headingMatch || (hit.status === 'sample' && specific.length < 2 && terms.size > 2)) return 0
+    }
+    return matched.length
   }
 
   const anchor = sceneEvidence[context.scene]
@@ -74,6 +119,10 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
   if (useGuideQuery) await collect(guide.query, true)
   if (guidedHits.size) return { passages: [...guidedHits.values()], matchedGuide: guide }
 
+  const extraTerms = /缺勤|缺课|没有上课/u.test(context.topicQuestion) ? '缺课 请假 到课记录 补课'
+    : /开班.{0,6}(?:清单|检查|准备)/u.test(context.topicQuestion) ? '建群交接 首课通知 开班名单'
+      : undefined
+  if (extraTerms && context.intent === 'method') await collect(extraTerms)
   await collect(context.primaryQuery)
   if (guidedHits.size) return { passages: [...guidedHits.values()], matchedGuide: guide }
   const firstHits = [...hits.values()]
@@ -87,7 +136,9 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
   const shouldRephrase = !hasUsefulEvidence
     || (context.intent === 'trial_rule' && (!context.campus || !context.format))
     || (context.scene !== 'general' && !firstHits.some(({ score }) => score >= 3))
-  if (shouldRephrase && context.fallbackQuery !== context.primaryQuery) await collect(context.fallbackQuery)
+  if ((!extraTerms || context.intent !== 'method') && shouldRephrase && context.fallbackQuery !== context.primaryQuery) {
+    await collect(context.fallbackQuery)
+  }
 
   if (guidedHits.size) return { passages: [...guidedHits.values()], matchedGuide: guide }
   const matches = [...hits.values()].sort((left, right) => Number(left.hit.category === 'leader_script')

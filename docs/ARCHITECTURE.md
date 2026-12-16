@@ -2,6 +2,10 @@
 
 > 面向快速定位与防黑盒排查的全栈地图；完整接口字段见 [BACKEND_API.md](BACKEND_API.md) 与 [PERSONAL_WORKBENCH_API.md](PERSONAL_WORKBENCH_API.md)，本机详细 Agent 流程图见本机忽略的 `docs/AGENT_ARCHITECTURE.local.md`。
 
+## 答复发送前的制度核对
+
+规则检索与模型工具循环按本轮引用编号传递实际片段。生成与润色结束后，[答复检查](../backend/src/agent/policy-guard.ts)先核对高风险说法的来源，再由 [Agent 入口](../backend/src/agent/index.ts)完成校验并输出。范围、降级和验收见[设计单](w3-review/answer-safety.md)。
+
 ## 可选的 LLM Wiki
 
 W3 启用后，`app.ts` 通过知识变更通知触发 `wiki-catalog-service.ts` 增量编目。变更轮询负责补查遗漏。目录摘要整理可由授权人员通过 `wiki-routes.ts` 手动发起，沿用 `weekly_summary` 模式名以兼容已有任务，无每周定时器。开发者按[上传后检查表](w3-review/README.md)核查本批资料。
