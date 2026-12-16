@@ -111,6 +111,17 @@ const schema = `
 
   CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_search
     USING fts5(title_terms, section_terms, passage_terms, tokenize = 'unicode61');
+
+  CREATE TABLE IF NOT EXISTS knowledge_change_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    event_type TEXT NOT NULL CHECK (event_type IN ('import', 'withdraw')),
+    created_at TEXT NOT NULL
+  ) STRICT;
+
+  CREATE INDEX IF NOT EXISTS knowledge_change_events_doc
+    ON knowledge_change_events(document_id, id);
 `;
 
 const metadataKeys = new Set(["id", "version", "title", "source", "status", "scope"]);
@@ -269,7 +280,17 @@ function toPassage(row: Record<string, SQLOutputValue>): KnowledgePassage {
   };
 }
 
+export type KnowledgeChangeEvent = {
+  documentId: string;
+  version: string;
+  eventType: 'import' | 'withdraw';
+};
+
+export type KnowledgeChangeListener = (event: KnowledgeChangeEvent) => void;
+
 export class KnowledgeStore {
+  private readonly changeListeners = new Set<KnowledgeChangeListener>();
+
   constructor(private readonly db: DatabaseSync) {
     db.exec(schema);
     writeTransaction(db, () => {
@@ -289,11 +310,35 @@ export class KnowledgeStore {
     });
   }
 
+  onChange(listener: KnowledgeChangeListener): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private emitChange(event: KnowledgeChangeEvent): void {
+    if (!this.changeListeners.size) return;
+    for (const listener of this.changeListeners) {
+      setImmediate(() => {
+        try {
+          listener(event);
+        } catch {
+          // Listener failures must not impact knowledge writes.
+        }
+      });
+    }
+  }
+
   importMarkdown(raw: string, options: { seed?: boolean } = {}) {
     const { metadata, markdown, passages } = parseMarkdown(raw);
     if (metadata.documentId.startsWith('personal-')) throw new Error('个人资料编号由工作台分配。');
     if (metadata.documentId.startsWith('leader-script-')) throw new Error('Leader 话术编号由工作台分配。');
-    return writeTransaction(this.db, () => this.publish(metadata, markdown, passages, null, options.seed));
+    const result = writeTransaction(this.db, () => this.publish(metadata, markdown, passages, null, options.seed));
+    if (result.imported) {
+      this.emitChange({ documentId: result.documentId, version: result.version, eventType: 'import' });
+    }
+    return result;
   }
 
   importPersonal(owner: string, documentId: string, title: string, raw: string) {
@@ -348,6 +393,13 @@ export class KnowledgeStore {
     for (const { passageId, section, text } of passages) {
       const { lastInsertRowid } = insertPassage.run(documentId, version, passageId, section, text);
       insertIndex.run(lastInsertRowid, titleTerms, tokenize(section).join(" "), tokenize(text).join(" "));
+    }
+
+    if (owner === null && category === 'policy') {
+      this.db.prepare(`
+        INSERT INTO knowledge_change_events (document_id, version, event_type, created_at)
+        VALUES (?, ?, 'import', ?)
+      `).run(documentId, version, new Date().toISOString());
     }
 
     return { documentId, version, imported: true, passageCount: passages.length };
@@ -488,11 +540,25 @@ export class KnowledgeStore {
   }
 
   withdraw(documentId: string, version: string): boolean {
+    const meta = this.db.prepare(`
+      SELECT owner_session AS ownerSession, category
+      FROM knowledge_documents
+      WHERE document_id = ? AND version = ? AND withdrawn = 0
+    `).get(documentId, version) as { ownerSession: string | null; category: string } | undefined;
+
     const result = this.db.prepare(`
       UPDATE knowledge_documents SET active = 0, withdrawn = 1
       WHERE document_id = ? AND version = ? AND withdrawn = 0
     `).run(documentId, version);
 
-    return Number(result.changes) > 0;
+    const changed = Number(result.changes) > 0;
+    if (changed && meta && meta.ownerSession === null && meta.category === 'policy') {
+      this.db.prepare(`
+        INSERT INTO knowledge_change_events (document_id, version, event_type, created_at)
+        VALUES (?, ?, 'withdraw', ?)
+      `).run(documentId, version, new Date().toISOString());
+      this.emitChange({ documentId, version, eventType: 'withdraw' });
+    }
+    return changed;
   }
 }

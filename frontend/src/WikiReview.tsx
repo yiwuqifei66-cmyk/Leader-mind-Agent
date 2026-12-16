@@ -2,6 +2,12 @@ import { useCallback, useState } from 'react'
 import { BookOpenCheck } from 'lucide-react'
 import { personalInputClass } from './PersonalWorkspace'
 import { usePersonalResource, usePersonalTask } from './usePersonalResource'
+import {
+  BodyDiffView,
+  WikiMaintenancePanel,
+  type MaintenanceScanResult,
+  type MaintenanceSnapshot,
+} from './WikiMaintenancePanel'
 import { formatScenarioScope, WikiScenarioCreator, type ScenarioSourceScope } from './WikiScenarioCreator'
 import { post, request } from './workbenchApi'
 
@@ -16,6 +22,7 @@ type Review = {
   issues: { id?: number; pageId: string; message: string }[]
   logs: { action: string; actor: string; pageId: string; at: string }[]
   modelAvailable: boolean
+  maintenance?: MaintenanceSnapshot
 }
 type Evidence = Source & {
   ordinal?: string
@@ -70,13 +77,50 @@ function Snapshot({ page }: { page: Page }) {
   </div>
 }
 
-function History({ id }: { id: string }) {
+function History({
+  id,
+  currentVersion,
+  canRestore,
+  hasPendingDraft,
+  onRestored,
+}: {
+  id: string
+  currentVersion?: number
+  canRestore?: boolean
+  hasPendingDraft?: boolean
+  onRestored?: (pageId: string) => void
+}) {
+  const restoreTask = usePersonalTask()
   const history = usePersonalResource(useCallback(signal =>
     request<{ versions: Published[] }>('/api/wiki/pages/' + encodeURIComponent(id) + '/history', { signal }), [id]))
+  function restore(targetVersion: number) {
+    if (currentVersion === undefined) return
+    if (!window.confirm(`确认基于第 ${targetVersion} 版创建回退待审草稿？不会自动发布。`)) return
+    void restoreTask.run(async () => {
+      await post('/api/wiki/pages/' + encodeURIComponent(id) + '/restore', {
+        version: currentVersion,
+        targetVersion,
+      })
+      onRestored?.(id)
+    })
+  }
   return <div className="grid gap-2">
-    {history.error && <span role="alert">{history.error}</span>}
+    {(history.error || restoreTask.error) && <span role="alert">{restoreTask.error || history.error}</span>}
     {history.data?.versions.map(page => <details key={page.version}>
-      <summary>第 {page.version} 版 · {page.title}</summary><Snapshot page={page} />
+      <summary>第 {page.version} 版 · {page.title}</summary>
+      <div className="grid gap-2 pt-2">
+        <Snapshot page={page} />
+        {canRestore && currentVersion !== undefined && page.kind === 'scenario' && page.version !== currentVersion && <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className={secondary}
+            disabled={restoreTask.pending || Boolean(hasPendingDraft)}
+            onClick={() => restore(page.version)}
+          >
+            {hasPendingDraft ? '已有待审草稿' : `回退到第 ${page.version} 版（建草稿）`}
+          </button>
+        </div>}
+      </div>
     </details>)}
     {!history.data?.versions.length && !history.loading && !history.error && '尚无发布记录'}
   </div>
@@ -93,6 +137,7 @@ function Editor({ draft, review, reload }: { draft: Draft; review: Review; reloa
   const [suggestion, setSuggestion] = useState<Suggestion>()
   const saved = draft.page
   const previous = review.pages.find(page => page.id === saved.id)
+  const linkedTask = review.maintenance?.tasks.find(item => item.draftId === draft.id)
   const dirty = title !== saved.title || body !== saved.body || aliases !== saved.aliases.join('、') || links !== saved.links.join('、')
   const revision = { revision: draft.revision }
   const stale = evidence.data?.sources.some(source => source.stale)
@@ -103,7 +148,22 @@ function Editor({ draft, review, reload }: { draft: Draft; review: Review; reloa
 
   return <fieldset disabled={task.pending} className="m-0 grid min-w-0 gap-3 border-0 p-0">
     <p className={muted}>{kinds[saved.kind]} · {saved.id} · 草稿第 {draft.revision} 次修订</p>
-    {previous && <details open><summary>对照已发布的第 {previous.version} 版</summary><Snapshot page={previous} /></details>}
+    {linkedTask && <div className={panel}>
+      <strong>增量维护来源提示</strong>
+      {linkedTask.reason && <p className={muted}>{linkedTask.reason}</p>}
+      {linkedTask.conflicts.length > 0 && <div className="grid gap-1">
+        <span className={muted}>冲突 / 缺项提醒：</span>
+        {linkedTask.conflicts.map((conflict, idx) => <p key={idx} className="m-0 text-xs text-amber-700">- {conflict}</p>)}
+      </div>}
+    </div>}
+    {previous && <BodyDiffView
+      beforeTitle={previous.title}
+      afterTitle={title}
+      beforeBody={previous.body}
+      afterBody={body}
+      beforeVersion={previous.version}
+    />}
+    {previous && <details><summary>对照已发布的第 {previous.version} 版</summary><Snapshot page={previous} /></details>}
     <div className={panel}>
       <strong>核对原文 · {saved.sources.length} 段</strong>
       {evidence.error && <span role="alert">{evidence.error}</span>}
@@ -158,7 +218,10 @@ function Editor({ draft, review, reload }: { draft: Draft; review: Review; reloa
 
 function ReviewBoard() {
   const task = usePersonalTask()
-  const { data, reload, error } = usePersonalResource(useCallback(signal => request<Review>('/api/wiki', { signal }), []))
+  const loadReview = useCallback((signal: AbortSignal) => request<Review>('/api/wiki', { signal }), [])
+  const shouldPoll = useCallback((value: Review) =>
+    Boolean(value.maintenance && (value.maintenance.running || value.maintenance.counts.pending > 0)), [])
+  const { data, reload, error } = usePersonalResource(loadReview, shouldPoll)
   const [selected, setSelected] = useState('')
   const [published, setPublished] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -169,6 +232,7 @@ function ReviewBoard() {
   const page = items.find(p => p.id === selected) ?? items[0]
   const current = data.pages.find(p => p.id === page?.id)
   const draft = data.drafts.find(d => d.page.id === page?.id)
+  const pendingDraftIds = new Set(data.drafts.map(d => d.id))
   function update(action: 'withdraw' | 'revise') {
     if (!current || (action === 'withdraw' && !window.confirm('撤回后立即停止用于问答。确认撤回？'))) return
     void task.run(async () => {
@@ -202,6 +266,21 @@ function ReviewBoard() {
     />}
     {summary && <p role="status" className={muted}>{summary}</p>}
     {(task.error || error) && <span role="alert">{task.error || error}</span>}
+    {data.maintenance && <WikiMaintenancePanel
+      maintenance={data.maintenance}
+      pendingDraftIds={pendingDraftIds}
+      busy={task.pending}
+      onTriggerScan={() => void task.run(async () => {
+        const result = await post<MaintenanceScanResult>('/api/wiki/maintenance/scan')
+        setSummary(`维护巡检完成：新增任务 ${result.enqueued} 条，合并 ${result.coalesced} 条，跳过重复 ${result.skipped} 条，待处理 ${result.pendingCount} 条。`)
+        reload()
+      })}
+      onOpenDraft={pageId => {
+        setCreating(false)
+        setPublished(false)
+        setSelected(pageId)
+      }}
+    />}
     <details><summary>待核实问题 · {data.issues.length}</summary>
       {data.issues.map((issue, index) => <p key={index}>{issue.pageId} · {issue.message} {issue.id &&
         <button disabled={task.pending} className={secondary} onClick={() => void task.run(async () => {
@@ -222,7 +301,19 @@ function ReviewBoard() {
           {draft ? '已有待审草稿' : '创建修订稿'}</button>
         <button className={secondary} disabled={task.pending} onClick={() => update('withdraw')}>撤回</button>
       </div>
-      <History key={current.id + current.version} id={current.id} />
+      <History
+        key={current.id + current.version}
+        id={current.id}
+        currentVersion={current.version}
+        canRestore={current.id.startsWith(SCENARIO_PREFIX) && current.kind === 'scenario'}
+        hasPendingDraft={Boolean(draft)}
+        onRestored={pageId => {
+          setSelected(pageId)
+          setPublished(false)
+          setSummary('已基于历史版本创建回退待审草稿，请核对原文后批准或驳回。')
+          reload()
+        }}
+      />
     </>}
     <details><summary>近期操作与版本记录</summary>
       {history && <History key={history} id={history} />}

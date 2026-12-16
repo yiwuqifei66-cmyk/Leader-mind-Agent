@@ -78,3 +78,12 @@ W1 把审核员主动选段与批量扫描分开。多份共享原文经分项�
 - **气泡仍露出内部切片名、权威手册未归类或角色 Tab 异常**：查 [canonical-knowledge.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/canonical-knowledge.ts)、[run-service.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/run-service.ts)、[ReferenceDrawer.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/ReferenceDrawer.tsx) 与 [KnowledgeWorkspace.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/KnowledgeWorkspace.tsx)（确认目标库已运行 `npm run knowledge:build-canonical`）。
 - **多轮追问失忆/误串题、长试卷 502 校验失败或历史被挤空**：查 [context.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/context.ts)（六级回溯优先级与 `continuation`）、[dialogue.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/dialogue.ts)（两阶段 8 轮 / 8,000 字历史预算与 40 段上限）、[loop.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/loop.ts)（`reasoningEffort: 'low'`、`businessLookupRequired` 与 `loop:paragraphs_limit`）及 [workbench-store.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/workbench-store.ts)（`LIMIT 12`）。
 - **联网开关置灰、外部参考未返回/降级或外链未展示**：查 [web-search.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/web-search.ts)（`loadWorkbenchWebSearch`、`tool_search>=1` 校验、12s 超时与 15 分钟缓存）、[loop.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/loop.ts)（`internalFirst` 先内后外硬锁、`publicKeywords` 脱敏校验、`webSourceIds`）、[run-service.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/run-service.ts)（60s 超时与 `webSources` 复核）及 [ExchangeView.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/ExchangeView.tsx)（`webOnly`「仅网络参考」徽标与独立外链区）。
+
+## W2 场景维护
+
+资料事件与巡检进入 SQLite 单并发队列，直接依赖和同范围语义候选分别判定，保留人工修改，差异由原审核员核对。沿用 W1 问答回退。
+
+- 同一 KnowledgeStore 实例通过 onChange 异步通知，其他导入进程写入 knowledge_change_events。维护关闭时仍记录共享制度导入与撤回事件，不执行后台模型任务。启动恢复中断任务，默认每 2 秒读取新增事件，每 60 秒巡检，自动消费每批最多 10 条事件。
+- wiki-maintenance.ts 按 wiki_sources 和当前发布版本反查，wiki_maintenance_doc_state 与 wiki_maintenance_meta 保留快照、进度，wiki_maintenance_tasks 记录去重任务。每份新增资料自动分析至多 20 个同范围候选页，超出部分提示人工核实。已有问答运行时暂缓新批次。单进程串行，模型等待上限 30 秒，临时错误最多尝试两次。
+- wiki-maintenance-validation.ts 校验模型输出，wiki-maintenance-body.ts 保留可沿用的人工条目与待核实备注。写入和批准时沿用 W1 原文校验。WikiMaintenancePanel.tsx 和 WikiReview.tsx 展示任务及变更。
+- 手动巡检只处理首批事件和有限的补漏工作，余下工作异步继续。补漏仍需比对文档状态，尚未完成大规模负载验证。

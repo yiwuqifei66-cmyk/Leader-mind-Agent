@@ -20,6 +20,7 @@ import { documentLimit, PersonalKnowledge } from './personal-knowledge.js'
 import { PersonalMemory, type MemoryExtractor } from './personal-memory.js'
 import { RunService } from './run-service.js'
 import { WikiStore } from './wiki-store.js'
+import { WikiMaintenanceService, type WikiMaintenanceOptions } from './wiki-maintenance.js'
 import { registerWikiRoutes } from './wiki-routes.js'
 import { wikiContext } from './wiki-query.js'
 import type { WebSearchProvider } from './web-search.js'
@@ -98,6 +99,8 @@ function authorizedAgent(header: string | undefined, token: string): boolean {
 
 export interface AppOptions {
   wikiEnabled?: boolean
+  wikiMaintenanceEnabled?: boolean
+  wikiMaintenanceOptions?: Omit<WikiMaintenanceOptions, 'enabled'>
   wikiReviewerIds?: readonly string[]
   db?: DatabaseSync
   agent?: AgentAdapter
@@ -262,6 +265,17 @@ export function createApp(options: AppOptions = {}) {
   const scripts = new LeaderScripts(db, localKnowledge, models.resolve().client)
   const memory = new PersonalMemory(db, options.memoryExtractor
     ?? ((input) => extractPersonalMemory({ ...input, model: models.resolve().client })))
+  const wikiMaintenanceEnabled = wikiEnabled
+    && (options.wikiMaintenanceEnabled ?? process.env.WORKBENCH_WIKI_MAINTENANCE_ENABLED === 'true')
+  const wikiMaintenance = wiki
+    ? new WikiMaintenanceService(db, wiki, localKnowledge, () => models.resolve().client, {
+        enabled: wikiMaintenanceEnabled,
+        ...options.wikiMaintenanceOptions,
+      })
+    : undefined
+  if (wikiMaintenance) {
+    localKnowledge.onChange(() => wikiMaintenance.notifyChange())
+  }
   const runs = new RunService(store, knowledge, memory, {
     wiki: wiki ? context => wikiContext(wiki, localKnowledge, context) : undefined,
     agent: options.agent,
@@ -321,6 +335,7 @@ export function createApp(options: AppOptions = {}) {
     store.recoverInterruptedRuns()
     personalKnowledge.recover()
     memory.recover()
+    wikiMaintenance?.recover()
   })
   app.addHook('onRequest', async (request, reply) => {
     reply.header('Cache-Control', 'no-store')
@@ -330,7 +345,7 @@ export function createApp(options: AppOptions = {}) {
   })
   app.addHook('preClose', async () => {
     for (const close of openStreams.keys()) close()
-    await Promise.all([runs.stop(), memory.stop()])
+    await Promise.all([runs.stop(), memory.stop(), wikiMaintenance?.stop() ?? Promise.resolve()])
   })
   if (!options.db) app.addHook('onClose', async () => db.close())
   if (team) app.addHook('onClose', async () => team.close())
@@ -366,7 +381,7 @@ export function createApp(options: AppOptions = {}) {
 
   app.get('/api/health', () => ({ ok: true }))
   registerWikiRoutes(app, {
-    db, wiki, knowledge: localKnowledge, model: models.resolve().client,
+    db, wiki, maintenance: wikiMaintenance, knowledge: localKnowledge, model: models.resolve().client,
     accountId: request => requireAccount(request).user.id,
     reviewers: new Set(options.wikiReviewerIds ?? (process.env.WORKBENCH_WIKI_REVIEWER_IDS ?? '')
       .split(',').map(id => id.trim()).filter(Boolean)),

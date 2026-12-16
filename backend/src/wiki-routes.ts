@@ -4,12 +4,21 @@ import type { ModelClient } from './agent/model-client.js'
 import { RequestError } from './contracts.js'
 import type { KnowledgeStore } from './knowledge.js'
 import { scanWiki, suggestWiki, wikiIssues } from './wiki-ingest.js'
-import { createScenarioDraft, isStructuredScenarioId, searchScenarioSources, suggestStructuredScenario } from './wiki-scenario.js'
-import type { WikiStore } from './wiki-store.js'
+import type { MaintenanceSnapshot, WikiMaintenanceService } from './wiki-maintenance.js'
+import {
+  createScenarioDraft,
+  isStructuredScenarioId,
+  resolveEligibleScenarioSources,
+  searchScenarioSources,
+  suggestStructuredScenario,
+  validateStructuredScenarioPage,
+} from './wiki-scenario.js'
+import type { WikiPage, WikiStore } from './wiki-store.js'
 
 type Options = {
   db: DatabaseSync
   wiki?: WikiStore
+  maintenance?: WikiMaintenanceService
   knowledge: KnowledgeStore
   model?: ModelClient
   reviewers: ReadonlySet<string>
@@ -25,7 +34,7 @@ function numberField(body: unknown, key: string) {
 }
 
 export function registerWikiRoutes(app: FastifyInstance, options: Options) {
-  const { wiki, db, accountId, reviewers, knowledge, model } = options
+  const { wiki, maintenance, db, accountId, reviewers, knowledge, model } = options
   app.get('/api/wiki/access', request => ({ canReview: !!wiki && reviewers.has(accountId(request)) }))
   if (!wiki) return
 
@@ -46,8 +55,31 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
 
   app.get('/api/wiki', request => {
     reviewer(request)
-    return { pages: wiki.pages(), drafts: wiki.drafts(), issues: wikiIssues(db, wiki),
-      logs: wiki.logs().slice(0, 50), modelAvailable: !!model }
+    const maintenanceSnapshot: MaintenanceSnapshot = maintenance
+      ? maintenance.snapshot()
+      : {
+          enabled: false,
+          running: false,
+          activeTaskId: null,
+          counts: { pending: 0, running: 0, done: 0, failed: 0, manualRequired: 0 },
+          tasks: [],
+        }
+    return {
+      pages: wiki.pages(),
+      drafts: wiki.drafts(),
+      issues: wikiIssues(db, wiki),
+      logs: wiki.logs().slice(0, 50),
+      modelAvailable: !!model,
+      maintenance: maintenanceSnapshot,
+    }
+  })
+
+  app.post('/api/wiki/maintenance/scan', request => {
+    reviewer(request)
+    if (!maintenance || !maintenance.enabled) {
+      throw new RequestError(409, 'WIKI_MAINTENANCE_DISABLED', 'Wiki 自动维护未启用。')
+    }
+    return maintenance.scan()
   })
 
   app.get<{ Params: { id: string } }>('/api/wiki/pages/:id/history', request => {
@@ -98,6 +130,52 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
       throw new RequestError(409, 'WIKI_CHANGED', '页面或来源已变化，请重新扫描。')
     }
     const { version, stale, ...content } = page
+    return wiki.propose(content, actor)
+  })
+
+  app.post<{ Params: { id: string } }>('/api/wiki/pages/:id/restore', request => {
+    const actor = reviewer(request)
+    const version = numberField(request.body, 'version')
+    const targetVersion = numberField(request.body, 'targetVersion')
+    if (targetVersion === version) {
+      throw new RequestError(400, 'INVALID_INPUT', '目标历史版本不能与当前版本相同。')
+    }
+    const page = wiki.pages().find(item => item.id === request.params.id)
+    if (!page || page.version !== version) {
+      throw new RequestError(409, 'WIKI_CHANGED', '页面当前版本已变化，请刷新后重试。')
+    }
+    if (!isStructuredScenarioId(page.id) || page.kind !== 'scenario') {
+      throw new RequestError(400, 'WIKI_RESTORE_UNSUPPORTED', '仅支持对已发布的结构化场景页创建历史回退草稿。')
+    }
+    const target = wiki.history(page.id).find(item => item.version === targetVersion)
+    if (!target) {
+      throw new RequestError(404, 'NOT_FOUND', '找不到指定的历史版本。')
+    }
+    if (target.kind !== 'scenario') {
+      throw new RequestError(400, 'WIKI_RESTORE_UNSUPPORTED', '目标历史版本不是结构化场景页，不支持创建回退草稿。')
+    }
+    const content: WikiPage = {
+      id: target.id,
+      title: target.title,
+      kind: target.kind,
+      body: target.body,
+      aliases: [...target.aliases],
+      links: [...target.links],
+      sources: target.sources.map(source => ({ ...source })),
+    }
+    try {
+      resolveEligibleScenarioSources(db, content.sources)
+      validateStructuredScenarioPage(db, content)
+    } catch (error) {
+      if (error instanceof RequestError && (error.code === 'WIKI_SOURCE_INVALID' || error.statusCode === 409)) {
+        throw new RequestError(409, 'WIKI_SOURCE_INVALID', '目标历史版本引用的原文已失效或变更，无法创建回退草稿。')
+      }
+      throw new RequestError(
+        409,
+        'WIKI_SOURCE_INVALID',
+        error instanceof Error ? error.message : '目标历史版本证据校验未通过，无法创建回退草稿。',
+      )
+    }
     return wiki.propose(content, actor)
   })
 

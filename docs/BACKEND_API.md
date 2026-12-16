@@ -315,3 +315,12 @@ status: sample
 - **气泡引用扩展**：当命中切片已绑定生效权威手册时，`Citation` 附带 `canonicalDocumentId`、`canonicalTitle`、`canonicalTopic`、`canonicalSection`、`canonicalDownloadable` 与 `canonicalFileName`（底层 `documentId / version / passageId` 保留用于 `run_references` 核验与历史回查）。
 - **原文预览扩展**：`GET /api/knowledge/:id/preview` 通过既有 `canPreview` 校验后，如命中绑定权威手册，附加 `canonical`（含 `sections`、`matchedSection`、`downloadable` 与 `attachedFile`），允许所有登录用户在对话气泡内阅读并下载自己合法引用到的权威手册；权威手册撤回时自动降级返回原片段。
 - **原件与下载扩展**：`GET /api/knowledge/:documentId/download` 与 `POST/DELETE /api/knowledge/documents/:documentId/file` 均支持传入 `canonical_documents.id`（下载全员可用，写操作限 `leader`）。
+
+## Wiki 增量维护（W2 本地）
+
+沿用 Wiki 审核员权限。GET /api/wiki 增加 maintenance，POST /api/wiki/maintenance/scan 请求补扫，POST /api/wiki/pages/:id/restore 提交 version、targetVersion 创建待审稿。
+
+- maintenance 提供 enabled、running、activeTaskId、counts 和 tasks。任务 kind 为 source_revision 或 related_suggestion，status 为 pending、running、done、failed 或 manual_required。核对 reason、affectedSources、conflicts 和 draftId。done 仅表示处理结束。
+- scan 返回 enqueued、coalesced、skipped 和 pendingCount。关闭维护返回 409。restore 在总开关内独立可用，仅限 W1 已发布结构化场景，version 为当前版本，targetVersion 为目标历史版本，成功返回待审核草稿。非审核员 403，版本格式非法 400，历史不存在 404，版本冲突或原文失效 409。
+
+手动巡检的计数仅反映当前批次。后续批次查看 maintenance.running 和 counts。
