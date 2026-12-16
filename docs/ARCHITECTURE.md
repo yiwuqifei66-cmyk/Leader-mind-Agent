@@ -87,3 +87,5 @@ W1 把审核员主动选段与批量扫描分开。多份共享原文经分项�
 - wiki-maintenance.ts 按 wiki_sources 和当前发布版本反查，wiki_maintenance_doc_state 与 wiki_maintenance_meta 保留快照、进度，wiki_maintenance_tasks 记录去重任务。每份新增资料自动分析至多 20 个同范围候选页，超出部分提示人工核实。已有问答运行时暂缓新批次。单进程串行，模型等待上限 30 秒，临时错误最多尝试两次。
 - wiki-maintenance-validation.ts 校验模型输出，wiki-maintenance-body.ts 保留可沿用的人工条目与待核实备注。写入和批准时沿用 W1 原文校验。WikiMaintenancePanel.tsx 和 WikiReview.tsx 展示任务及变更。
 - 手动巡检只处理首批事件和有限的补漏工作，余下工作异步继续。补漏仍需比对文档状态，尚未完成大规模负载验证。
+
+W2 关联判断只报告冲突且未选中新增条目时，单独验证新旧来源编号与返回时的有效性。在人工提醒中允许将可映射的页面编号 S 转回已有来源 U。提醒保留未核验标识与原文定位，不生成草稿。草稿校验仍只接受约定的候选和来源编号。

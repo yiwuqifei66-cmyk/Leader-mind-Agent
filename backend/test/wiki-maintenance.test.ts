@@ -2528,3 +2528,223 @@ test('Performance: manual scan bounds large event backlog and bulk missing docs 
   `).get() as { count: number }).count)
   assert.equal(recordedChatDocs, 4)
 })
+
+
+test('Regression: related conflict-only output with C1/U2/S2 and no selections routes to manual_required with labeled conflict notice and no draft or publication', async t => {
+  const ctx = await setup(t, {
+    maxAttempts: 1,
+    model: baseScenarioModel(input => {
+      if (input.task === 'related_document_suggestion') {
+        return {
+          relevant: true,
+          reason: '新增规定与现有学费含测评费条款冲突，需人工核对。',
+          selectedCandidates: [],
+          addedVerifiedItems: [],
+          addedExceptions: [],
+          conflicts: [
+            { description: '测评费口径相互冲突', sources: ['C1', 'U2', 'S2'] },
+          ],
+          unknowns: [],
+        }
+      }
+      throw new Error('Unexpected task: ' + String(input.task))
+    }),
+  })
+  const pageId = await createAndApproveBaseScenario(ctx)
+
+  await ctx.api('/maintenance/scan', {})
+  await waitForMaintenanceIdle(ctx.getWiki)
+
+  ctx.knowledge.importMarkdown(policyMarkdown({
+    id: 'w2-doc-conflict',
+    version: '1',
+    title: '线上班口语测评单项收费补充规定',
+    scope: ONLINE_SCOPE,
+    sections: [
+      {
+        heading: '测评附加费',
+        text: '线上班口语测评不包含在每学期 1,200 元学费内，学员每次参加口语测评须另行缴纳 150 元测评服务费。',
+      },
+    ],
+  }))
+
+  const scanRes = await ctx.api('/maintenance/scan', {})
+  assert.equal(scanRes.statusCode, 200, scanRes.body)
+  const after = await waitForMaintenanceIdle(ctx.getWiki)
+
+  const task = after.maintenance.tasks.find(
+    item => item.kind === 'related_suggestion' && item.triggerDocumentId === 'w2-doc-conflict',
+  )
+  assert.ok(task, 'Expected related_suggestion task for w2-doc-conflict')
+  assert.equal(task.status, 'manual_required')
+  assert.equal(task.draftId, null)
+  assert.equal(after.drafts.length, 0)
+
+  const published = after.pages.find(p => p.id === pageId)
+  assert.ok(published)
+  assert.equal(published.version, 1)
+  assert.equal(published.stale, false)
+  const wikiStore = new WikiStore(ctx.db)
+  assert.equal(wikiStore.history(pageId).length, 1)
+
+  assert.equal(task.conflicts.length, 1)
+  const notice = task.conflicts[0]!
+  assert.ok(notice.includes('未核验冲突'))
+  assert.ok(notice.includes('测评费口径相互冲突'))
+  assert.ok(notice.includes('C1（w2-doc-conflict@1#p1）'))
+  assert.ok(notice.includes('U2（w2-doc-b@1#p1）'))
+  assert.ok(!notice.includes('S2'))
+  assert.ok(task.affectedSources.some(
+    s => s.documentId === 'w2-doc-conflict' && s.version === '1' && s.passageId === 'p1',
+  ))
+})
+
+test('Regression: related conflict-only rejects invalid refs, keeps strict draft S-alias rejection, and skips post-await invalidated candidates', async t => {
+  let enteredPostAwait!: () => void
+  const postAwaitEntered = new Promise<void>(resolve => {
+    enteredPostAwait = resolve
+  })
+  let releasePostAwait!: () => void
+  const postAwaitGate = new Promise<void>(resolve => {
+    releasePostAwait = resolve
+  })
+
+  const ctx = await setup(t, {
+    maxAttempts: 1,
+    model: baseScenarioModel(async input => {
+      if (input.task !== 'related_document_suggestion') {
+        throw new Error('Unexpected task: ' + String(input.task))
+      }
+      const docId = (input.newDocument as { documentId: string }).documentId
+      if (docId === 'w2-doc-bad-c') {
+        return {
+          relevant: true,
+          reason: '存在冲突',
+          selectedCandidates: [],
+          addedVerifiedItems: [],
+          addedExceptions: [],
+          conflicts: [{ description: '引用不存在的候选编号', sources: ['C9', 'U2'] }],
+          unknowns: [],
+        }
+      }
+      if (docId === 'w2-doc-bad-s') {
+        return {
+          relevant: true,
+          reason: '存在冲突',
+          selectedCandidates: [],
+          addedVerifiedItems: [],
+          addedExceptions: [],
+          conflicts: [{ description: '引用越界的 S 别名', sources: ['C1', 'U2', 'S9'] }],
+          unknowns: [],
+        }
+      }
+      if (docId === 'w2-doc-missing-u') {
+        return {
+          relevant: true,
+          reason: '存在冲突',
+          selectedCandidates: [],
+          addedVerifiedItems: [],
+          addedExceptions: [],
+          conflicts: [{ description: '缺少现有来源编号', sources: ['C1'] }],
+          unknowns: [],
+        }
+      }
+      if (docId === 'w2-doc-draft-s-alias') {
+        return {
+          relevant: true,
+          reason: '草稿路径不得接受 S 别名',
+          selectedCandidates: ['C1'],
+          addedVerifiedItems: [
+            { candidateId: 'C1', statement: '另收 150 元测评服务费', quote: '另行缴纳 150 元测评服务费' },
+          ],
+          addedExceptions: [],
+          conflicts: [{ description: '测评费口径相互冲突', sources: ['C1', 'U2', 'S2'] }],
+          unknowns: [],
+        }
+      }
+      if (docId === 'w2-doc-conflict-withdrawn') {
+        enteredPostAwait()
+        await postAwaitGate
+        return {
+          relevant: true,
+          reason: '等待期间候选已撤回',
+          selectedCandidates: [],
+          addedVerifiedItems: [],
+          addedExceptions: [],
+          conflicts: [{ description: '不应保留已撤回文档的冲突提醒', sources: ['C1', 'U2', 'S2'] }],
+          unknowns: [],
+        }
+      }
+      throw new Error('Unexpected related doc: ' + docId)
+    }),
+  })
+  const pageId = await createAndApproveBaseScenario(ctx)
+
+  await ctx.api('/maintenance/scan', {})
+  await waitForMaintenanceIdle(ctx.getWiki)
+
+  const invalidDocs = [
+    'w2-doc-bad-c',
+    'w2-doc-bad-s',
+    'w2-doc-missing-u',
+    'w2-doc-draft-s-alias',
+  ] as const
+
+  for (const docId of invalidDocs) {
+    ctx.knowledge.importMarkdown(policyMarkdown({
+      id: docId,
+      version: '1',
+      title: `冲突校验回归 ${docId}`,
+      scope: ONLINE_SCOPE,
+      sections: [
+        {
+          heading: '测评附加费',
+          text: '线上班口语测评须另行缴纳 150 元测评服务费。',
+        },
+      ],
+    }))
+    await ctx.api('/maintenance/scan', {})
+    const after = await waitForMaintenanceIdle(ctx.getWiki)
+    const task = after.maintenance.tasks.find(
+      item => item.kind === 'related_suggestion' && item.triggerDocumentId === docId,
+    )
+    assert.ok(task, `Expected task for ${docId}`)
+    assert.equal(task.status, 'failed', `${docId} should be rejected as failed`)
+    assert.equal(task.draftId, null)
+    assert.equal(after.drafts.length, 0)
+  }
+
+  // Post-await eligibility check: candidate withdrawn while model call is in flight
+  ctx.knowledge.importMarkdown(policyMarkdown({
+    id: 'w2-doc-conflict-withdrawn',
+    version: '1',
+    title: '待撤回冲突文档',
+    scope: ONLINE_SCOPE,
+    sections: [
+      {
+        heading: '测评附加费',
+        text: '线上班口语测评须另行缴纳 150 元测评服务费。',
+      },
+    ],
+  }))
+  await ctx.api('/maintenance/scan', {})
+  await postAwaitEntered
+  assert.equal(ctx.knowledge.withdraw('w2-doc-conflict-withdrawn', '1'), true)
+  releasePostAwait()
+
+  const afterWithdrawn = await waitForMaintenanceIdle(ctx.getWiki)
+  const withdrawnTask = afterWithdrawn.maintenance.tasks.find(
+    item => item.kind === 'related_suggestion' && item.triggerDocumentId === 'w2-doc-conflict-withdrawn',
+  )
+  assert.ok(withdrawnTask)
+  assert.equal(withdrawnTask.status, 'done')
+  assert.equal(withdrawnTask.draftId, null)
+  assert.deepEqual(withdrawnTask.conflicts, [])
+  assert.equal(afterWithdrawn.drafts.length, 0)
+
+  const published = afterWithdrawn.pages.find(p => p.id === pageId)
+  assert.ok(published)
+  assert.equal(published.version, 1)
+  assert.equal(published.stale, false)
+  assert.equal(new WikiStore(ctx.db).history(pageId).length, 1)
+})

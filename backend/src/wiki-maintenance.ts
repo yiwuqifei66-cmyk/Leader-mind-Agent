@@ -1580,6 +1580,114 @@ export class WikiMaintenanceService {
       this.finishTask(task.id, 'done', parsed.reason || '模型判断新增资料与当前场景无直接语义关联。')
       return
     }
+    if (parsed.manualConflictOnly) {
+      if (signal.aborted || this.stopped) {
+        throw signal.reason ?? new Error('maintenance aborted')
+      }
+      const latestPage = this.loadPublishedScenarioById(page.id)
+      if (!latestPage || latestPage.version !== page.version) {
+        this.finishTask(task.id, 'done', '生成期间页面已发布新版本或撤回，已跳过冲突提醒。')
+        return
+      }
+      if (latestPage.sources.some(s => s.documentId === activeDoc.documentId)) {
+        this.finishTask(task.id, 'done', '生成期间该资料已纳入页面现有引用，已跳过冲突提醒。')
+        return
+      }
+      if (latestPage.sources.some(s => !this.isSourceCurrentReviewedPolicy(s))) {
+        this.finishTask(task.id, 'done', '生成期间页面已失效，已跳过新增资料冲突提醒。')
+        return
+      }
+      if (this.wiki.findDraftOrHistoryState(page.id).kind === 'pending') {
+        this.finishTask(task.id, 'manual_required', '生成期间该页面出现了待审核草稿，已取消自动处理以免覆盖。')
+        return
+      }
+      let verifiedExisting: { resolved: EligibleScenarioSource[]; scopeKey: string; scopeLabel: string }
+      try {
+        verifiedExisting = resolveEligibleScenarioSources(this.db, latestPage.sources)
+      } catch {
+        this.finishTask(task.id, 'done', '生成期间页面现有来源已失效，已跳过新增资料冲突提醒。')
+        return
+      }
+      if (
+        verifiedExisting.scopeKey !== existingResolved.scopeKey
+        || !sourcesSnapshotEqual(existingResolved.resolved, verifiedExisting.resolved)
+      ) {
+        this.finishTask(task.id, 'done', '生成期间页面现有来源内容或范围已变更，已跳过新增资料冲突提醒。')
+        return
+      }
+      const currentDoc = this.loadCurrentSharedPolicyDoc(activeDoc.documentId)
+      if (
+        !currentDoc
+        || currentDoc.withdrawn !== 0
+        || currentDoc.status !== 'reviewed'
+        || currentDoc.version !== activeDoc.version
+      ) {
+        this.finishTask(task.id, 'done', '生成期间新增资料已更新或撤回，已跳过旧版本冲突提醒。')
+        if (currentDoc && currentDoc.withdrawn === 0 && currentDoc.version !== activeDoc.version) {
+          this.reconcilePending = true
+        }
+        return
+      }
+      const currentDocScopeKey = canonicalScopeKey(currentDoc.scopeJson ? decodeScope(currentDoc.scopeJson) : undefined)
+      if (!currentDocScopeKey || currentDocScopeKey !== verifiedExisting.scopeKey) {
+        this.finishTask(task.id, 'done', '生成期间新增资料适用范围已变更，已跳过冲突提醒。')
+        return
+      }
+      const referencedCandidateIds = [...new Set(
+        parsed.conflicts.flatMap(conflict => conflict.sources.filter(ref => candidateMap.has(ref))),
+      )]
+      const referencedCandidates = referencedCandidateIds.map(id => candidateMap.get(id)!)
+      if (!referencedCandidates.length) {
+        throw new InvalidModelOutputError('模型返回的冲突未引用有效的新增候选片段，未写入草稿。')
+      }
+      const currentDocPassages = this.loadUsableDocumentPassages(activeDoc.documentId, activeDoc.version)
+      const currentCandidateByPassage = new Map(currentDocPassages.map(p => [p.passageId, p]))
+      const verifiedCandidates: EligibleScenarioSource[] = []
+      for (const candidate of referencedCandidates) {
+        const latestCandidate = currentCandidateByPassage.get(candidate.passageId)
+        if (!latestCandidate || canonicalScopeKey(latestCandidate.scope) !== verifiedExisting.scopeKey) {
+          this.finishTask(task.id, 'done', '生成期间新增资料候选片段已失效或范围变更，已跳过冲突提醒。')
+          return
+        }
+        verifiedCandidates.push(latestCandidate)
+      }
+      if (!sourcesSnapshotEqual(referencedCandidates, verifiedCandidates)) {
+        this.finishTask(task.id, 'done', '生成期间新增资料候选片段内容已变更，已跳过冲突提醒。')
+        return
+      }
+
+      const manualConflicts = [
+        ...parsed.conflicts.map(conflict => {
+          const refLabels = conflict.sources.map(ref => {
+            const cand = candidateMap.get(ref)
+            if (cand) return `${ref}（${cand.documentId}@${cand.version}#${cand.passageId}）`
+            const match = /^U([1-9]\d*)$/u.exec(ref)
+            const existing = match ? verifiedExisting.resolved[Number(match[1]) - 1] : undefined
+            if (existing) return `${ref}（${existing.documentId}@${existing.version}#${existing.passageId}）`
+            return ref
+          })
+          return `【模型提示·未核验冲突】${conflict.description}（涉及：${refLabels.join('、')}）`
+        }),
+        ...parsed.unknowns.map(unknown => `【模型提示·未核验待确认】${unknown}`),
+      ]
+      this.finishTask(
+        task.id,
+        'manual_required',
+        parsed.reason || '模型提示新增资料与现有场景页可能存在冲突（未生成草稿），请人工核对。',
+        {
+          conflicts: manualConflicts,
+          affectedSources: verifiedCandidates.map(src => ({
+            documentId: src.documentId,
+            version: src.version,
+            passageId: src.passageId,
+            title: src.title,
+            section: src.section,
+            changeType: 'added',
+          })),
+        },
+      )
+      return
+    }
     if (
       !parsed.selectedCandidates.length
       || (!parsed.addedVerifiedItems.length && !parsed.addedExceptions.length && !parsed.conflicts.length)
