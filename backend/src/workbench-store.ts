@@ -6,6 +6,7 @@ import type {
   FeedbackItem, PassageKey, Run, RunTraceStep, Submission, TracePhase,
 } from './contracts.js'
 import { writeTransaction } from './database.js'
+import { recordCompletedRunGap, removeConversationGapContributions } from './wiki-gaps.js'
 
 type Row = {
   id: string; conversation_id: string; message_id: string; status: Run['status']; sequence: number;
@@ -212,6 +213,7 @@ export class WorkbenchStore {
   deleteConversation(sessionId: string, id: string, cleanupMemory?: () => void): void {
     this.transaction(() => {
       this.requireConversation(sessionId, id)
+      removeConversationGapContributions(this.db, id)
       this.db.prepare('DELETE FROM run_references WHERE run_id IN (SELECT id FROM runs WHERE conversation_id = ?)').run(id)
       this.db.prepare('UPDATE runs SET retry_of = NULL WHERE conversation_id = ?').run(id)
       this.db.prepare('DELETE FROM runs WHERE conversation_id = ?').run(id)
@@ -425,15 +427,23 @@ export class WorkbenchStore {
   }
 
   complete(id: string, answer: Answer, referenceIds: string[]): Run {
-    return this.transaction(() => {
+    const completed = this.transaction(() => {
       const updated = this.db.prepare(`UPDATE runs SET status = 'completed', sequence = sequence + 1, answer_id = ?, answer = ?
         WHERE id = ? AND status = 'running'`).run(answer.id, JSON.stringify(answer), id)
       if (updated.changes) {
         const publish = this.db.prepare('UPDATE run_references SET published = 1 WHERE run_id = ? AND id = ?')
         for (const ref of referenceIds) publish.run(id, ref)
       }
-      return this.run(id)
+      return { run: this.run(id), changed: Boolean(updated.changes) }
     })
+    if (completed.changed) {
+      try {
+        recordCompletedRunGap(this.db, completed.run, answer)
+      } catch {
+        // Passive gap capture must never break or delay an answer.
+      }
+    }
+    return completed.run
   }
 
   fail(id: string, error: ApiError): Run {

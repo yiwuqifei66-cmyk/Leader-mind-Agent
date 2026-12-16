@@ -660,84 +660,96 @@ export class WikiStore {
   propose(page: WikiPage, actor: string): WikiDraft {
     const validActor = validateActor(actor);
     const validPage = normalizeAndValidatePage(page);
+
+    return writeTransaction(this.db, () => this.proposeValidatedInTransaction(validPage, validActor));
+  }
+
+  proposeInTransaction(page: WikiPage, actor: string): WikiDraft {
+    if (!this.db.isTransaction) {
+      throw new Error('WikiStore.proposeInTransaction requires an active SQLite transaction');
+    }
+    const validActor = validateActor(actor);
+    const validPage = normalizeAndValidatePage(page);
+    return this.proposeValidatedInTransaction(validPage, validActor);
+  }
+
+  private proposeValidatedInTransaction(validPage: WikiPage, validActor: string): WikiDraft {
     const canonical = canonicalizePage(validPage);
 
-    return writeTransaction(this.db, () => {
-      this.assertValidSources(validPage.sources);
-      if (isStructuredScenarioId(validPage.id)) {
-        validateStructuredScenarioPage(this.db, validPage);
+    this.assertValidSources(validPage.sources);
+    if (isStructuredScenarioId(validPage.id)) {
+      validateStructuredScenarioPage(this.db, validPage);
+    }
+
+    const pending = this.db
+      .prepare(
+        `
+        SELECT id, page_id, status, base_version, revision, payload_json, canonical_json
+        FROM wiki_change_requests
+        WHERE page_id = ? AND status = 'pending'
+        LIMIT 1
+        `,
+      )
+      .get(validPage.id) as unknown as WikiChangeRequestRow | undefined;
+
+    if (pending) {
+      if (pending.canonical_json === canonical) {
+        return {
+          id: pending.id,
+          page: JSON.parse(pending.payload_json) as WikiPage,
+          baseVersion: pending.base_version,
+          revision: pending.revision,
+        };
       }
+      throw new RequestError(
+        409,
+        'PENDING_DRAFT_EXISTS',
+        '该页面已存在不同的待审核草稿，请先编辑或处理现有草稿。',
+      );
+    }
 
-      const pending = this.db
-        .prepare(
-          `
-          SELECT id, page_id, status, base_version, revision, payload_json, canonical_json
-          FROM wiki_change_requests
-          WHERE page_id = ? AND status = 'pending'
-          LIMIT 1
-          `,
-        )
-        .get(validPage.id) as unknown as WikiChangeRequestRow | undefined;
+    const pageRow = this.db
+      .prepare(
+        `SELECT page_id, current_version, latest_version, updated_at FROM wiki_pages WHERE page_id = ?`,
+      )
+      .get(validPage.id) as unknown as WikiPageRow | undefined;
 
-      if (pending) {
-        if (pending.canonical_json === canonical) {
-          return {
-            id: pending.id,
-            page: JSON.parse(pending.payload_json) as WikiPage,
-            baseVersion: pending.base_version,
-            revision: pending.revision,
-          };
-        }
-        throw new RequestError(
-          409,
-          'PENDING_DRAFT_EXISTS',
-          '该页面已存在不同的待审核草稿，请先编辑或处理现有草稿。',
-        );
-      }
+    const baseVersion = pageRow?.current_version ?? 0;
+    const draftId = randomUUID();
+    const revision = 1;
+    const now = new Date().toISOString();
 
-      const pageRow = this.db
-        .prepare(
-          `SELECT page_id, current_version, latest_version, updated_at FROM wiki_pages WHERE page_id = ?`,
-        )
-        .get(validPage.id) as unknown as WikiPageRow | undefined;
-
-      const baseVersion = pageRow?.current_version ?? 0;
-      const draftId = randomUUID();
-      const revision = 1;
-      const now = new Date().toISOString();
-
-      this.db
-        .prepare(
-          `
-          INSERT INTO wiki_change_requests (
-            id, page_id, status, base_version, revision,
-            payload_json, canonical_json,
-            created_by, updated_by, created_at, updated_at
-          ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)
-          `,
-        )
-        .run(
-          draftId,
-          validPage.id,
-          baseVersion,
-          revision,
-          canonical,
-          canonical,
-          validActor,
-          validActor,
-          now,
-          now,
-        );
-
-      this.recordLog('propose', validActor, validPage.id, now);
-
-      return {
-        id: draftId,
-        page: validPage,
+    this.db
+      .prepare(
+        `
+        INSERT INTO wiki_change_requests (
+          id, page_id, status, base_version, revision,
+          payload_json, canonical_json,
+          created_by, updated_by, created_at, updated_at
+        ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+      )
+      .run(
+        draftId,
+        validPage.id,
         baseVersion,
         revision,
-      };
-    });
+        canonical,
+        canonical,
+        validActor,
+        validActor,
+        now,
+        now,
+      );
+
+    this.recordLog('propose', validActor, validPage.id, now);
+
+    return {
+      id: draftId,
+      page: validPage,
+      baseVersion,
+      revision,
+    };
   }
 
   edit(draftId: string, revision: number, page: WikiPage, actor: string): WikiDraft {

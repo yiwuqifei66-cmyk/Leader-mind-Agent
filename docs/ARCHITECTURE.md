@@ -89,3 +89,10 @@ W1 把审核员主动选段与批量扫描分开。多份共享原文经分项�
 - 手动巡检只处理首批事件和有限的补漏工作，余下工作异步继续。补漏仍需比对文档状态，尚未完成大规模负载验证。
 
 W2 关联判断只报告冲突且未选中新增条目时，单独验证新旧来源编号与返回时的有效性。在人工提醒中允许将可映射的页面编号 S 转回已有来源 U。提醒保留未核验标识与原文定位，不生成草稿。草稿校验仍只接受约定的候选和来源编号。
+
+## W3 知识组织与被动缺口
+
+- app.ts 组合 WikiCatalogService 和 WikiGapStore，wiki-routes.ts 校验审核员身份。WikiReview 按服务端返回的 organizationEnabled 展示 WikiCatalogPanel 和 WikiGapPanel。
+- wiki-catalog-service.ts 消费独立的资料变更进度，与 W2 通过 wiki-bg-slot.ts 串行使用后台模型。已有聊天优先。增量任务每批最多 10 份变更，每组最多 6 段，单轮最多 10 次调用，含重试。每次默认超时 30 秒，临时错误最多重试一次。
+- wiki-catalog-store.ts 管理节点、成员、建议和独立关系表。审核按版本提交，建稿调用 WikiStore 的事务内方法。目录关系不写入问答使用的 wiki_links。
+- workbench-store.ts 在问答完成和删除时联动 wiki-gaps.ts。按受控类别统计，删除关联贡献后重算。此路径无需调用模型。

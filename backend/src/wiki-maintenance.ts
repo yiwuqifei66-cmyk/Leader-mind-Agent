@@ -32,6 +32,7 @@ import {
   type StructuredScenarioItem,
 } from './wiki-scenario.js'
 import type { WikiPage, WikiSource, WikiStore } from './wiki-store.js'
+import type { WikiBackgroundSlot } from './wiki-bg-slot.js'
 
 export type MaintenanceTaskStatus = 'pending' | 'running' | 'done' | 'failed' | 'manual_required'
 export type MaintenanceTaskKind = 'source_revision' | 'related_suggestion'
@@ -95,6 +96,7 @@ export type WikiMaintenanceOptions = {
   maxEventBatchSize?: number
   maxCandidatesPerDoc?: number
   maxAttempts?: number
+  slot?: WikiBackgroundSlot
 }
 
 type TaskRow = {
@@ -247,6 +249,9 @@ export class WikiMaintenanceService {
   private readonly maxEventBatchSize: number
   private readonly maxCandidatesPerDoc: number
   private readonly maxAttempts: number
+  private readonly slot?: WikiBackgroundSlot
+  private unsubscribeSlotIdle?: () => void
+  private waitingForSlot = false
   private taskLoop?: Promise<void>
   private wakeTimer?: ReturnType<typeof setTimeout>
   private pollTimer?: ReturnType<typeof setInterval>
@@ -273,6 +278,15 @@ export class WikiMaintenanceService {
     this.maxEventBatchSize = Math.max(1, options.maxEventBatchSize ?? DEFAULT_MAX_EVENT_BATCH_SIZE)
     this.maxCandidatesPerDoc = options.maxCandidatesPerDoc ?? DEFAULT_MAX_CANDIDATES_PER_DOC
     this.maxAttempts = options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
+    this.slot = options.slot
+    if (this.slot) {
+      this.unsubscribeSlotIdle = this.slot.onIdle(() => {
+        if (!this.stopped && this.enabled && this.waitingForSlot) {
+          this.waitingForSlot = false
+          this.kick()
+        }
+      }, 'w2-maintenance')
+    }
     this.initSchema()
   }
 
@@ -427,8 +441,12 @@ export class WikiMaintenanceService {
     this.wakeTimer = undefined
     this.pollTimer = undefined
     this.eventPollTimer = undefined
+    this.unsubscribeSlotIdle?.()
+    this.unsubscribeSlotIdle = undefined
+    this.waitingForSlot = false
     this.activeController?.abort(new Error('maintenance stopped'))
     await this.taskLoop
+    this.slot?.release('w2-maintenance')
   }
 
   scan(): MaintenanceScanResult {
@@ -930,51 +948,63 @@ export class WikiMaintenanceService {
         this.scheduleNextWake(CHAT_DEFER_MS)
         return
       }
+      if (this.slot && !this.slot.tryAcquire('w2-maintenance')) {
+        this.waitingForSlot = true
+        this.scheduleNextWake(CHAT_DEFER_MS)
+        return
+      }
+      this.waitingForSlot = false
 
-      const now = new Date().toISOString()
-      const task = this.db.prepare(`
-        UPDATE wiki_maintenance_tasks
-        SET status = 'running', attempts = attempts + 1, updated_at = ?
-        WHERE id = (
-          SELECT id FROM wiki_maintenance_tasks
-          WHERE status = 'pending' AND available_at <= ?
-          ORDER BY available_at ASC, created_at ASC, id ASC
-          LIMIT 1
-        )
-        RETURNING *
-      `).get(now, Date.now()) as unknown as TaskRow | undefined
-
-      if (!task) return
-
-      processedInBatch += 1
-      const controller = new AbortController()
-      this.activeController = controller
-      this.activeTaskId = task.id
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(this.modelTimeoutMs)])
       try {
-        if (task.kind === 'source_revision') {
-          await this.processSourceRevision(task, signal)
-        } else {
-          await this.processRelatedSuggestion(task, signal)
-        }
-      } catch (error) {
-        if (this.stopped) {
-          this.requeueTask(task.id, Date.now(), '服务停止，任务已放回队列待重启恢复。')
+        const now = new Date().toISOString()
+        const task = this.db.prepare(`
+          UPDATE wiki_maintenance_tasks
+          SET status = 'running', attempts = attempts + 1, updated_at = ?
+          WHERE id = (
+            SELECT id FROM wiki_maintenance_tasks
+            WHERE status = 'pending' AND available_at <= ?
+            ORDER BY available_at ASC, created_at ASC, id ASC
+            LIMIT 1
+          )
+          RETURNING *
+        `).get(now, Date.now()) as unknown as TaskRow | undefined
+
+        if (!task) {
           return
         }
-        if (error instanceof InvalidModelOutputError) {
-          this.finishTask(task.id, 'failed', error.message)
-        } else if (task.attempts < this.maxAttempts) {
-          this.requeueTask(task.id, Date.now() + RETRY_BACKOFF_MS, '模型调用超时或临时失败，准备重试。')
-        } else {
-          const message = isTimeoutReason(error, signal)
-            ? '模型调用超时，未写入草稿，请重试巡检或人工处理。'
-            : '模型调用失败，未写入草稿，请重试巡检或人工处理。'
-          this.finishTask(task.id, 'failed', message)
+
+        processedInBatch += 1
+        const controller = new AbortController()
+        this.activeController = controller
+        this.activeTaskId = task.id
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(this.modelTimeoutMs)])
+        try {
+          if (task.kind === 'source_revision') {
+            await this.processSourceRevision(task, signal)
+          } else {
+            await this.processRelatedSuggestion(task, signal)
+          }
+        } catch (error) {
+          if (this.stopped) {
+            this.requeueTask(task.id, Date.now(), '服务停止，任务已放回队列待重启恢复。')
+            return
+          }
+          if (error instanceof InvalidModelOutputError) {
+            this.finishTask(task.id, 'failed', error.message)
+          } else if (task.attempts < this.maxAttempts) {
+            this.requeueTask(task.id, Date.now() + RETRY_BACKOFF_MS, '模型调用超时或临时失败，准备重试。')
+          } else {
+            const message = isTimeoutReason(error, signal)
+              ? '模型调用超时，未写入草稿，请重试巡检或人工处理。'
+              : '模型调用失败，未写入草稿，请重试巡检或人工处理。'
+            this.finishTask(task.id, 'failed', message)
+          }
+        } finally {
+          this.activeController = undefined
+          this.activeTaskId = null
         }
       } finally {
-        this.activeController = undefined
-        this.activeTaskId = null
+        this.slot?.release('w2-maintenance')
       }
     }
   }

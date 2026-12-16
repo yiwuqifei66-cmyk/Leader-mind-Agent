@@ -324,3 +324,21 @@ status: sample
 - scan 返回 enqueued、coalesced、skipped 和 pendingCount。关闭维护返回 409。restore 在总开关内独立可用，仅限 W1 已发布结构化场景，version 为当前版本，targetVersion 为目标历史版本，成功返回待审核草稿。非审核员 403，版本格式非法 400，历史不存在 404，版本冲突或原文失效 409。
 
 手动巡检的计数仅反映当前批次。后续批次查看 maintenance.running 和 counts。
+
+## W3 目录与缺口
+
+Wiki 总开关及 WORKBENCH_WIKI_ORGANIZATION_ENABLED 同时开启时，指定审核员可访问 /api/wiki/catalog 与 /api/wiki/gaps。新增提案决策、导航撤销与缺口处置都需校验版本。
+
+以下路径以 /api/wiki 为前缀。写操作使用 JSON。版本冲突时刷新后重新核对。
+
+| 方法与路径 | 操作 |
+| --- | --- |
+| GET /catalog | parentId 和 cursor 选层与翻页，返回子节点、成员和关联 |
+| POST /catalog/scan | 可选 nodeId 和 mode（incremental 或 weekly_summary），返回 202 和任务标识 |
+| GET /catalog/jobs 或 /catalog/jobs/:id | 列表或任务详情，检查状态、计数和 hasMore |
+| GET /catalog/proposals | 默认 pending，可按 status 查询 |
+| POST /catalog/proposals/:id/decision | revision、action（approve 或 reject），可传 edits。建稿后仍须审核发布 |
+| POST /catalog/links | 审核员建立关系 |
+| POST /catalog/links/:id/revoke 或 /restore | 按 revision 撤销或恢复，恢复时重新校验端点 |
+| GET /gaps | items 内含受控分类、次数、日期、状态和版本 |
+| POST /gaps/:id/decision | revision、action（confirm、resolve 或 dismiss） |

@@ -4,6 +4,9 @@ import type { ModelClient } from './agent/model-client.js'
 import { RequestError } from './contracts.js'
 import type { KnowledgeStore } from './knowledge.js'
 import { scanWiki, suggestWiki, wikiIssues } from './wiki-ingest.js'
+import type { WikiCatalogService } from './wiki-catalog-service.js'
+import type { CatalogProposalStatus } from './wiki-catalog-store.js'
+import type { WikiGapStore } from './wiki-gaps.js'
 import type { MaintenanceSnapshot, WikiMaintenanceService } from './wiki-maintenance.js'
 import {
   createScenarioDraft,
@@ -19,6 +22,9 @@ type Options = {
   db: DatabaseSync
   wiki?: WikiStore
   maintenance?: WikiMaintenanceService
+  catalog?: WikiCatalogService
+  gaps?: Pick<WikiGapStore, 'list' | 'decide'>
+  organizationEnabled?: boolean
   knowledge: KnowledgeStore
   model?: ModelClient
   reviewers: ReadonlySet<string>
@@ -34,7 +40,7 @@ function numberField(body: unknown, key: string) {
 }
 
 export function registerWikiRoutes(app: FastifyInstance, options: Options) {
-  const { wiki, maintenance, db, accountId, reviewers, knowledge, model } = options
+  const { wiki, maintenance, catalog, gaps, organizationEnabled, db, accountId, reviewers, knowledge, model } = options
   app.get('/api/wiki/access', request => ({ canReview: !!wiki && reviewers.has(accountId(request)) }))
   if (!wiki) return
 
@@ -71,6 +77,7 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
       logs: wiki.logs().slice(0, 50),
       modelAvailable: !!model,
       maintenance: maintenanceSnapshot,
+      ...(organizationEnabled ? { organizationEnabled: true as const } : {}),
     }
   })
 
@@ -247,4 +254,95 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
     wiki.reject(draft.id, draft.revision, actor)
     return { ok: true }
   })
+
+  if (organizationEnabled && catalog) {
+    const validProposalStatuses = new Set<CatalogProposalStatus | 'all'>([
+      'pending', 'approved', 'rejected', 'obsolete', 'all',
+    ])
+
+    app.get('/api/wiki/catalog', request => {
+      reviewer(request)
+      const q = (request.query ?? {}) as Record<string, unknown>
+      if (q.parentId !== undefined && typeof q.parentId !== 'string') {
+        throw new RequestError(400, 'INVALID_INPUT', 'parentId 必须是文本。')
+      }
+      if (q.cursor !== undefined && typeof q.cursor !== 'string') {
+        throw new RequestError(400, 'INVALID_INPUT', 'cursor 必须是文本。')
+      }
+      let limit: number | undefined
+      if (q.limit !== undefined && q.limit !== '') {
+        if (typeof q.limit !== 'string' || !/^\d+$/u.test(q.limit)) {
+          throw new RequestError(400, 'INVALID_INPUT', 'limit 必须是正整数。')
+        }
+        limit = Number(q.limit)
+      }
+      return catalog.store.getCatalogLayer({
+        parentId: q.parentId,
+        cursor: q.cursor,
+        limit,
+      })
+    })
+
+    app.post('/api/wiki/catalog/scan', (request, reply) => {
+      const actor = reviewer(request)
+      const result = catalog.enqueueScan(request.body, actor)
+      return reply.code(202).send(result)
+    })
+
+    app.get('/api/wiki/catalog/jobs', request => {
+      reviewer(request)
+      return { jobs: catalog.listJobs() }
+    })
+
+    app.get<{ Params: { id: string } }>('/api/wiki/catalog/jobs/:id', request => {
+      reviewer(request)
+      return catalog.getJob(request.params.id)
+    })
+
+    app.get('/api/wiki/catalog/proposals', request => {
+      reviewer(request)
+      const q = (request.query ?? {}) as Record<string, unknown>
+      const rawStatus = q.status
+      let status: CatalogProposalStatus | 'all' = 'pending'
+      if (rawStatus !== undefined && rawStatus !== '') {
+        if (typeof rawStatus !== 'string' || !validProposalStatuses.has(rawStatus as CatalogProposalStatus | 'all')) {
+          throw new RequestError(400, 'INVALID_INPUT', '建议状态参数无效。')
+        }
+        status = rawStatus as CatalogProposalStatus | 'all'
+      }
+      return { items: catalog.store.listProposals(status) }
+    })
+
+    app.post<{ Params: { id: string } }>('/api/wiki/catalog/proposals/:id/decision', request => {
+      const actor = reviewer(request)
+      return catalog.store.decideProposal(request.params.id, request.body, actor)
+    })
+
+    app.post('/api/wiki/catalog/links', (request, reply) => {
+      const actor = reviewer(request)
+      return reply.code(201).send(catalog.store.createReviewerLink(request.body, actor))
+    })
+
+    app.post<{ Params: { id: string } }>('/api/wiki/catalog/links/:id/revoke', request => {
+      const actor = reviewer(request)
+      return catalog.store.revokeLink(request.params.id, request.body, actor)
+    })
+
+    app.post<{ Params: { id: string } }>('/api/wiki/catalog/links/:id/restore', request => {
+      const actor = reviewer(request)
+      return catalog.store.restoreLink(request.params.id, request.body, actor)
+    })
+  }
+
+  if (organizationEnabled && gaps) {
+    app.get('/api/wiki/gaps', request => {
+      reviewer(request)
+      return { items: gaps.list() }
+    })
+
+    app.post<{ Params: { id: string } }>('/api/wiki/gaps/:id/decision', request => {
+      reviewer(request)
+      return gaps.decide(request.params.id, request.body)
+    })
+  }
 }

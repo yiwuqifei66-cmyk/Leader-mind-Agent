@@ -8,6 +8,8 @@ import {
   type MaintenanceScanResult,
   type MaintenanceSnapshot,
 } from './WikiMaintenancePanel'
+import { WikiCatalogPanel } from './WikiCatalogPanel'
+import { WikiGapPanel } from './WikiGapPanel'
 import { formatScenarioScope, WikiScenarioCreator, type ScenarioSourceScope } from './WikiScenarioCreator'
 import { post, request } from './workbenchApi'
 
@@ -23,6 +25,7 @@ type Review = {
   logs: { action: string; actor: string; pageId: string; at: string }[]
   modelAvailable: boolean
   maintenance?: MaintenanceSnapshot
+  organizationEnabled?: boolean
 }
 type Evidence = Source & {
   ordinal?: string
@@ -281,6 +284,15 @@ function ReviewBoard() {
         setSelected(pageId)
       }}
     />}
+    {data.organizationEnabled && <WikiCatalogPanel
+      onReloadReview={reload}
+      onOpenDraft={pageId => {
+        setCreating(false)
+        setPublished(false)
+        setSelected(pageId)
+      }}
+    />}
+    {data.organizationEnabled && <WikiGapPanel />}
     <details><summary>待核实问题 · {data.issues.length}</summary>
       {data.issues.map((issue, index) => <p key={index}>{issue.pageId} · {issue.message} {issue.id &&
         <button disabled={task.pending} className={secondary} onClick={() => void task.run(async () => {
