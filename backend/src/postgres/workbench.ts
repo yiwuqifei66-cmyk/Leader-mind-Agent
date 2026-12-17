@@ -1,0 +1,751 @@
+import { randomUUID } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+
+const SCHEMA_PATTERN = /^leader_test_[a-z0-9_]{1,40}$/;
+
+export type WorkbenchErrorCode =
+  | 'INVALID_SCHEMA'
+  | 'INVALID_ARGUMENT'
+  | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'EXPIRED';
+
+export class WorkbenchError extends Error {
+  public readonly code: WorkbenchErrorCode;
+
+  public constructor(code: WorkbenchErrorCode, message: string) {
+    super(message);
+    this.name = 'WorkbenchError';
+    this.code = code;
+  }
+}
+
+export type RunStatus = 'running' | 'completed' | 'failed';
+
+export interface ConversationRecord {
+  rowid: number;
+  id: string;
+  ownerId: string;
+  title: string;
+  updatedAt: string;
+  temporary: boolean;
+}
+
+export interface AttachmentInput {
+  name: string;
+  mediaType: string;
+  bytes: Buffer;
+  expiresAt: number | null;
+}
+
+export interface SubmitResult {
+  conversationId: string;
+  messageId: string;
+  runId: string;
+  attachmentId: string | null;
+  status: RunStatus;
+  sequence: number;
+  deduplicated: boolean;
+}
+
+export interface AppendResult {
+  runId: string;
+  conversationId: string;
+  status: RunStatus;
+  sequence: number;
+  text: string;
+}
+
+export interface CompleteResult {
+  runId: string;
+  conversationId: string;
+  status: RunStatus;
+  sequence: number;
+  text: string;
+  answerId: string;
+  answer: unknown;
+}
+
+export interface HistoryAttachmentSummary {
+  id: string;
+  name: string;
+  mediaType: string;
+  expiresAt: number | null;
+}
+
+export interface HistoryRunRecord {
+  rowid: number;
+  id: string;
+  status: RunStatus;
+  sequence: number;
+  text: string;
+  answerId: string | null;
+  answer: unknown;
+}
+
+export interface HistoryItem {
+  messageRowid: number;
+  messageId: string;
+  requestId: string;
+  question: string;
+  attachment: HistoryAttachmentSummary | null;
+  latestRun: HistoryRunRecord | null;
+}
+
+export interface ConversationHistory {
+  conversation: ConversationRecord;
+  items: HistoryItem[];
+}
+
+export interface DownloadedAttachment {
+  id: string;
+  conversationId: string;
+  name: string;
+  mediaType: string;
+  bytes: Buffer;
+  expiresAt: number | null;
+}
+
+interface ConversationRow {
+  rowid: string | number;
+  id: string;
+  session_id: string;
+  title: string;
+  updated_at: string;
+  temporary: string | number;
+}
+
+interface ExistingSubmissionRow {
+  message_id: string;
+  question: string;
+  attachment_id: string | null;
+  attachment_name: string | null;
+  attachment_media_type: string | null;
+  attachment_bytes: Buffer | null;
+  attachment_expires_at: string | number | null;
+  run_id: string;
+  run_status: string;
+  run_sequence: string | number;
+}
+
+interface RunLockRow {
+  id: string;
+  conversation_id: string;
+  status: string;
+  sequence: string | number;
+  text: string;
+}
+
+interface CompletedRunRow {
+  id: string;
+  conversation_id: string;
+  status: string;
+  sequence: string | number;
+  text: string;
+  answer_id: string;
+  answer: string | null;
+}
+
+interface HistoryRow {
+  message_rowid: string | number;
+  message_id: string;
+  request_id: string;
+  question: string;
+  attachment_id: string | null;
+  attachment_name: string | null;
+  attachment_media_type: string | null;
+  attachment_expires_at: string | number | null;
+  run_rowid: string | number | null;
+  run_id: string | null;
+  run_status: string | null;
+  run_sequence: string | number | null;
+  run_text: string | null;
+  run_answer_id: string | null;
+  run_answer: string | null;
+}
+
+interface AttachmentRow {
+  id: string;
+  conversation_id: string;
+  name: string;
+  media_type: string;
+  bytes: Buffer;
+  expires_at: string | number | null;
+}
+
+function assertNonEmptyString(value: string, fieldName: string): void {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new WorkbenchError('INVALID_ARGUMENT', `${fieldName} must be a non-empty string`);
+  }
+}
+
+function assertNonNegativeInteger(value: number, fieldName: string): void {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new WorkbenchError('INVALID_ARGUMENT', `${fieldName} must be a non-negative safe integer`);
+  }
+}
+
+function parseAnswer(raw: string | null): unknown {
+  if (raw === null) {
+    return null;
+  }
+  return JSON.parse(raw) as unknown;
+}
+
+function parseRunStatus(status: string): RunStatus {
+  if (status === 'running' || status === 'completed' || status === 'failed') {
+    return status;
+  }
+  throw new WorkbenchError('CONFLICT', `Unexpected run status: ${status}`);
+}
+
+function matchesExistingSubmission(
+  existingRow: ExistingSubmissionRow,
+  question: string,
+  optionalAttachment?: AttachmentInput,
+): boolean {
+  if (existingRow.question !== question) {
+    return false;
+  }
+
+  if (optionalAttachment === undefined) {
+    return existingRow.attachment_id === null;
+  }
+
+  if (
+    existingRow.attachment_id === null ||
+    existingRow.attachment_name === null ||
+    existingRow.attachment_media_type === null ||
+    existingRow.attachment_bytes === null
+  ) {
+    return false;
+  }
+
+  const existingExpiresAt =
+    existingRow.attachment_expires_at === null
+      ? null
+      : Number(existingRow.attachment_expires_at);
+
+  return (
+    existingRow.attachment_name === optionalAttachment.name &&
+    existingRow.attachment_media_type === optionalAttachment.mediaType &&
+    existingExpiresAt === optionalAttachment.expiresAt &&
+    Buffer.compare(Buffer.from(existingRow.attachment_bytes), optionalAttachment.bytes) === 0
+  );
+}
+
+function isPgErrorWithCode(error: unknown, code: string): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === code
+  );
+}
+
+function mapConversationRow(row: ConversationRow): ConversationRecord {
+  return {
+    rowid: Number(row.rowid),
+    id: row.id,
+    ownerId: row.session_id,
+    title: row.title,
+    updatedAt: row.updated_at,
+    temporary: Number(row.temporary) !== 0,
+  };
+}
+
+export class PostgresWorkbench {
+  private readonly pool: Pool;
+  private readonly schema: string;
+
+  public constructor(pool: Pool, schema: string) {
+    if (!SCHEMA_PATTERN.test(schema)) {
+      throw new WorkbenchError(
+        'INVALID_SCHEMA',
+        `Schema must match ${SCHEMA_PATTERN.source}: received "${schema}"`,
+      );
+    }
+    this.pool = pool;
+    this.schema = schema;
+  }
+
+  private async withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    let began = false;
+    try {
+      await client.query('BEGIN');
+      began = true;
+      await client.query(`SET LOCAL search_path TO "${this.schema}"`);
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      if (began) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          // Keep the original error when rollback fails.
+        }
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  public async createConversation(ownerId: string, title: string): Promise<ConversationRecord> {
+    assertNonEmptyString(ownerId, 'ownerId');
+    if (typeof title !== 'string') {
+      throw new WorkbenchError('INVALID_ARGUMENT', 'title must be a string');
+    }
+
+    return this.withTransaction(async (client) => {
+      await client.query(
+        'INSERT INTO sessions (id) VALUES ($1) ON CONFLICT (id) DO NOTHING',
+        [ownerId],
+      );
+
+      const conversationId = randomUUID();
+      const updatedAt = new Date().toISOString();
+
+      const inserted = await client.query<ConversationRow>(
+        `INSERT INTO conversations (id, session_id, title, updated_at, temporary)
+         VALUES ($1, $2, $3, $4, 0)
+         RETURNING rowid, id, session_id, title, updated_at, temporary`,
+        [conversationId, ownerId, title, updatedAt],
+      );
+
+      const row = inserted.rows[0];
+      if (!row) {
+        throw new WorkbenchError('CONFLICT', 'Failed to create conversation');
+      }
+
+      return mapConversationRow(row);
+    });
+  }
+
+  public async submit(
+    ownerId: string,
+    conversationId: string,
+    requestId: string,
+    question: string,
+    optionalAttachment?: AttachmentInput,
+  ): Promise<SubmitResult> {
+    assertNonEmptyString(ownerId, 'ownerId');
+    assertNonEmptyString(conversationId, 'conversationId');
+    assertNonEmptyString(requestId, 'requestId');
+    if (typeof question !== 'string') {
+      throw new WorkbenchError('INVALID_ARGUMENT', 'question must be a string');
+    }
+    if (optionalAttachment !== undefined) {
+      assertNonEmptyString(optionalAttachment.name, 'optionalAttachment.name');
+      assertNonEmptyString(optionalAttachment.mediaType, 'optionalAttachment.mediaType');
+      if (!Buffer.isBuffer(optionalAttachment.bytes)) {
+        throw new WorkbenchError('INVALID_ARGUMENT', 'optionalAttachment.bytes must be a Buffer');
+      }
+      if (
+        optionalAttachment.expiresAt !== null &&
+        !Number.isSafeInteger(optionalAttachment.expiresAt)
+      ) {
+        throw new WorkbenchError(
+          'INVALID_ARGUMENT',
+          'optionalAttachment.expiresAt must be a safe integer or null',
+        );
+      }
+    }
+
+    return this.withTransaction(async (client) => {
+      const lockedConversation = await client.query<{ id: string }>(
+        `SELECT id
+         FROM conversations
+         WHERE id = $1 AND session_id = $2
+         FOR UPDATE`,
+        [conversationId, ownerId],
+      );
+
+      if (lockedConversation.rows.length === 0) {
+        throw new WorkbenchError('NOT_FOUND', 'Conversation not found');
+      }
+
+      const existing = await client.query<ExistingSubmissionRow>(
+        `SELECT m.id AS message_id,
+                m.question,
+                m.attachment_id,
+                a.name AS attachment_name,
+                a.media_type AS attachment_media_type,
+                a.bytes AS attachment_bytes,
+                a.expires_at AS attachment_expires_at,
+                r.id AS run_id,
+                r.status AS run_status,
+                r.sequence AS run_sequence
+         FROM messages m
+         LEFT JOIN attachments a
+           ON a.id = m.attachment_id
+          AND a.conversation_id = m.conversation_id
+         JOIN runs r
+           ON r.message_id = m.id
+          AND r.conversation_id = m.conversation_id
+         WHERE m.conversation_id = $1 AND m.request_id = $2
+         ORDER BY r.rowid DESC
+         LIMIT 1`,
+        [conversationId, requestId],
+      );
+
+      const existingRow = existing.rows[0];
+      if (existingRow) {
+        if (!matchesExistingSubmission(existingRow, question, optionalAttachment)) {
+          throw new WorkbenchError(
+            'CONFLICT',
+            'Request ID already exists with a different question or attachment',
+          );
+        }
+        return {
+          conversationId,
+          messageId: existingRow.message_id,
+          runId: existingRow.run_id,
+          attachmentId: existingRow.attachment_id,
+          status: parseRunStatus(existingRow.run_status),
+          sequence: Number(existingRow.run_sequence),
+          deduplicated: true,
+        };
+      }
+
+      const activeRun = await client.query<{ id: string }>(
+        `SELECT id
+         FROM runs
+         WHERE conversation_id = $1 AND status = 'running'
+         LIMIT 1`,
+        [conversationId],
+      );
+
+      if (activeRun.rows.length > 0) {
+        throw new WorkbenchError('CONFLICT', 'Conversation already has a running run');
+      }
+
+      let attachmentId: string | null = null;
+      if (optionalAttachment !== undefined) {
+        attachmentId = randomUUID();
+        await client.query(
+          `INSERT INTO attachments (id, conversation_id, name, media_type, bytes, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [
+            attachmentId,
+            conversationId,
+            optionalAttachment.name,
+            optionalAttachment.mediaType,
+            optionalAttachment.bytes,
+            optionalAttachment.expiresAt,
+          ],
+        );
+      }
+
+      const messageId = randomUUID();
+      await client.query(
+        `INSERT INTO messages (id, conversation_id, request_id, question, attachment_id)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [messageId, conversationId, requestId, question, attachmentId],
+      );
+
+      const runId = randomUUID();
+      await client.query(
+        `INSERT INTO runs (id, conversation_id, message_id, status, sequence, text, answer_id, answer)
+         VALUES ($1, $2, $3, 'running', 0, '', NULL, NULL)`,
+        [runId, conversationId, messageId],
+      );
+
+      await client.query(
+        'UPDATE conversations SET updated_at = $1 WHERE id = $2',
+        [new Date().toISOString(), conversationId],
+      );
+
+      return {
+        conversationId,
+        messageId,
+        runId,
+        attachmentId,
+        status: 'running',
+        sequence: 0,
+        deduplicated: false,
+      };
+    });
+  }
+
+  public async append(
+    ownerId: string,
+    runId: string,
+    expectedSequence: number,
+    chunk: string,
+  ): Promise<AppendResult> {
+    assertNonEmptyString(ownerId, 'ownerId');
+    assertNonEmptyString(runId, 'runId');
+    assertNonNegativeInteger(expectedSequence, 'expectedSequence');
+    if (typeof chunk !== 'string') {
+      throw new WorkbenchError('INVALID_ARGUMENT', 'chunk must be a string');
+    }
+
+    return this.withTransaction(async (client) => {
+      const lockedRun = await client.query<RunLockRow>(
+        `SELECT r.id, r.conversation_id, r.status, r.sequence, r.text
+         FROM runs r
+         JOIN conversations c ON c.id = r.conversation_id
+         WHERE r.id = $1 AND c.session_id = $2
+         FOR UPDATE OF r`,
+        [runId, ownerId],
+      );
+
+      const run = lockedRun.rows[0];
+      if (!run) {
+        throw new WorkbenchError('NOT_FOUND', 'Run not found');
+      }
+
+      if (run.status !== 'running') {
+        throw new WorkbenchError('CONFLICT', `Run is not running (status=${run.status})`);
+      }
+
+      const currentSequence = Number(run.sequence);
+      if (currentSequence !== expectedSequence) {
+        throw new WorkbenchError(
+          'CONFLICT',
+          `Sequence mismatch: expected ${expectedSequence}, actual ${currentSequence}`,
+        );
+      }
+
+      const updated = await client.query<RunLockRow>(
+        `UPDATE runs
+         SET text = text || $1,
+             sequence = sequence + 1
+         WHERE id = $2
+         RETURNING id, conversation_id, status, sequence, text`,
+        [chunk, runId],
+      );
+
+      const updatedRun = updated.rows[0];
+      if (!updatedRun) {
+        throw new WorkbenchError('NOT_FOUND', 'Run not found');
+      }
+
+      await client.query(
+        'UPDATE conversations SET updated_at = $1 WHERE id = $2',
+        [new Date().toISOString(), updatedRun.conversation_id],
+      );
+
+      return {
+        runId: updatedRun.id,
+        conversationId: updatedRun.conversation_id,
+        status: updatedRun.status as RunStatus,
+        sequence: Number(updatedRun.sequence),
+        text: updatedRun.text,
+      };
+    });
+  }
+
+  public async complete(
+    ownerId: string,
+    runId: string,
+    expectedSequence: number,
+    answerId: string,
+    answer: unknown,
+  ): Promise<CompleteResult> {
+    assertNonEmptyString(ownerId, 'ownerId');
+    assertNonEmptyString(runId, 'runId');
+    assertNonNegativeInteger(expectedSequence, 'expectedSequence');
+    assertNonEmptyString(answerId, 'answerId');
+
+    return this.withTransaction(async (client) => {
+      const lockedRun = await client.query<RunLockRow>(
+        `SELECT r.id, r.conversation_id, r.status, r.sequence, r.text
+         FROM runs r
+         JOIN conversations c ON c.id = r.conversation_id
+         WHERE r.id = $1 AND c.session_id = $2
+         FOR UPDATE OF r`,
+        [runId, ownerId],
+      );
+
+      const run = lockedRun.rows[0];
+      if (!run) {
+        throw new WorkbenchError('NOT_FOUND', 'Run not found');
+      }
+
+      if (run.status !== 'running') {
+        throw new WorkbenchError('CONFLICT', `Run is not running (status=${run.status})`);
+      }
+
+      const currentSequence = Number(run.sequence);
+      if (currentSequence !== expectedSequence) {
+        throw new WorkbenchError(
+          'CONFLICT',
+          `Sequence mismatch: expected ${expectedSequence}, actual ${currentSequence}`,
+        );
+      }
+
+      const serializedAnswer = answer === undefined ? null : JSON.stringify(answer);
+
+      let updatedRun: CompletedRunRow | undefined;
+      try {
+        const updated = await client.query<CompletedRunRow>(
+          `UPDATE runs
+           SET status = 'completed',
+               sequence = sequence + 1,
+               answer_id = $1,
+               answer = $2
+           WHERE id = $3
+           RETURNING id, conversation_id, status, sequence, text, answer_id, answer`,
+          [answerId, serializedAnswer, runId],
+        );
+        updatedRun = updated.rows[0];
+      } catch (error) {
+        if (isPgErrorWithCode(error, '23505')) {
+          throw new WorkbenchError('CONFLICT', 'Answer ID already exists');
+        }
+        throw error;
+      }
+
+      if (!updatedRun) {
+        throw new WorkbenchError('NOT_FOUND', 'Run not found');
+      }
+
+      await client.query(
+        'UPDATE conversations SET updated_at = $1 WHERE id = $2',
+        [new Date().toISOString(), updatedRun.conversation_id],
+      );
+
+      return {
+        runId: updatedRun.id,
+        conversationId: updatedRun.conversation_id,
+        status: updatedRun.status as RunStatus,
+        sequence: Number(updatedRun.sequence),
+        text: updatedRun.text,
+        answerId: updatedRun.answer_id,
+        answer: parseAnswer(updatedRun.answer),
+      };
+    });
+  }
+
+  public async history(ownerId: string, conversationId: string): Promise<ConversationHistory> {
+    assertNonEmptyString(ownerId, 'ownerId');
+    assertNonEmptyString(conversationId, 'conversationId');
+
+    return this.withTransaction(async (client) => {
+      const conversationResult = await client.query<ConversationRow>(
+        `SELECT rowid, id, session_id, title, updated_at, temporary
+         FROM conversations
+         WHERE id = $1 AND session_id = $2`,
+        [conversationId, ownerId],
+      );
+
+      const conversationRow = conversationResult.rows[0];
+      if (!conversationRow) {
+        throw new WorkbenchError('NOT_FOUND', 'Conversation not found');
+      }
+
+      const rowsResult = await client.query<HistoryRow>(
+        `SELECT m.rowid AS message_rowid,
+                m.id AS message_id,
+                m.request_id,
+                m.question,
+                m.attachment_id,
+                a.name AS attachment_name,
+                a.media_type AS attachment_media_type,
+                a.expires_at AS attachment_expires_at,
+                r.rowid AS run_rowid,
+                r.id AS run_id,
+                r.status AS run_status,
+                r.sequence AS run_sequence,
+                r.text AS run_text,
+                r.answer_id AS run_answer_id,
+                r.answer AS run_answer
+         FROM messages m
+         LEFT JOIN attachments a
+           ON a.id = m.attachment_id
+          AND a.conversation_id = m.conversation_id
+         LEFT JOIN LATERAL (
+           SELECT rowid, id, status, sequence, text, answer_id, answer
+           FROM runs
+           WHERE message_id = m.id
+             AND conversation_id = m.conversation_id
+           ORDER BY rowid DESC
+           LIMIT 1
+         ) r ON TRUE
+         WHERE m.conversation_id = $1
+         ORDER BY m.rowid ASC`,
+        [conversationId],
+      );
+
+      const items: HistoryItem[] = rowsResult.rows.map((row) => ({
+        messageRowid: Number(row.message_rowid),
+        messageId: row.message_id,
+        requestId: row.request_id,
+        question: row.question,
+        attachment:
+          row.attachment_id !== null &&
+          row.attachment_name !== null &&
+          row.attachment_media_type !== null
+            ? {
+                id: row.attachment_id,
+                name: row.attachment_name,
+                mediaType: row.attachment_media_type,
+                expiresAt:
+                  row.attachment_expires_at === null
+                    ? null
+                    : Number(row.attachment_expires_at),
+              }
+            : null,
+        latestRun:
+          row.run_id !== null &&
+          row.run_rowid !== null &&
+          row.run_status !== null &&
+          row.run_sequence !== null &&
+          row.run_text !== null
+            ? {
+                rowid: Number(row.run_rowid),
+                id: row.run_id,
+                status: parseRunStatus(row.run_status),
+                sequence: Number(row.run_sequence),
+                text: row.run_text,
+                answerId: row.run_answer_id,
+                answer: parseAnswer(row.run_answer),
+              }
+            : null,
+      }));
+
+      return {
+        conversation: mapConversationRow(conversationRow),
+        items,
+      };
+    });
+  }
+
+  public async download(ownerId: string, attachmentId: string): Promise<DownloadedAttachment> {
+    assertNonEmptyString(ownerId, 'ownerId');
+    assertNonEmptyString(attachmentId, 'attachmentId');
+
+    return this.withTransaction(async (client) => {
+      const result = await client.query<AttachmentRow>(
+        `SELECT a.id, a.conversation_id, a.name, a.media_type, a.bytes, a.expires_at
+         FROM attachments a
+         JOIN conversations c ON c.id = a.conversation_id
+         WHERE a.id = $1 AND c.session_id = $2`,
+        [attachmentId, ownerId],
+      );
+
+      const row = result.rows[0];
+      if (!row) {
+        throw new WorkbenchError('NOT_FOUND', 'Attachment not found');
+      }
+
+      const expiresAt = row.expires_at === null ? null : Number(row.expires_at);
+      if (expiresAt !== null && expiresAt <= Date.now()) {
+        throw new WorkbenchError('EXPIRED', 'Attachment has expired');
+      }
+
+      return {
+        id: row.id,
+        conversationId: row.conversation_id,
+        name: row.name,
+        mediaType: row.media_type,
+        bytes: Buffer.from(row.bytes),
+        expiresAt,
+      };
+    });
+  }
+}
