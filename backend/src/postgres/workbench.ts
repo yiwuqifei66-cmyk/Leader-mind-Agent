@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { RequestError, type AttachmentInfo, type AttachmentMediaType } from '../contracts.js';
 import type { ConversationSummary, FeedbackItem, PassageKey, Run } from '../contracts.js';
 
 const SCHEMA_PATTERN = /^leader_test_[a-z0-9_]{1,40}$/;
@@ -89,6 +90,7 @@ export interface HistoryItem {
   messageId: string;
   requestId: string;
   question: string;
+  attachmentSize: number | null;
   attachment: HistoryAttachmentSummary | null;
   latestRun: HistoryRunRecord | null;
 }
@@ -148,6 +150,7 @@ interface CompletedRunRow {
 }
 
 interface HistoryRow {
+  attachment_size: number | null;
   message_rowid: string | number;
   message_id: string;
   request_id: string;
@@ -203,12 +206,13 @@ function parseRunStatus(status: string): RunStatus {
 function matchesExistingSubmission(
   existingRow: ExistingSubmissionRow,
   question: string,
-  optionalAttachment?: AttachmentInput,
+  optionalAttachment?: AttachmentInput | string,
 ): boolean {
   if (existingRow.question !== question) {
     return false;
   }
 
+  if (typeof optionalAttachment === 'string') return existingRow.attachment_id === optionalAttachment;
   if (optionalAttachment === undefined) {
     return existingRow.attachment_id === null;
   }
@@ -380,12 +384,51 @@ export class PostgresWorkbench {
     });
   }
 
+  async saveAttachment(
+    ownerId: string, conversationId: string, name: string, mediaType: AttachmentMediaType, bytes: Buffer,
+  ): Promise<AttachmentInfo> {
+    return this.withTransaction(async client => {
+      // Serialize all uploads by this owner, including uploads to separate conversations.
+      const owner = await client.query(
+        `SELECT s.id FROM sessions s JOIN conversations c ON c.session_id = s.id
+         WHERE s.id = $1 AND c.id = $2 FOR NO KEY UPDATE OF s FOR KEY SHARE OF c`,
+        [ownerId, conversationId],
+      );
+      if (!owner.rowCount) throw new WorkbenchError('NOT_FOUND', 'Conversation not found');
+      const now = Date.now();
+      await client.query(
+        `DELETE FROM attachments a USING conversations c
+         WHERE a.conversation_id = c.id AND c.session_id = $1 AND a.expires_at <= $2
+           AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.attachment_id = a.id)`, [ownerId, now],
+      );
+      const usage = await client.query<{ count: string; size: string }>(
+        `SELECT count(*) FILTER (WHERE c.id = $2) AS count, COALESCE(sum(length(a.bytes)), 0) AS size
+         FROM attachments a JOIN conversations c ON a.conversation_id = c.id
+         WHERE c.session_id = $1`, [ownerId, conversationId],
+      );
+      const { count, size } = usage.rows[0]!;
+      if (Number(count) >= 30) {
+        throw new RequestError(400, 'ATTACHMENT_QUOTA_EXCEEDED', '每段对话最多可上传 30 个附件。请在新对话中上传。');
+      }
+      if (Number(size) + bytes.byteLength > 100 * 1024 * 1024) {
+        throw new RequestError(400, 'ATTACHMENT_QUOTA_EXCEEDED', '附件总容量已达上限。请改用更小的文件，或等未提交的附件过期后再上传。');
+      }
+      const attachmentId = randomUUID();
+      await client.query(
+        `INSERT INTO attachments (id, conversation_id, name, media_type, bytes, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [attachmentId, conversationId, name, mediaType, bytes, now + 24 * 60 * 60 * 1000],
+      );
+      return { attachmentId, name, mediaType, size: bytes.byteLength };
+    });
+  }
+
   public async submit(
     ownerId: string,
     conversationId: string,
     requestId: string,
     question: string,
-    optionalAttachment?: AttachmentInput,
+    optionalAttachment?: AttachmentInput | string,
   ): Promise<SubmitResult> {
     assertNonEmptyString(ownerId, 'ownerId');
     assertNonEmptyString(conversationId, 'conversationId');
@@ -393,7 +436,7 @@ export class PostgresWorkbench {
     if (typeof question !== 'string') {
       throw new WorkbenchError('INVALID_ARGUMENT', 'question must be a string');
     }
-    if (optionalAttachment !== undefined) {
+    if (optionalAttachment !== undefined && typeof optionalAttachment !== 'string') {
       assertNonEmptyString(optionalAttachment.name, 'optionalAttachment.name');
       assertNonEmptyString(optionalAttachment.mediaType, 'optionalAttachment.mediaType');
       if (!Buffer.isBuffer(optionalAttachment.bytes)) {
@@ -479,7 +522,15 @@ export class PostgresWorkbench {
       }
 
       let attachmentId: string | null = null;
-      if (optionalAttachment !== undefined) {
+      if (typeof optionalAttachment === 'string') {
+        const bound = await client.query(
+          `UPDATE attachments SET expires_at = NULL
+           WHERE id = $1 AND conversation_id = $2 AND (expires_at IS NULL OR expires_at > $3)`,
+          [optionalAttachment, conversationId, Date.now()],
+        );
+        if (!bound.rowCount) throw new WorkbenchError('NOT_FOUND', 'Attachment not found');
+        attachmentId = optionalAttachment;
+      } else if (optionalAttachment !== undefined) {
         attachmentId = randomUUID();
         await client.query(
           `INSERT INTO attachments (id, conversation_id, name, media_type, bytes, expires_at)
@@ -750,6 +801,7 @@ export class PostgresWorkbench {
                 a.name AS attachment_name,
                 a.media_type AS attachment_media_type,
                 a.expires_at AS attachment_expires_at,
+                length(a.bytes) AS attachment_size,
                 r.rowid AS run_rowid,
                 r.id AS run_id,
                 r.status AS run_status,
@@ -779,6 +831,7 @@ export class PostgresWorkbench {
         messageId: row.message_id,
         requestId: row.request_id,
         question: row.question,
+        attachmentSize: row.attachment_size,
         attachment:
           row.attachment_id !== null &&
           row.attachment_name !== null &&
@@ -818,7 +871,7 @@ export class PostgresWorkbench {
     });
   }
 
-  public async download(ownerId: string, attachmentId: string): Promise<DownloadedAttachment> {
+  public async download(ownerId: string, attachmentId: string, conversationId?: string): Promise<DownloadedAttachment> {
     assertNonEmptyString(ownerId, 'ownerId');
     assertNonEmptyString(attachmentId, 'attachmentId');
 
@@ -827,8 +880,8 @@ export class PostgresWorkbench {
         `SELECT a.id, a.conversation_id, a.name, a.media_type, a.bytes, a.expires_at
          FROM attachments a
          JOIN conversations c ON c.id = a.conversation_id
-         WHERE a.id = $1 AND c.session_id = $2`,
-        [attachmentId, ownerId],
+         WHERE a.id = $1 AND c.session_id = $2 AND ($3::text IS NULL OR c.id = $3)`,
+        [attachmentId, ownerId, conversationId ?? null],
       );
 
       const row = result.rows[0];
