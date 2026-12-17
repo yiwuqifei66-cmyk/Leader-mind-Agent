@@ -1,5 +1,7 @@
 # 项目概览（OVERVIEW）
 
+工作台日常使用 SQLite。[PostgreSQL 本机演练](POSTGRESQL_REHEARSAL.md)覆盖副本迁移、知识检索和部分业务接口。生产切换仍需完成主服务联调和恢复验收。
+
 教务 Wiki 的[已发布范围](w3-review/content-review.md)和[精简确认单](w3-review/questions-for-confirmation.md)按条款区分已核事实与未决问题。
 
 本机教务 Wiki 采用[自动审核方案 B](w3-review/auto-review.md)。已审核、已脱敏且有适用范围的共享制度可自动整理、复核和发布，异常交审核员。老师的正式答复引用现行原文。

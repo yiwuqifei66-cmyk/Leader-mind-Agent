@@ -1,5 +1,11 @@
 # 架构与契约地图（ARCHITECTURE）
 
+## 数据库迁移边界
+
+[主应用](../backend/src/app.ts)继续使用 SQLite。[数据库入口](../backend/src/database.ts)默认选择 sqlite，显式指定 postgres-rehearsal 时阻止未适配的默认入口写回 SQLite。[维护命令](../backend/src/maintenance-storage.ts)支持按目标设置角色和导出反馈。
+
+[演练接口](../backend/src/postgres/pilot-app.ts)只接收进程内请求，经[连接池](../backend/src/postgres/connection.ts)访问独立的 PostgreSQL 17 数据库。单轮报价写入引用与回答时使用同一事务，预览时重新核对账号、原文版本及适用范围。详见[演练结果和排错入口](POSTGRESQL_REHEARSAL.md)。
+
 ## Wiki 自动审核
 
 样例内容核查记录写入 wiki_source_assessments，按文档、版本和内容摘要匹配。参考稿仅退出重复提醒，未解决事项展示具体问题。正式摘录独立版本化，逐条检查的来源号与结论序号分开。见[复核记录](w3-review/content-review.md)。

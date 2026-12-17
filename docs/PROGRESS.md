@@ -4,6 +4,8 @@
 
 ## 当前状态与切片
 
+- **2026-12-17 · PostgreSQL 本机演练通过，主服务仍用 SQLite。** [验收记录](POSTGRESQL_REHEARSAL.md)覆盖 36 张表、5,116 行、11 页 Wiki、12 条引用。22 个检索样本结合 Wiki 后全部命中。下一步接通主服务多轮问答、流式续传、上传与后台任务，再验收开放写入后的恢复。
+
 - **仓库**为 `Leader-mind-Agent`，当前本机分支为 `docs/initial-project-planning`。
 - **远程**为个人仓库 `yiwuqifei66-cmyk/Leader-mind-Agent`，当前开发分支跟踪远程默认分支 `origin/main`。
 - **产品阶段**：教务问答工作台可用；团队知识快照已挂接；正式制度与业务验收未完成
