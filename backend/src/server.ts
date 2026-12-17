@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createApp } from './app.js'
+import { storageTarget } from './database.js'
+import { rehearsalAddress } from './postgres/address.js'
 import { loadWorkbenchModels } from './model-config.js'
 import { loadTeamKnowledge } from './team-knowledge.js'
 import { loadWorkbenchWebSearch } from './web-search.js'
@@ -18,7 +20,8 @@ function resolveStaticDir(): string | undefined {
   return undefined
 }
 
-let app: ReturnType<typeof createApp> | undefined
+let app: { close(): PromiseLike<void> } | undefined
+let rehearsal = false
 let teamKnowledge: Awaited<ReturnType<typeof loadTeamKnowledge>>
 
 async function shutdown() {
@@ -30,7 +33,7 @@ async function shutdown() {
   }
 }
 
-try {
+async function startSqlite() {
   const host = (process.env.WORKBENCH_HOST || '127.0.0.1').trim()
   if (!host) throw new Error('WORKBENCH_HOST must not be empty')
   const port = Number(process.env.WORKBENCH_PORT || 3001)
@@ -38,7 +41,7 @@ try {
     throw new Error('WORKBENCH_PORT must be an integer from 1 to 65535')
   }
   teamKnowledge = await loadTeamKnowledge()
-  app = createApp({
+  const sqlite = createApp({
     logger: true,
     models: loadWorkbenchModels(),
     webSearch: loadWorkbenchWebSearch(),
@@ -47,11 +50,27 @@ try {
     staticDir: resolveStaticDir(),
     trustProxy: process.env.WORKBENCH_TRUST_PROXY === 'true',
   })
-  await app.listen({ host, port })
+  app = sqlite
+  await sqlite.listen({ host, port })
+}
+
+try {
+  const target = storageTarget()
+  if (target.driver === 'postgres-rehearsal') {
+    rehearsal = true
+    const address = rehearsalAddress(process.env)
+    const { createPostgresPilot } = await import('./postgres/pilot-app.js')
+    const service = await createPostgresPilot(target.schema)
+    app = service
+    await service.listen(address)
+    console.info('PostgreSQL 本机演练已启动，仅使用本地规则。')
+  } else {
+    await startSqlite()
+  }
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
 } catch (error) {
-  if (app) app.log.error(error, 'Cannot start workbench backend')
+  if (rehearsal) console.error('演练启动失败。请检查专用端口、连接配置、架构和索引。')
   else console.error('Cannot start workbench backend:', error)
   await shutdown()
   process.exitCode = 1

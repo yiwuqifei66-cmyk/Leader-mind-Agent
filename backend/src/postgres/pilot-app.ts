@@ -1,5 +1,10 @@
 import Fastify, { type FastifyRequest, type InjectOptions } from 'fastify';
 import cookie from '@fastify/cookie';
+import { registerRunEvents } from './run-events.js';
+import { registerAttachments } from './attachments.js';
+import { ModelCatalog } from '../model-catalog.js';
+import type { SubmitResult } from './workbench.js';
+import type { AttachmentMediaType } from '../contracts.js';
 import { openPostgresRehearsal } from './connection.js';
 import { accountCookie, accountSessionSeconds, legacyCookie } from '../account-auth.js';
 import { RequestError, type Conversation } from '../contracts.js';
@@ -69,6 +74,9 @@ export async function createPostgresPilot(schema: string) {
     });
 
     app.addHook('onRequest', async (request) => {
+      if (request.raw.socket.localPort === 56548 && request.headers.host !== '127.0.0.1:56548') {
+        throw new RequestError(403, 'ORIGIN_FORBIDDEN', '请通过本机演练地址访问。');
+      }
       if (request.method === 'GET' || request.method === 'HEAD') {
         return;
       }
@@ -106,7 +114,7 @@ export async function createPostgresPilot(schema: string) {
           },
         });
       }
-      if (error instanceof WorkbenchError && error.code === 'NOT_FOUND') {
+      if (error instanceof WorkbenchError && (error.code === 'NOT_FOUND' || error.code === 'EXPIRED')) {
         return reply.code(404).send({
           error: {
             code: 'NOT_FOUND',
@@ -207,8 +215,13 @@ export async function createPostgresPilot(schema: string) {
           sequence: item.latestRun.sequence,
           text: item.latestRun.text,
         };
+        const attachment = item.attachment && item.attachmentSize !== null
+          ? { attachmentId: item.attachment.id, name: item.attachment.name,
+              size: Number(item.attachmentSize), mediaType: item.attachment.mediaType as AttachmentMediaType }
+          : undefined;
         try {
           exchanges.push({
+            ...(attachment ? { attachment } : {}),
             id: item.messageId,
             question: item.question,
             run: item.latestRun.answer ? await verifiedRun(owner, run.id) : run,
@@ -251,17 +264,16 @@ export async function createPostgresPilot(schema: string) {
       if (!UUID_RE.test(request.params.id)) throw new RequestError(404, 'NOT_FOUND', '找不到对话。');
       return visibleHistory(owner, await workbench.history(owner, request.params.id.toLowerCase()));
     });
-    // No model jobs or network calls. Only the deterministic course quote can complete here.
-    app.post<{ Params: { id: string } }>('/api/conversations/:id/messages', async (request, reply) => {
-      const owner = await requireOwner(request);
-      const body = isRecord(request.body) ? request.body : {};
-      const requestId = inputText(body.requestId, 36);
-      if (!UUID_RE.test(requestId) || !UUID_RE.test(request.params.id) ||
-          body.attachmentId !== undefined || body.modelId !== undefined || optionalFlag(body.webSearch)) {
-        throw new RequestError(400, 'INVALID_INPUT', '演练仅支持单轮文字报价。');
-      }
-      const submission = await workbench.submit(owner, request.params.id.toLowerCase(),
-        requestId.toLowerCase(), inputText(body.question, 6000));
+    app.get('/api/health', async () => ({ ok: true }));
+    const local = new ModelCatalog();
+    app.get('/api/workbench/models', async request => {
+      await requireOwner(request);
+      return { ...local.describe(), webSearchAvailable: false };
+    });
+    registerAttachments(app, workbench, requireOwner);
+    registerRunEvents(app, requireOwner, verifiedRun);
+
+    async function finishLocal(owner: string, submission: SubmitResult) {
       const { runId, messageId, sequence } = submission;
       if (!submission.deduplicated) {
         try {
@@ -271,7 +283,29 @@ export async function createPostgresPilot(schema: string) {
           if (!(error instanceof RequestError && error.statusCode === 409)) throw error;
         }
       }
-      return reply.code(202).send({ runId, messageId });
+      return { runId, messageId };
+    }
+    app.post<{ Params: { id: string } }>('/api/runs/:id/retry', async (request, reply) => {
+      const owner = await requireOwner(request);
+      const submission = await store.retry(owner, request.params.id);
+      return reply.code(202).send(await finishLocal(owner, submission));
+    });
+    app.post<{ Params: { id: string } }>('/api/conversations/:id/messages', async (request, reply) => {
+      const owner = await requireOwner(request);
+      const body = isRecord(request.body) ? request.body : {};
+      const requestId = inputText(body.requestId, 36);
+      if (!UUID_RE.test(requestId) || !UUID_RE.test(request.params.id) ||
+          optionalFlag(body.webSearch) || (body.modelId !== undefined && body.modelId !== local.defaultModelId)) {
+        throw new RequestError(400, 'INVALID_INPUT', '演练只允许本地规则，需提供正确的对话与发送编号。');
+      }
+      const attachment = body.attachmentId === undefined ? undefined : inputText(body.attachmentId, 36).toLowerCase();
+      if (attachment && !UUID_RE.test(attachment)) throw new RequestError(400, 'INVALID_INPUT', '附件编号无效。');
+      const empty = body.question === undefined || (typeof body.question === 'string' &&
+        body.question.length <= 6000 && !body.question.trim());
+      const question = attachment && empty ? '' : inputText(body.question, 6000);
+      const submission = await workbench.submit(owner, request.params.id.toLowerCase(),
+        requestId.toLowerCase(), question, attachment);
+      return reply.code(202).send(await finishLocal(owner, submission));
     });
     app.get<{ Params: { id: string } }>('/api/runs/:id', async request => {
       return verifiedRun(await requireOwner(request), request.params.id);
@@ -328,6 +362,12 @@ export async function createPostgresPilot(schema: string) {
     await app.ready();
 
     return {
+      listen: (address: { host: '127.0.0.1'; port: 56548 }) => {
+        if (address.host !== '127.0.0.1' || address.port !== 56548 || process.env.NODE_ENV === 'production') {
+          throw new Error('Invalid rehearsal address');
+        }
+        return app.listen({ host: address.host, port: address.port });
+      },
       inject: (options: InjectOptions) => app.inject(options),
       close: () => app.close(),
     };
