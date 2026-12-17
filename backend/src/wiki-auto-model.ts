@@ -10,10 +10,13 @@ const flag = { type: 'boolean' }
 function shape(properties: Record<string, unknown>) {
   return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false }
 }
-const draftSchema = shape({
-  claims: { type: 'array', items: shape({ source: integer, statement: text, quote: text }) },
-  question: text,
-})
+function draftSchema(sources: ReviewEvidence[]) {
+  const source = { ...integer, enum: sources.map((_, index) => index + 1) }
+  return shape({
+    claims: { type: 'array', items: shape({ source, statement: text, quote: text }) },
+    question: text,
+  })
+}
 const verdictSchema = shape({
   supported: { type: 'array', items: integer },
   complete: flag, scopeMatches: flag, conflict: flag, question: text,
@@ -64,9 +67,13 @@ export async function reviewPolicy(model: ModelClient, title: string, sources: R
     })])
   }
 
+  const numbered = sources.map((source, index) => ({ ...source, source: index + 1 }))
+  const numbering = sources.length === 1
+    ? '本次只有一个来源。每条结论的 source 必须都填 1，换行、拆句或列表不产生新的来源编号。'
+    : '每条结论的 source 必须复制对应 sources 对象的 source 字段，不能按结论顺序递增。'
   let correction = ''
   for (let attempt = 0; attempt < 2; attempt++) {
-    const draft = await call(compose, draftSchema, { title, sources, correction })
+    const draft = await call(compose + numbering, draftSchema(sources), { title, sources: numbered, correction })
     if (!record(draft) || typeof draft.question !== 'string') throw new Error('invalid draft')
     if (draft.question.trim()) return { question: question(draft.question) }
     const claims = checkClaims(draft.claims, sources)
@@ -75,7 +82,7 @@ export async function reviewPolicy(model: ModelClient, title: string, sources: R
       correction = '请逐段覆盖，数字保持原样，摘句须为至少五字的连续原文，缩短正文并核对编号。'
       continue
     }
-    const verdict = await call(verify, verdictSchema, { title, sources, claims, comparisons })
+    const verdict = await call(verify, verdictSchema, { title, sources: numbered, claims, comparisons })
     if (!record(verdict) || typeof verdict.question !== 'string' || typeof verdict.conflict !== 'boolean'
       || typeof verdict.complete !== 'boolean' || typeof verdict.scopeMatches !== 'boolean'
       || !Array.isArray(verdict.supported)) throw new Error('invalid review')

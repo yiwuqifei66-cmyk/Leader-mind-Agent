@@ -2,6 +2,8 @@
 
 ## Wiki 自动审核
 
+样例内容核查记录写入 wiki_source_assessments，按文档、版本和内容摘要匹配。参考稿仅退出重复提醒，未解决事项展示具体问题。正式摘录独立版本化，逐条检查的来源号与结论序号分开。见[复核记录](w3-review/content-review.md)。
+
 启用后，[任务处理](../backend/src/wiki-auto-review.ts)响应启动和共享制度变更。[原文匹配](../backend/src/wiki-auto-sources.ts)筛选范围与版本，[模型检查](../backend/src/wiki-auto-model.ts)起草并独立复核。[存储层](../backend/src/wiki-store.ts)原子发布，异常由审核员通过 GET /api/wiki 的 autoReview 查看，POST /api/wiki/auto-review/retry 可重试。配置、边界和引用验证见[方案 B](w3-review/auto-review.md)。
 
 > 面向快速定位与防黑盒排查的全栈地图；完整接口字段见 [BACKEND_API.md](BACKEND_API.md) 与 [PERSONAL_WORKBENCH_API.md](PERSONAL_WORKBENCH_API.md)，本机详细 Agent 流程图见本机忽略的 `docs/AGENT_ARCHITECTURE.local.md`。

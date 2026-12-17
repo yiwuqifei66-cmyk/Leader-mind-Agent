@@ -147,8 +147,14 @@ export function candidates(db: DatabaseSync, wiki: WikiStore, pinned?: string) {
     const draft = drafts.find(d => d.page.id === page.id)
     jobs.push(build(db, docs, page, draft))
   }
+  const assessment = db.prepare('SELECT disposition,note FROM wiki_source_assessments WHERE document_id=? AND version=? AND content_sha256=?')
   for (const doc of docs.values()) {
     if (assigned.has(doc.documentId)) continue
+    // A local reading can retire a training example from the queue, never turn it into policy evidence.
+    const reading = doc.status === 'sample'
+      ? assessment.get(doc.documentId, doc.version, digest(doc.markdown))
+      : undefined
+    if (reading?.disposition === 'reference') continue
     const prefix = 'auto-policy-' + digest(doc.documentId).slice(0, 24) + '-'
     for (let start = 0; start < Math.max(1, doc.passages.length); start += 6) {
       const id = prefix + (start / 6 + 1)
@@ -162,7 +168,10 @@ export function candidates(db: DatabaseSync, wiki: WikiStore, pinned?: string) {
         sources: parts.map(p => ({ documentId: doc.documentId, version: doc.version, passageId: p.passageId })),
       }
       const job = build(db, docs, page, state.kind === 'pending' ? state.draft : undefined)
-      if (doc.issue === '待核样例') job.issue = '待核样例，请确认与老师提供的哪份现行文件、哪个版本对应。'
+      if (doc.issue === '待核样例') {
+        job.issue = String(reading?.note || '待核样例，请确认与老师提供的哪份现行文件、哪个版本对应。')
+        job.fingerprint = digest(JSON.stringify([job.fingerprint, doc.version, job.issue]))
+      }
       jobs.push(job)
       if (doc.issue) break
     }

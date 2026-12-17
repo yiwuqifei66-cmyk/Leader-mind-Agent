@@ -397,6 +397,16 @@ export class WikiStore {
         CREATE UNIQUE INDEX IF NOT EXISTS wiki_open_issue ON wiki_issues(page_id, message)
           WHERE resolved_at IS NULL;
 
+        CREATE TABLE IF NOT EXISTS wiki_source_assessments (
+          document_id TEXT NOT NULL,
+          version TEXT NOT NULL,
+          content_sha256 TEXT NOT NULL,
+          disposition TEXT NOT NULL CHECK (disposition IN ('reference','question')),
+          note TEXT NOT NULL,
+          assessed_at TEXT NOT NULL,
+          PRIMARY KEY(document_id, version, content_sha256)
+        );
+
         CREATE TABLE IF NOT EXISTS wiki_auto_reviews (
           page_id TEXT PRIMARY KEY,
           title TEXT NOT NULL,

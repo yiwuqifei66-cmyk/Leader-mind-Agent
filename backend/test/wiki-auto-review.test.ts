@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { openDatabase } from '../src/database.js'
 import { KnowledgeStore } from '../src/knowledge.js'
 import { WikiStore } from '../src/wiki-store.js'
+import { digest } from '../src/wiki-auto-sources.js'
 import { AutoReview } from '../src/wiki-auto-review.js'
 import { wikiContext } from '../src/wiki-query.js'
 import type { AgentContext } from '../src/agent/context.js'
@@ -36,6 +37,27 @@ function setup(t: TestContext, model: ModelClient = echo, timeout = 2000) {
     aliases: [], links: [], sources: [{ documentId: 'leave', version: '1', passageId: 'p1' }] }, 'editor')
   return { db, wiki, service, knowledge, propose }
 }
+
+test('参考稿只对已读版本退出队列，疑点按原文显示，换版重查，不提升来源状态', async t => {
+  let calls = 0
+  const { db, knowledge, wiki, service } = setup(t, { async generate() { calls++; return {} } })
+  const sample = policy().replace('reviewed', 'sample')
+  knowledge.importMarkdown(sample)
+  await service.run()
+  const save = db.prepare("INSERT OR REPLACE INTO wiki_source_assessments VALUES('leave','1',?,?,?,datetime('now'))")
+  save.run(digest(sample), 'question', '以哪份考勤规定为准？')
+  await service.run()
+  assert.equal(service.snapshot().exceptions[0]?.question, '以哪份考勤规定为准？')
+  save.run(digest(sample), 'reference', '旧话术仅用于带教')
+  await service.run()
+  assert.equal(service.snapshot().exceptions.length, 0)
+  assert.equal(knowledge.preview('leave','1','p1')?.status, 'sample')
+  knowledge.importMarkdown(policy('2').replace('reviewed', 'sample'))
+  await service.run()
+  assert.equal(service.snapshot().exceptions.length, 1)
+  assert.equal(calls, 0)
+  assert.equal(wiki.pages().length, 0)
+})
 
 test('独立导入进程写入同一库，服务按变更自动复核，停止后不再触发', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'leader-wiki-events-'))
@@ -152,6 +174,26 @@ test('引用伪造、错误数字、缺少逐项复核和格式错误均不发�
     assert.equal(wiki.pages().length, 0)
     assert.equal(service.snapshot().exceptions.length, 1)
   }
+})
+
+test('同一段的多条结论使用同一来源号，错号拒绝后重新起草', async t => {
+  let attempts = 0
+  const second = '是否符合补课条件由带班老师核实。'
+  const { knowledge, service, wiki } = setup(t, { async generate(req) {
+    const data = JSON.parse(req.input)
+    if (data.claims) return { ...pass, supported: [1, 2] }
+    assert.equal(data.sources[0].source, 1)
+    assert.match(req.instructions, /每条结论的 source 必须都填 1/u)
+    attempts++
+    return { question: '', claims: [
+      { source: 1, statement: message, quote: message },
+      { source: attempts === 1 ? 2 : 1, statement: second, quote: second },
+    ] }
+  } })
+  knowledge.importMarkdown(policy('1', message + '\n' + second))
+  await service.run()
+  assert.equal(attempts, 2)
+  assert.equal(wiki.pages()[0]?.body.split('[S1]').length, 3)
 })
 
 test('超时后终止，保留核实问题', async t => {

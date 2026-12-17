@@ -7,7 +7,7 @@
 | 技术验证 | [专项结果](technical.md)记录调整前的 38 项验证 | [移除每周自动整理](design.md)，开发者按批检查上传结果 |
 | 教务评测 | [初评](pilot.md)3 题合格，[同题复测](flash-retest.md)9 题合格。[百题离线检查](offline-review.md)另列 | [制度依据检查](answer-safety.md)已本地实施，教师复核与跨题验证待做 |
 | 老师补料 | [61 份待核清单与六个候选主题](source-review.md)中有 22 份优先项，另有两组重复正文 | 先用[老师填写版](teacher.md)确认关键规则，内部按[核查清单](inventory.md)处理索引，勿要求重复交件 |
-| Wiki 审核 | [自动审核 B 方案](auto-review.md)已在本机主库启用。首批报价页已发布，另有 5 页需核实 | 先按[老师填写版](teacher.md)确认依据，其他 37 份原文单列，未建页 |
+| Wiki 审核 | [内容复核结果](content-review.md)记录 11 页已发布，待审稿 0 份。本机启用[自动审核 B 方案](auto-review.md) | 仅核对[三组差异和两组资料缺口](questions-for-confirmation.md) |
 
 ## 每次上传后由开发者检查
 
