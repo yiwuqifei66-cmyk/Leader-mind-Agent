@@ -59,7 +59,7 @@ test('PG retry reuses the failed message and follow-ups recheck the preceding qu
     const submit = (question: string) => workbench.submit(owner, conversation.id, randomUUID(), question)
     const first = await submit('线上课多少钱？')
     await assert.rejects(retryFailed(pool, schema, owner, first.runId), conflict)
-    await workbench.failPendingQuote(owner, first.runId, 0)
+    await workbench.failPendingRun(owner, first.runId, 0)
     await assert.rejects(retryFailed(pool, schema, other, first.runId), missing)
     const retry = () => retryFailed(pool, schema, owner, first.runId)
     const retries = await Promise.all([retry(), retry(), retry()])

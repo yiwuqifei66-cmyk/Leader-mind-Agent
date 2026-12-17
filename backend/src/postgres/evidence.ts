@@ -170,7 +170,31 @@ export class PostgresEvidenceStore {
     })
   }
 
-  // Resolve each quote against current policy even when the format came from history.
+  // Resolve every reference against the current policy before exposing an answer.
+  publish(owner: string, runId: string, sequence: number, answer: Answer, ids: string[], text: string) {
+    return this.withRun(owner, runId, 'write', async (client, run, context) => {
+      if (Number(run.sequence) !== sequence || !ids.length || answer.citations.length) throw stale()
+      const citations: Answer['citations'] = []
+      for (const id of new Set(ids)) {
+        const result = await client.query<PassageKey>(
+          `UPDATE run_references SET published = 1 WHERE id = $1 AND run_id = $2
+           RETURNING document_id AS "documentId", version, passage_id AS "passageId"`, [id, runId],
+        )
+        const key = result.rows[0]
+        if (!key) throw stale()
+        const { title, section, status } = await this.readPolicy(client, context, key)
+        citations.push({ ...key, title, section, status, category: 'policy' })
+      }
+      const completed = await client.query(
+        `UPDATE runs SET status = 'completed', sequence = sequence + 1, answer_id = $1, answer = $2, text = $3
+         WHERE id = $4 AND sequence = $5 AND status = 'running'`,
+        [answer.id, JSON.stringify({ ...answer, citations }), text, runId, sequence],
+      )
+      if (completed.rowCount !== 1) throw stale()
+    })
+  }
+
+  // Quotes have a separate transaction that also locks the current Wiki version.
   answerQuote(ownerId: string, runId: string, expectedSequence: number): Promise<Answer> {
     return this.withRun(ownerId, runId, 'write', async (client, run, context) => {
       if (!Number.isSafeInteger(expectedSequence) || Number(run.sequence) !== expectedSequence) {

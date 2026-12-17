@@ -577,9 +577,9 @@ export class PostgresWorkbench {
     });
   }
 
-  async failPendingQuote(ownerId: string, runId: string, sequence: number) {
+  async failPendingRun(ownerId: string, runId: string, sequence: number, code = 'LOCAL_RUN_FAILED') {
     return this.withTransaction(async client => {
-      const error = { code: 'QUOTE_UNAVAILABLE', message: '无法核实当前报价，请核对问题和适用制度。' };
+      const error = { code, message: code === 'WIKI_CHANGED' ? '请核对适用制度和原文版本。' : '本地回复未完成，请核实资料后重试。' };
       await client.query(
         `UPDATE runs r SET status = 'failed', sequence = sequence + 1, error = $4
          FROM conversations c WHERE c.id = r.conversation_id AND c.session_id = $1

@@ -129,7 +129,13 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
       const send = (question: string, requestId = randomUUID()) => pilot!.inject({
         method: 'POST', url: `/api/conversations/${id}/messages`, cookies, payload: { question, requestId },
       })
-      const failed = await send('帮我写个家长群通知')
+      const waitForRun = async (runId: string) => {
+        const response = await pilot!.inject({ method: 'GET', url: '/api/runs/' + runId + '/events', cookies })
+        assert.equal(response.statusCode, 200)
+        assert.match(response.body, /"status":"(completed|failed)"/)
+      }
+      const failed = await send('模拟故障')
+      await waitForRun(failed.json().runId)
       const failedRun = await pilot.inject({ method: 'GET', url: '/api/runs/' + failed.json().runId, cookies })
       assert.equal(failedRun.json().status, 'failed')
       assert.equal(failedRun.json().answer, undefined)
@@ -138,6 +144,7 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
       const sent = await send(question, requestId)
       assert.equal(sent.statusCode, 202)
       assert.deepEqual((await send(question, requestId)).json(), sent.json())
+      await waitForRun(sent.json().runId)
       const runUrl = '/api/runs/' + sent.json().runId
       const result = await pilot.inject({ method: 'GET', url: runUrl, cookies })
       assert.equal(result.statusCode, 200)
@@ -153,6 +160,34 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
       for (const url of [runUrl, previewUrl]) {
         assert.equal((await pilot.inject({ method: 'GET', url, cookies: otherCookies })).statusCode, 404)
       }
+      const followup = await send('那线下呢？')
+      await waitForRun(followup.json().runId)
+      const reply = await pilot.inject({ method: 'GET', url: '/api/runs/' + followup.json().runId, cookies })
+      assert.match(reply.json().text, /线下课程原价 800 元/)
+      const upload = await pilot.inject({
+        method: 'POST', url: historyUrl + '/attachments?fileName=notes.txt', cookies,
+        headers: { 'content-type': 'application/octet-stream' }, payload: Buffer.from('第一行：本地合成附件，计划周二试听。'),
+      })
+      assert.equal(upload.statusCode, 201)
+      const attached = await pilot.inject({
+        method: 'POST', url: historyUrl + '/messages', cookies, payload: {
+          requestId: randomUUID(), question: '读取附件', attachmentId: upload.json().attachmentId,
+        },
+      })
+      await waitForRun(attached.json().runId)
+      const reading = await pilot.inject({ method: 'GET', url: '/api/runs/' + attached.json().runId, cookies })
+      assert.equal(reading.json().answer.kind, 'attachment_read')
+      assert.match(reading.json().text, /周二试听/)
+      assert.deepEqual(reading.json().answer.citations, [])
+      const historyWithFile = await pilot.inject({ method: 'GET', url: historyUrl, cookies })
+      assert.equal(historyWithFile.json().exchanges.at(-1).attachment.size, upload.json().size)
+      const generic = await submit('课程说明如何核对？')
+      const registered = await evidence.register(owner, generic.runId, key)
+      const reviewed = { ...answer, id: randomUUID(), citations: [] }
+      await assert.rejects(evidence.publish(owner, generic.runId, 0, reviewed, [registered.referenceId, randomUUID()], '合成测试'), stale)
+      await assert.rejects(evidence.preview(owner, generic.runId, key), missing)
+      await evidence.publish(owner, generic.runId, 0, reviewed, [registered.referenceId], '合成测试')
+      assert.equal((await evidence.preview(owner, generic.runId, key)).text, preview.text)
       const pending = await submit('线上课程价格是多少？')
       await evidence.register(owner, pending.runId, key)
       const markdown = priceTable('2').replace('700 元', '750 元')

@@ -1,5 +1,6 @@
 import Fastify, { type FastifyRequest, type InjectOptions } from 'fastify';
 import cookie from '@fastify/cookie';
+import { executeLocalRun } from './local-run.js';
 import { registerRunEvents } from './run-events.js';
 import { registerAttachments } from './attachments.js';
 import { ModelCatalog } from '../model-catalog.js';
@@ -64,7 +65,9 @@ export async function createPostgresPilot(schema: string) {
     const app = Fastify({ logger: false });
     await app.register(cookie);
 
+    const pending = new Set<Promise<void>>();
     app.addHook('onClose', async () => {
+      await Promise.allSettled([...pending]);
       await store.close();
     });
 
@@ -224,7 +227,7 @@ export async function createPostgresPilot(schema: string) {
             ...(attachment ? { attachment } : {}),
             id: item.messageId,
             question: item.question,
-            run: item.latestRun.answer ? await verifiedRun(owner, run.id) : run,
+            run: item.latestRun.answer || run.status === 'failed' ? await verifiedRun(owner, run.id) : run,
           });
         } catch (error) {
           if (!(error instanceof RequestError && [404, 409].includes(error.statusCode))) throw error;
@@ -273,22 +276,20 @@ export async function createPostgresPilot(schema: string) {
     registerAttachments(app, workbench, requireOwner);
     registerRunEvents(app, requireOwner, verifiedRun);
 
-    async function finishLocal(owner: string, submission: SubmitResult) {
-      const { runId, messageId, sequence } = submission;
+    function scheduleLocal(owner: string, submission: SubmitResult) {
+      const { runId, messageId } = submission;
       if (!submission.deduplicated) {
-        try {
-          await store.evidence.answerQuote(owner, runId, sequence);
-        } catch (error) {
-          await workbench.failPendingQuote(owner, runId, sequence);
-          if (!(error instanceof RequestError && error.statusCode === 409)) throw error;
-        }
+        const task = executeLocalRun(store, owner, submission);
+        pending.add(task);
+        void task.catch(() => console.warn('演练回答状态未能保存，请检查数据库连接。'))
+          .finally(() => pending.delete(task));
       }
       return { runId, messageId };
     }
     app.post<{ Params: { id: string } }>('/api/runs/:id/retry', async (request, reply) => {
       const owner = await requireOwner(request);
       const submission = await store.retry(owner, request.params.id);
-      return reply.code(202).send(await finishLocal(owner, submission));
+      return reply.code(202).send(scheduleLocal(owner, submission));
     });
     app.post<{ Params: { id: string } }>('/api/conversations/:id/messages', async (request, reply) => {
       const owner = await requireOwner(request);
@@ -305,7 +306,7 @@ export async function createPostgresPilot(schema: string) {
       const question = attachment && empty ? '' : inputText(body.question, 6000);
       const submission = await workbench.submit(owner, request.params.id.toLowerCase(),
         requestId.toLowerCase(), question, attachment);
-      return reply.code(202).send(await finishLocal(owner, submission));
+      return reply.code(202).send(scheduleLocal(owner, submission));
     });
     app.get<{ Params: { id: string } }>('/api/runs/:id', async request => {
       return verifiedRun(await requireOwner(request), request.params.id);

@@ -28,7 +28,7 @@ export function activeAttachment(input: AgentInput): AttachmentInput | undefined
 }
 
 export function readsAttachmentDirectly(question: string, intent: string): boolean {
-  if (!question.trim()) return true
+  if (!question.trim() || /^(?:请)?读取(?:这份|这个)?(?:附件|文件|文档)[。！!？?]*$/u.test(question.trim())) return true
   if (intent === 'trial_rule' || intent === 'trial_checklist') return false
   return attachmentReadingQuestion.test(question) || (intent === 'method' && referenceToAttachment.test(question)
     && !/怎么(?:办|处理|核对)|流程|规则|规定|如何办理/u.test(question))

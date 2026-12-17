@@ -99,7 +99,7 @@ test('server.ts serves PG snapshots, deltas, resume, retries and session revocat
       await wb.append(owner, first.runId, 1, '第二段')
       const resumed = await stream(events)
       assert.match(await resumed.next(), /id: 2\nevent: snapshot[\s\S]+第一段第二段/)
-      await wb.failPendingQuote(owner, first.runId, 2)
+      await wb.failPendingRun(owner, first.runId, 2)
       assert.match(await resumed.next(), /id: 3\nevent: failed/)
       assert.equal(await resumed.next(), '')
       const retry = 'runs/' + first.runId + '/retry'
@@ -109,6 +109,12 @@ test('server.ts serves PG snapshots, deltas, resume, retries and session revocat
       const submission = await repeated.json()
       assert.equal(submission.messageId, first.messageId)
       assert.deepEqual(await (await request(retry, teacher.token, 'POST')).json(), submission)
+      const retryStream = await stream('runs/' + submission.runId + '/events')
+      let terminal = await retryStream.next()
+      while (!terminal.includes('"status":"completed"') && !terminal.includes('"status":"failed"') && terminal) {
+        terminal = await retryStream.next()
+      }
+      assert.match(terminal, /"status":"completed"/)
       const second = await wb.submit(owner, conversation.id, randomUUID(), '退出测试')
       const active = await stream('runs/' + second.runId + '/events')
       assert.match(await active.next(), /event: snapshot/)
