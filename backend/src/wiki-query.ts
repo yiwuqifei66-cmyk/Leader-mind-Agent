@@ -118,6 +118,10 @@ function scoreCandidatePage(
 ): { tier: number; specificity: number } | null {
   let bestTier = 0
   let bestSpecificity = 0
+  if (page.id === 'edu-review-pricing' && /(?:线上|线下)(?:课|课程|班)?(?:的)?(?:学费|价格|多少钱|优惠|报价)/u.test(query)) {
+    bestTier = 3
+    bestSpecificity = 4
+  }
   const allowFuzzy = isStructuredScenarioId(page.id) && page.kind === 'scenario'
 
   for (const rawTerm of [page.title, ...page.aliases]) {

@@ -1,5 +1,7 @@
 # 项目概览（OVERVIEW）
 
+本机教务 Wiki 采用[自动审核方案 B](w3-review/auto-review.md)。已审核、已脱敏且有适用范围的共享制度可自动整理、复核和发布，异常交审核员。老师的正式答复引用现行原文。
+
 > 面向新开对话与协作者的 1 分钟全局速览；详细范围与协作红线见 [SCOPE.md](SCOPE.md)、[DECISIONS.md](DECISIONS.md) 和根目录 [AGENTS.md](../AGENTS.md)。
 
 ## 1. 一句话定位

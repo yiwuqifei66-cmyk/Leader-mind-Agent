@@ -14,6 +14,7 @@ function createTestDb(): DatabaseSync {
       withdrawn INTEGER NOT NULL DEFAULT 0,
       owner_session TEXT,
       category TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'reviewed',
       PRIMARY KEY (document_id, version)
     );
 

@@ -18,7 +18,10 @@ import {
 } from './wiki-scenario.js'
 import type { WikiPage, WikiStore } from './wiki-store.js'
 
+import type { AutoReview } from './wiki-auto-review.js'
+
 type Options = {
+  autoReview?: AutoReview
   db: DatabaseSync
   wiki?: WikiStore
   maintenance?: WikiMaintenanceService
@@ -71,6 +74,7 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
           tasks: [],
         }
     return {
+      ...(options.autoReview ? { autoReview: options.autoReview.snapshot() } : {}),
       pages: wiki.pages(),
       drafts: wiki.drafts(),
       issues: wikiIssues(db, wiki),
@@ -80,6 +84,14 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
       ...(organizationEnabled ? { organizationEnabled: true as const } : {}),
     }
   })
+
+  if (options.autoReview) {
+    app.post('/api/wiki/auto-review/retry', request => {
+      reviewer(request)
+      void options.autoReview!.run(true)
+      return { ok: true }
+    })
+  }
 
   app.post('/api/wiki/maintenance/scan', request => {
     reviewer(request)

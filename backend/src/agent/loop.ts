@@ -411,7 +411,8 @@ export async function runKnowledgeLoop({ input, context, model, search, webSearc
   const directory = await catalog?.(runId, signal) ?? []
   const basePolicy = lookupPolicy(context.topicQuestion, directory)
   const isPriceWiki = Boolean(priceTopic)
-  const isScenarioWiki = !isPriceWiki && wiki?.mode === 'scenario' && wiki.guides.some(guide => guide.structured)
+  const isScenarioWiki = !isPriceWiki && wiki?.mode === 'scenario' && wiki.guides.some(guide =>
+    guide.structured || (guide.kind === 'policy' && /^(edu-review-|auto-policy-)/u.test(guide.id)))
   const hasLegacyScenarioWiki = !isPriceWiki && !isScenarioWiki && wiki?.mode === 'scenario' && wiki.guides.length > 0
   const promptMode: 'none' | 'price' | 'scenario' = isPriceWiki ? 'price' : isScenarioWiki ? 'scenario' : 'none'
   const requiresLookup = basePolicy.requiresLookup || isScenarioWiki

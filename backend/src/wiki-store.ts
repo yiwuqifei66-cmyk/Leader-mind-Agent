@@ -397,6 +397,15 @@ export class WikiStore {
         CREATE UNIQUE INDEX IF NOT EXISTS wiki_open_issue ON wiki_issues(page_id, message)
           WHERE resolved_at IS NULL;
 
+        CREATE TABLE IF NOT EXISTS wiki_auto_reviews (
+          page_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          fingerprint TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('blocked','published','checking')),
+          question TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS wiki_logs (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           action TEXT NOT NULL,
@@ -526,6 +535,10 @@ export class WikiStore {
     })
   }
 
+  private autoBlocked(pageId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM wiki_auto_reviews WHERE page_id=? AND state!='published'").get(pageId);
+  }
+
   current(pageId: string): (WikiPage & {version: number}) | null {
     const row = this.db
       .prepare(
@@ -545,7 +558,7 @@ export class WikiStore {
       return null;
     }
     const page = this.hydrateVersion(row);
-    return page.sources.every(source => this.isSourceActiveSharedPolicy(source))
+    return !this.autoBlocked(pageId) && page.sources.every(source => this.isSourceActiveSharedPolicy(source))
       ? { ...page, version: row.version } : null;
   }
 
@@ -752,6 +765,11 @@ export class WikiStore {
     };
   }
 
+  // The automatic reviewer commits source rebinding, approval and its audit result together.
+  private draftWrite<T>(write: () => T): T {
+    return this.db.isTransaction ? write() : writeTransaction(this.db, write);
+  }
+
   edit(draftId: string, revision: number, page: WikiPage, actor: string): WikiDraft {
     const validDraftId = validateDraftId(draftId);
     const validRevision = validatePositiveInt(revision, 'INVALID_REVISION', '草稿修订号');
@@ -759,7 +777,7 @@ export class WikiStore {
     const validPage = normalizeAndValidatePage(page);
     const canonical = canonicalizePage(validPage);
 
-    return writeTransaction(this.db, () => {
+    return this.draftWrite(() => {
       const existing = this.db
         .prepare(
           `
@@ -821,7 +839,7 @@ export class WikiStore {
     const validRevision = validatePositiveInt(revision, 'INVALID_REVISION', '草稿修订号');
     const validActor = validateActor(actor);
 
-    writeTransaction(this.db, () => {
+    this.draftWrite(() => {
       const existing = this.db
         .prepare(
           `
@@ -853,6 +871,11 @@ export class WikiStore {
       }
 
       this.assertValidSources(page.sources);
+      if (page.kind === 'policy' && page.sources.some(source => !this.db.prepare(
+        "SELECT 1 FROM knowledge_documents WHERE document_id=? AND version=? AND status='reviewed'"
+      ).get(source.documentId, source.version))) {
+        throw new RequestError(409, 'WIKI_UNREVIEWED', '正式制度必须有已审核的原文。');
+      }
       if (isStructuredScenarioId(page.id)) {
         validateStructuredScenarioPage(this.db, page);
       }
@@ -960,6 +983,7 @@ export class WikiStore {
         throw new RequestError(409, 'REVISION_CONFLICT', '草稿状态已变化，审批失败。');
       }
 
+      this.db.prepare('DELETE FROM wiki_auto_reviews WHERE page_id=?').run(page.id);
       this.recordLog('approve', validActor, page.id, now);
     });
   }
@@ -1005,6 +1029,7 @@ export class WikiStore {
         throw new RequestError(409, 'REVISION_CONFLICT', '草稿状态已变化，驳回失败。');
       }
 
+      this.db.prepare('DELETE FROM wiki_auto_reviews WHERE page_id=?').run(existing.page_id);
       this.recordLog('reject', validActor, existing.page_id, now);
     });
   }
@@ -1048,6 +1073,7 @@ export class WikiStore {
       }
 
       this.db.prepare(`DELETE FROM wiki_search WHERE page_id = ?`).run(validPageId);
+      this.db.prepare('DELETE FROM wiki_auto_reviews WHERE page_id=?').run(validPageId);
       this.recordLog('withdraw', validActor, validPageId, now);
     });
   }
@@ -1089,7 +1115,7 @@ export class WikiStore {
 
     return rows.map((row) => {
       const page = this.hydrateVersion(row);
-      const stale = page.sources.some((source) => !this.isSourceActiveSharedPolicy(source));
+      const stale = this.autoBlocked(page.id) || page.sources.some((source) => !this.isSourceActiveSharedPolicy(source));
       return {
         ...page,
         version: row.version,

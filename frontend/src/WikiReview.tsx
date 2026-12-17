@@ -24,6 +24,12 @@ type Review = {
   issues: { id?: number; pageId: string; message: string }[]
   logs: { action: string; actor: string; pageId: string; at: string }[]
   modelAvailable: boolean
+  autoReview?: {
+    running: boolean
+    failure: string
+    published: number
+    exceptions: { pageId: string; title: string; question: string }[]
+  }
   maintenance?: MaintenanceSnapshot
   organizationEnabled?: boolean
 }
@@ -169,6 +175,8 @@ function Editor({ draft, review, reload }: { draft: Draft; review: Review; reloa
     {previous && <details><summary>对照已发布的第 {previous.version} 版</summary><Snapshot page={previous} /></details>}
     <div className={panel}>
       <strong>核对原文 · {saved.sources.length} 段</strong>
+      {saved.kind === 'policy' && evidence.data?.sources.some(s => s.status !== 'reviewed') &&
+        <p className={muted}>有待核或失效的原文。请先核实并导入正式版本，再核对引用。</p>}
       {evidence.error && <span role="alert">{evidence.error}</span>}
       {!saved.sources.length && '此页只有沟通建议，不能作为制度依据。'}
       {evidence.data?.sources.map((s, index) => <details key={s.documentId + s.version + s.passageId} open={s.stale || saved.sources.length <= 2}>
@@ -213,7 +221,7 @@ function Editor({ draft, review, reload }: { draft: Draft; review: Review; reloa
           body: JSON.stringify({ ...revision, title, body, aliases: split(aliases), links: split(links) }) })
         reload()
       })}>保存草稿</button>
-      <button className={primary} disabled={dirty || !evidence.data || stale} onClick={() => decide('approve')}>审核并发布</button>
+      <button className={primary} disabled={dirty || !evidence.data || stale || (saved.kind === 'policy' && evidence.data.sources.some(s => s.status !== 'reviewed'))} onClick={() => decide('approve')}>审核并发布</button>
       <button className={secondary} onClick={() => decide('reject')}>驳回</button>
     </div>
   </fieldset>
@@ -223,7 +231,7 @@ function ReviewBoard() {
   const task = usePersonalTask()
   const loadReview = useCallback((signal: AbortSignal) => request<Review>('/api/wiki', { signal }), [])
   const shouldPoll = useCallback((value: Review) =>
-    Boolean(value.maintenance && (value.maintenance.running || value.maintenance.counts.pending > 0)), [])
+    Boolean(value.autoReview?.running || (value.maintenance && (value.maintenance.running || value.maintenance.counts.pending > 0))), [])
   const { data, reload, error } = usePersonalResource(loadReview, shouldPoll)
   const [selected, setSelected] = useState('')
   const [published, setPublished] = useState(false)
@@ -236,6 +244,9 @@ function ReviewBoard() {
   const current = data.pages.find(p => p.id === page?.id)
   const draft = data.drafts.find(d => d.page.id === page?.id)
   const pendingDraftIds = new Set(data.drafts.map(d => d.id))
+  const pageIds = new Set([...data.drafts.map(d => d.page.id), ...data.pages.map(p => p.id)])
+  const pageChecks = data.autoReview?.exceptions.filter(item => pageIds.has(item.pageId)) ?? []
+  const sourceChecks = data.autoReview?.exceptions.filter(item => !pageIds.has(item.pageId)) ?? []
   function update(action: 'withdraw' | 'revise') {
     if (!current || (action === 'withdraw' && !window.confirm('撤回后立即停止用于问答。确认撤回？'))) return
     void task.run(async () => {
@@ -249,13 +260,41 @@ function ReviewBoard() {
       <button className={!creating && !published ? primary : secondary} onClick={() => { setCreating(false); setPublished(false) }}>待审核 {data.drafts.length}</button>
       <button className={!creating && published ? primary : secondary} onClick={() => { setCreating(false); setPublished(true) }}>已发布 {data.pages.length}</button>
       <button className={creating ? primary : secondary} disabled={task.pending} onClick={() => setCreating(value => !value)}>从原文创建场景</button>
-      <button className={secondary} disabled={task.pending} onClick={() => void task.run(async () => {
+      {!data.autoReview && <button className={secondary} disabled={task.pending} onClick={() => void task.run(async () => {
         const result = await post<{ documents: number; passages: number; created: number }>('/api/wiki/scan')
         setSummary('扫描了 ' + result.documents + ' 份共享资料，共 ' + result.passages + ' 段，新增 ' + result.created + ' 份草稿。')
         reload()
-      })}>扫描共享资料</button>
+      })}>扫描共享资料</button>}
       <button className={secondary} onClick={reload}>刷新</button>
     </div>
+    {data.autoReview && <section className={panel}>
+      <strong>自动审核{data.autoReview.running ? '进行中' : ''} · 已自动发布 {data.autoReview.published} 页</strong>
+      <p className={muted}>仅已审核且已脱敏的共享制度参与自动发布。待核样例请先核对正式原文。</p>
+      {data.autoReview.failure && <p role="alert">{data.autoReview.failure}</p>}
+      <details open={pageChecks.length > 0}>
+        <summary>页面需要核实 · {pageChecks.length} 项</summary>
+        <div className="max-h-64 space-y-2 overflow-y-auto">
+          {pageChecks.map(item => {
+            const pending = data.drafts.some(d => d.page.id === item.pageId)
+            return <div key={item.pageId} className={muted}>
+              <strong>{item.title}</strong>　{item.question}
+              <button className={secondary}
+                onClick={() => { setSelected(item.pageId); setPublished(!pending); setCreating(false) }}>查看对照</button>
+            </div>
+          })}
+        </div>
+      </details>
+      {!!sourceChecks.length && <details>
+        <summary>其他原文待核 · {sourceChecks.length} 项（未建页）</summary>
+        <div className="max-h-64 space-y-2 overflow-y-auto">
+          {sourceChecks.map(item => <p key={item.pageId} className={muted}><strong>{item.title}</strong>　{item.question}</p>)}
+        </div>
+      </details>}
+      <button className={secondary} disabled={task.pending || data.autoReview.running} onClick={() => void task.run(async () => {
+        await post('/api/wiki/auto-review/retry', {})
+        reload()
+      })}>重新核对异常项</button>
+    </section>}
     {creating && <WikiScenarioCreator
       modelAvailable={data.modelAvailable}
       onCancel={() => setCreating(false)}
@@ -306,7 +345,7 @@ function ReviewBoard() {
       </select>}
     {!creating && !published && draft && <Editor key={draft.id + draft.revision} draft={draft} review={data} reload={reload} />}
     {!creating && published && current && <>
-      <strong>第 {current.version} 版 · {current.stale ? '原文失效，已停用' : '生效中'}</strong>
+      <strong>第 {current.version} 版 · {current.stale ? '原文或审核结果待核，已停用' : '生效中'}</strong>
       <Snapshot page={current} />
       <div className="flex flex-wrap gap-2">
         <button className={secondary} disabled={task.pending || current.stale || !!draft} onClick={() => update('revise')}>

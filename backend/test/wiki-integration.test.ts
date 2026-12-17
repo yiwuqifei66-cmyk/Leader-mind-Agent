@@ -9,6 +9,7 @@ import { openDatabase } from '../src/database.js'
 import { KnowledgeStore } from '../src/knowledge.js'
 import { priceScenarioId, scanWiki, wikiIssues } from '../src/wiki-ingest.js'
 import { WikiStore } from '../src/wiki-store.js'
+import { AutoReview } from '../src/wiki-auto-review.js'
 import { WorkbenchStore } from '../src/workbench-store.js'
 
 const priceId = 'team-edu-v1-course-pricing'
@@ -52,6 +53,76 @@ async function setup(t: TestContext, model?: ModelClient, wikiEnabled = true) {
   }
   return { db, app, knowledge, teacher, reviewer, ask, api }
 }
+
+test('报价按现行表头选列，线上线下分别引用正式原文，不能套错起算点', async t => {
+  const { knowledge, db, ask } = await setup(t)
+  const table = ['| 项目 | 线下课程 | 线上课程 |','| --- | --- | --- |',
+    '| 课程原价 | 800 元 | 700 元 |','| 试听优惠价 | 600 元 | 500 元 |',
+    '| 优惠有效规则 | 试听结束 3 小时内报名享受优惠价 | 添加老师后 24 小时内报名享受优惠价 |'].join('\n')
+  knowledge.importMarkdown(quote().replace(/课程统一标价.*/u, table))
+  const wiki = new WikiStore(db)
+  const page = wiki.propose({ id:'edu-review-pricing', title:'报价核对', body:'仅用于导航', aliases:[], links:[], kind:'policy',
+    sources:[{documentId:priceId,version:'1',passageId:'p1'}] }, 'tester')
+  wiki.approve(page.id, 1, 'tester')
+  for (const [query, pattern] of [['线上课多少钱，优惠从什么时候开始算？', /700 元.+500 元[\s\S]+24 小时/u],
+    ['线下班的价格是多少？', /800 元.+600 元[\s\S]+3 小时/u]] as const) {
+    const result = await ask(query)
+    assert.equal(result.kind, 'answered')
+    assert.match(result.deliverable!.text, pattern)
+    assert.deepEqual(result.citations.map(hit => [hit.documentId, hit.version, hit.passageId]), [[priceId,'1','p1']])
+  }
+})
+
+test('仅指定审核员可查看异常并重试自动审核', async t => {
+  const old = process.env.WORKBENCH_WIKI_AUTO_REVIEW
+  process.env.WORKBENCH_WIKI_AUTO_REVIEW = 'true'
+  try {
+    const { app, teacher, api, knowledge } = await setup(t)
+    knowledge.importMarkdown(quote('1', 'sample'))
+    const url = '/api/wiki/auto-review/retry'
+    assert.equal((await app.inject({ method: 'POST', url, headers: teacher, payload: {} })).statusCode, 403)
+    assert.equal((await app.inject({ url: '/api/wiki', headers: teacher })).statusCode, 403)
+    assert.equal((await api('/auto-review/retry', {})).statusCode, 200)
+    const result = (await api('')).json()
+    assert.match(result.autoReview.exceptions[0].question, /待核样例/u)
+    assert.equal(result.autoReview.published, 0)
+  } finally {
+    if (old === undefined) delete process.env.WORKBENCH_WIKI_AUTO_REVIEW
+    else process.env.WORKBENCH_WIKI_AUTO_REVIEW = old
+  }
+})
+
+test('自动制度发布后老师问答仅引用现行原文，换版更新引用', async t => {
+  const calls: string[] = []
+  const { knowledge, db, ask } = await setup(t, { async generate(request) {
+    const data = JSON.parse(request.input)
+    const hit = data.observations[0]
+    calls.push(data.wikiGuides?.[0]?.id)
+    return { action: 'answer', kind: 'answered', title: hit.excerpt, deliverableKind: 'steps',
+      paragraphs: [hit.excerpt], referenceIds: [hit.referenceId] }
+  } })
+  const wiki = new WikiStore(db)
+  const service = new AutoReview(db, wiki, { async generate(request) {
+    const data = JSON.parse(request.input)
+    if (data.claims) return { complete: true, scopeMatches: true, supported: [1], conflict: false, question: '' }
+    const text = data.sources[0].text
+    return { claims: [{ source: 1, statement: text, quote: text }], question: '' }
+  } })
+  for (const version of ['1','2']) {
+    const rule = '线上班每学期安排' + version + '次口语测评。'
+    knowledge.importMarkdown(['---','id: oral-review', 'version: '+ version, 'title: 口语测评安排',
+      'source: 合成校历', 'status: reviewed', 'desensitized: true',
+      'scope: {"campus":{"kind":"all"},"format":"online"}', '---', rule].join('\n'))
+    await service.run()
+    const answer = await ask('线上班口语测评安排是怎样的？')
+    assert.equal(calls.at(-1), wiki.pages()[0]!.id)
+    assert.equal(answer.kind, 'answered', JSON.stringify(answer))
+    assert.deepEqual(answer.citations.map(c => [c.documentId,c.version,c.passageId]), [['oral-review',version,'p1']])
+    assert.ok(answer.deliverable?.text.includes(rule))
+    assert.doesNotMatch(answer.deliverable!.text, /auto-policy-|\[S1\]/u)
+  }
+  await service.stop()
+})
 
 test('Wiki disabled leaves no tables, no reviewer capability and no scan endpoint', async t => {
   const { db, api } = await setup(t, undefined, false)

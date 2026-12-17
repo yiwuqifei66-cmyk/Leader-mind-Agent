@@ -19,6 +19,7 @@ import { ModelCatalog, type WorkbenchModelCatalog } from './model-catalog.js'
 import { documentLimit, PersonalKnowledge } from './personal-knowledge.js'
 import { PersonalMemory, type MemoryExtractor } from './personal-memory.js'
 import { RunService } from './run-service.js'
+import { AutoReview } from './wiki-auto-review.js'
 import { WikiStore } from './wiki-store.js'
 import { WikiBackgroundSlot } from './wiki-bg-slot.js'
 import { WikiCatalogService, type WikiCatalogOptions } from './wiki-catalog-service.js'
@@ -270,6 +271,11 @@ export function createApp(options: AppOptions = {}) {
   const scripts = new LeaderScripts(db, localKnowledge, models.resolve().client)
   const memory = new PersonalMemory(db, options.memoryExtractor
     ?? ((input) => extractPersonalMemory({ ...input, model: models.resolve().client })))
+  const autoReview = wiki && process.env.WORKBENCH_WIKI_AUTO_REVIEW === 'true'
+    ? new AutoReview(db, wiki, models.choices.find(choice => choice.id === 'deepseek-flash')?.client,
+      { pinned: process.env.WORKBENCH_WIKI_CONFIRMED_SHA256 })
+    : undefined
+  if (autoReview) localKnowledge.onChange(() => { void autoReview.run() })
   const wikiBgSlot = wiki ? new WikiBackgroundSlot(db) : undefined
   const wikiMaintenanceEnabled = wikiEnabled
     && (options.wikiMaintenanceEnabled ?? process.env.WORKBENCH_WIKI_MAINTENANCE_ENABLED === 'true')
@@ -355,6 +361,7 @@ export function createApp(options: AppOptions = {}) {
     store.recoverInterruptedRuns()
     personalKnowledge.recover()
     memory.recover()
+    autoReview?.start()
     wikiMaintenance?.recover()
     wikiCatalog?.recover()
   })
@@ -370,6 +377,7 @@ export function createApp(options: AppOptions = {}) {
       await Promise.all([
         runs.stop(),
         memory.stop(),
+        autoReview?.stop() ?? Promise.resolve(),
         wikiMaintenance?.stop() ?? Promise.resolve(),
         wikiCatalog?.stop() ?? Promise.resolve(),
       ])
@@ -411,7 +419,7 @@ export function createApp(options: AppOptions = {}) {
 
   app.get('/api/health', () => ({ ok: true }))
   registerWikiRoutes(app, {
-    db, wiki, maintenance: wikiMaintenance, catalog: wikiCatalog, gaps: wikiGaps,
+    db, wiki, autoReview, maintenance: wikiMaintenance, catalog: wikiCatalog, gaps: wikiGaps,
     organizationEnabled: wikiOrganizationEnabled,
     knowledge: localKnowledge, model: models.resolve().client,
     accountId: request => requireAccount(request).user.id,

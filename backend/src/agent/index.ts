@@ -18,6 +18,7 @@ import type { EvidenceRanker, Search, SearchMatch } from './retrieval.js'
 import { classifyRoute, hasFixedBusinessPath } from './router.js'
 import type { WikiContext } from '../wiki-query.js'
 import type { AgentContext } from './context.js'
+import { courseQuote } from './wiki-quote.js'
 import { priceDraftTopic, safePriceDraft } from './wiki-draft.js'
 import { guardPolicyClaims, refundFallback } from './policy-guard.js'
 
@@ -71,7 +72,12 @@ export function createAcademicAgent(options: {
         }
       }
       const activeWiki = wiki && (wiki.guides.length > 0 || wiki.passages.length > 0 || priceTopic) ? wiki : undefined
-      if (fileCatalog) {
+      const quote = !priceTopic && route !== 'draft' && !isDraftRequest(input.question)
+        ? courseQuote(context, activeWiki) : undefined
+      if (quote) {
+        answer = quote
+        for (const passage of activeWiki!.passages) observedSources.set(passage.referenceId, passage)
+      } else if (fileCatalog) {
         onPhase?.('retrieving')
         answer = await answerFileRequest({ ...options, input, signal, files: fileCatalog(input.runId) })
       } else if (model && knowledgeLoopEnabled && route !== 'social' && !direct && !fixedBusiness) {
@@ -146,7 +152,7 @@ export function createAcademicAgent(options: {
           ...(observed.mediaType.startsWith('image/') && sourceText ? { sourceText } : {}) }
       }
 
-      if (model && !fileCatalog && !usedKnowledgeLoop && !(knowledgeLoopEnabled && fixedBusiness) && shouldComposeBusinessAnswer(result, context)) {
+      if (model && !quote && !fileCatalog && !usedKnowledgeLoop && !(knowledgeLoopEnabled && fixedBusiness) && shouldComposeBusinessAnswer(result, context)) {
         result = await composeBusinessAnswer(result, context, input.history, model, signal, onThinking)
         result = retainAppliedMemory(result, input.personalMemory)
       }

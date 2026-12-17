@@ -124,7 +124,7 @@ const schema = `
     ON knowledge_change_events(document_id, id);
 `;
 
-const metadataKeys = new Set(["id", "version", "title", "source", "status", "scope"]);
+const metadataKeys = new Set(["id", "version", "title", "source", "status", "scope", "desensitized"]);
 const safeIdentifier = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
 const wordSegmenter = new Intl.Segmenter("zh", { granularity: "word" });
 const uninformativeTerms = new Set([
@@ -205,6 +205,9 @@ function parseMetadata(lines: string[]): DocumentMetadata {
     throw new Error("资料 id 和 version 须由 1–80 位字母、数字、点、下划线或连字符组成，并以字母或数字开头。");
   }
 
+  if (fields.has('desensitized') && !['true', 'false'].includes(fields.get('desensitized')!)) {
+    throw new Error("desensitized 须为 true 或 false。");
+  }
   const scope = fields.get('scope');
   return { documentId, version, title, source, status, ...(scope ? { scope: decodeScope(scope) } : {}) };
 }
@@ -251,7 +254,7 @@ function splitPassages(body: string[], title: string): Passage[] {
   return passages;
 }
 
-function parseMarkdown(raw: string) {
+export function parseMarkdown(raw: string) {
   const markdown = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trimEnd();
   const lines = markdown.split("\n");
   const separator = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
