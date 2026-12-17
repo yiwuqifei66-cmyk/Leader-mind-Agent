@@ -1,0 +1,234 @@
+import pg from 'pg';
+import type { SearchConditions } from '../contracts.js';
+import { PostgresAccountAuth } from './auth.js';
+import { validatePgTestUrl } from './migration-cli.js';
+import { searchKnowledge, searchWiki } from './search.js';
+import { PostgresWorkbench } from './workbench.js';
+
+const REHEARSAL_SCHEMA_PATTERN = /^leader_test_[a-z0-9_]{1,40}$/;
+const EXPECTED_HOST = '127.0.0.1';
+const EXPECTED_PORT = '56547';
+const EXPECTED_DATABASE = 'leader_pg_test';
+const EXPECTED_PG_MAJOR = 17;
+const POOL_MAX_CONNECTIONS = 6;
+const POOL_CONNECTION_TIMEOUT_MS = 5_000;
+
+const REQUIRED_TABLES = [
+  'workbench_accounts',
+  'knowledge_documents',
+  'sessions',
+  'wiki_pages',
+  'messages',
+  'wiki_sources',
+] as const;
+
+export interface PostgresRehearsalSearchResult {
+  pages: Awaited<ReturnType<typeof searchWiki>>;
+  passages: Awaited<ReturnType<typeof searchKnowledge>>;
+}
+
+export interface PostgresRehearsalHandle {
+  auth: PostgresAccountAuth;
+  workbench: PostgresWorkbench;
+  search(
+    ownerId: string,
+    query: string,
+    conditions?: SearchConditions,
+  ): Promise<PostgresRehearsalSearchResult>;
+  close(): Promise<void>;
+}
+
+function assertValidSchemaName(schema: string): void {
+  if (!REHEARSAL_SCHEMA_PATTERN.test(schema)) {
+    throw new Error(
+      'Invalid PostgreSQL rehearsal schema name; expected /^leader_test_[a-z0-9_]{1,40}$/.',
+    );
+  }
+}
+
+function resolveRehearsalConnectionString(): string {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('PostgreSQL rehearsal connection is disallowed when NODE_ENV=production.');
+  }
+
+  const connectionString = validatePgTestUrl(process.env.WORKBENCH_PG_TEST_URL);
+  let parsed: URL;
+  try {
+    parsed = new URL(connectionString);
+  } catch {
+    throw new Error('Invalid PostgreSQL rehearsal URL configuration.');
+  }
+
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    throw new Error('PostgreSQL rehearsal URL must use postgres:// or postgresql:// protocol.');
+  }
+  if (parsed.hostname !== EXPECTED_HOST || parsed.port !== EXPECTED_PORT) {
+    throw new Error(
+      `PostgreSQL rehearsal URL must target ${EXPECTED_HOST}:${EXPECTED_PORT}/${EXPECTED_DATABASE}.`,
+    );
+  }
+  if (parsed.pathname !== `/${EXPECTED_DATABASE}`) {
+    throw new Error(`PostgreSQL rehearsal URL must target database "${EXPECTED_DATABASE}".`);
+  }
+  if (parsed.search !== '' || parsed.hash !== '') {
+    throw new Error('PostgreSQL rehearsal URL must not contain query parameters or fragments.');
+  }
+
+  return connectionString;
+}
+
+function isLoopbackAddress(address: string | null): boolean {
+  if (!address) {
+    return false;
+  }
+  const normalized = address.split('/')[0]?.trim() ?? '';
+  return normalized === '127.0.0.1' || normalized === '::1';
+}
+
+async function verifyServerAndSchema(client: pg.PoolClient, schema: string): Promise<void> {
+  const serverInfo = await client.query<{
+    database_name: string;
+    server_version_num: number;
+    server_addr: string | null;
+  }>(
+    `SELECT
+       current_database() AS database_name,
+       current_setting('server_version_num')::int AS server_version_num,
+       host(inet_server_addr()) AS server_addr`,
+  );
+
+  const info = serverInfo.rows[0];
+  if (!info) {
+    throw new Error('Failed to inspect PostgreSQL server metadata.');
+  }
+  if (info.database_name !== EXPECTED_DATABASE) {
+    throw new Error(`Expected PostgreSQL database "${EXPECTED_DATABASE}".`);
+  }
+  const majorVersion = Math.floor(info.server_version_num / 10_000);
+  if (majorVersion !== EXPECTED_PG_MAJOR) {
+    throw new Error(`Expected PostgreSQL major version ${EXPECTED_PG_MAJOR}, got ${majorVersion}.`);
+  }
+  if (!isLoopbackAddress(info.server_addr)) {
+    throw new Error('PostgreSQL rehearsal server must be reachable only on a loopback address.');
+  }
+
+  const schemaCheck = await client.query<{ exists: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+       FROM information_schema.schemata
+       WHERE schema_name = $1
+     ) AS exists`,
+    [schema],
+  );
+  if (!schemaCheck.rows[0]?.exists) {
+    throw new Error(`PostgreSQL rehearsal schema "${schema}" does not exist.`);
+  }
+
+  const tableCheck = await client.query<{ table_name: string }>(
+    `SELECT table_name
+     FROM information_schema.tables
+     WHERE table_schema = $1
+       AND table_type = 'BASE TABLE'
+       AND table_name = ANY($2::text[])`,
+    [schema, [...REQUIRED_TABLES]],
+  );
+  const foundTables = new Set(tableCheck.rows.map((row) => row.table_name));
+  const missingTables = REQUIRED_TABLES.filter((table) => !foundTables.has(table));
+  if (missingTables.length > 0) {
+    throw new Error(
+      `PostgreSQL rehearsal schema "${schema}" is missing required tables: ${missingTables.join(', ')}.`,
+    );
+  }
+
+  const sessionIdCheck = await client.query<{ exists: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+       FROM information_schema.columns
+       WHERE table_schema = $1
+         AND table_name = 'sessions'
+         AND column_name = 'id'
+     ) AS exists`,
+    [schema],
+  );
+  if (!sessionIdCheck.rows[0]?.exists) {
+    throw new Error(`PostgreSQL rehearsal schema "${schema}" is missing sessions.id column.`);
+  }
+}
+
+export async function openPostgresRehearsal(schema: string): Promise<PostgresRehearsalHandle> {
+  assertValidSchemaName(schema);
+  const connectionString = resolveRehearsalConnectionString();
+
+  const pool = new pg.Pool({
+    connectionString,
+    max: POOL_MAX_CONNECTIONS,
+    connectionTimeoutMillis: POOL_CONNECTION_TIMEOUT_MS,
+  });
+
+  try {
+    const client = await pool.connect();
+    let discardPreflight = false;
+    try {
+      await verifyServerAndSchema(client, schema);
+    } catch (error) {
+      discardPreflight = true;
+      throw error;
+    } finally {
+      client.release(discardPreflight);
+    }
+
+    const auth = await PostgresAccountAuth.create(pool, schema, '', 'member');
+    const workbench = new PostgresWorkbench(pool, schema);
+
+    return {
+      auth,
+      workbench,
+      async search(
+        ownerId: string,
+        query: string,
+        conditions?: SearchConditions,
+      ): Promise<PostgresRehearsalSearchResult> {
+        if (!ownerId || ownerId.trim() !== ownerId) {
+          throw new Error('PostgreSQL rehearsal search requires a non-empty ownerId without padding.');
+        }
+
+        const client = await pool.connect();
+        let inTransaction = false;
+        let discardConnection = false;
+        try {
+          await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+          inTransaction = true;
+          await client.query(`SET LOCAL search_path TO "${schema}", pg_catalog`);
+
+          const ownerCheck = await client.query('SELECT 1 FROM sessions WHERE id = $1', [ownerId]);
+          if (ownerCheck.rows.length === 0) {
+            throw new Error(`PostgreSQL rehearsal search owner not found`);
+          }
+
+          const passages = await searchKnowledge(client, query, conditions, ownerId);
+          const pages = await searchWiki(client, query, conditions);
+
+          await client.query('ROLLBACK');
+          inTransaction = false;
+          return { pages, passages };
+        } catch (error) {
+          discardConnection = true;
+          if (inTransaction) {
+            try {
+              await client.query('ROLLBACK');
+            } catch {
+              // Connection will be discarded on release.
+            }
+          }
+          throw error;
+        } finally {
+          client.release(discardConnection);
+        }
+      },
+      close: () => pool.end(),
+    };
+  } catch (error) {
+    await pool.end().catch(() => undefined);
+    throw error;
+  }
+}
