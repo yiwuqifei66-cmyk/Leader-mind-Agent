@@ -3,6 +3,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import pg from 'pg'
 import { RequestError } from '../src/contracts.js'
+import { createApp } from '../src/app.js'
+import { AccountAuth, accountCookie } from '../src/account-auth.js'
+import { createPostgresPilot } from '../src/postgres/pilot-app.js'
 import { openDatabase } from '../src/database.js'
 import { KnowledgeStore } from '../src/knowledge.js'
 import { PostgresEvidenceStore } from '../src/postgres/evidence.js'
@@ -37,6 +40,8 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
     assert.equal(target.port, '56547')
     const schema = 'leader_test_e_' + randomUUID().replaceAll('-', '')
     const db = openDatabase(':memory:')
+    const fixture = createApp({ db, wikiEnabled: true, wikiMaintenanceEnabled: false })
+    let pilot: Awaited<ReturnType<typeof createPostgresPilot>> | undefined
     const pool = new pg.Pool({ connectionString, max: 4 })
     const client = new pg.Client({ connectionString })
     let owned = false
@@ -54,8 +59,11 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
         aliases: [], links: [], sources: [key, { ...key, passageId: 'p2' }],
       }, 'test')
       wiki.approve(draft.id, 1, 'test')
+      const accounts = new AccountAuth(db, '', 'member')
+      const teacher = await accounts.register('pg_teacher', 'Synthetic_234', false, undefined, undefined)
+      const observer = await accounts.register('pg_observer', 'Synthetic_345', false, undefined, undefined)
       await client.connect()
-      await migrateSqliteToPostgres(db, client, schema, { apply: true })
+      await migrateSqliteToPostgres(db, client, schema, { apply: true, withSearch: true })
       owned = true
       await client.query(`SET search_path TO "${schema}"`)
       const workbench = new PostgresWorkbench(pool, schema)
@@ -112,6 +120,39 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
       assert.match(second.deliverable!.text, /800 元.+600 元[\s\S]+试听结束 3 小时/u)
       assert.doesNotMatch(second.deliverable!.text, /添加老师后/u)
 
+      pilot = await createPostgresPilot(schema)
+      const cookies = { [accountCookie]: teacher.token }
+      const otherCookies = { [accountCookie]: observer.token }
+      const id = randomUUID()
+      const created = await pilot.inject({ method: 'POST', url: '/api/conversations', cookies, payload: { id } })
+      assert.equal(created.json().id, id)
+      const send = (question: string, requestId = randomUUID()) => pilot!.inject({
+        method: 'POST', url: `/api/conversations/${id}/messages`, cookies, payload: { question, requestId },
+      })
+      const failed = await send('帮我写个家长群通知')
+      const failedRun = await pilot.inject({ method: 'GET', url: '/api/runs/' + failed.json().runId, cookies })
+      assert.equal(failedRun.json().status, 'failed')
+      assert.equal(failedRun.json().answer, undefined)
+      const requestId = randomUUID()
+      const question = '线上课多少钱，优惠从什么时候开始算？'
+      const sent = await send(question, requestId)
+      assert.equal(sent.statusCode, 202)
+      assert.deepEqual((await send(question, requestId)).json(), sent.json())
+      const runUrl = '/api/runs/' + sent.json().runId
+      const result = await pilot.inject({ method: 'GET', url: runUrl, cookies })
+      assert.equal(result.statusCode, 200)
+      assert.match(result.json().answer.deliverable.text, /700 元.+500 元[\s\S]+添加老师后 24 小时/u)
+      const citation = result.json().answer.citations[0]
+      const previewUrl = `/api/knowledge/${citation.documentId}/preview?version=${citation.version}&passageId=${citation.passageId}`
+      const original = await pilot.inject({ method: 'GET', url: previewUrl, cookies })
+      assert.equal(original.json().text, preview.text)
+      const historyUrl = '/api/conversations/' + id
+      const saved = await pilot.inject({ method: 'GET', url: historyUrl, cookies })
+      assert.equal(saved.json().exchanges.length, 2)
+      assert.deepEqual(saved.json().exchanges[1].run.answer, result.json().answer)
+      for (const url of [runUrl, previewUrl]) {
+        assert.equal((await pilot.inject({ method: 'GET', url, cookies: otherCookies })).statusCode, 404)
+      }
       const pending = await submit('线上课程价格是多少？')
       await evidence.register(owner, pending.runId, key)
       const markdown = priceTable('2').replace('700 元', '750 元')
@@ -121,12 +162,20 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
       })
       await assert.rejects(evidence.answerQuote(owner, pending.runId, 0), stale)
       await assert.rejects(evidence.preview(owner, online.runId, key), stale)
+      const replaced = await pilot.inject({ method: 'GET', url: historyUrl, cookies })
+      assert.doesNotMatch(replaced.body, /700 元/)
+      assert.match(replaced.json().exchanges[1].run.text, /引用已失效/)
+      for (const url of [runUrl, previewUrl]) {
+        assert.equal((await pilot.inject({ method: 'GET', url, cookies })).statusCode, 409)
+      }
       const remaining = await client.query('SELECT 1 FROM run_references WHERE run_id=$1 AND published=1', [pending.runId])
       assert.equal(remaining.rowCount, 0)
     } finally {
       try {
+        await pilot?.close()
         if (owned) await client.query(`DROP SCHEMA "${schema}" CASCADE`)
       } finally {
+        await fixture.close()
         db.close()
         await Promise.all([client.end(), pool.end()])
       }

@@ -183,27 +183,43 @@ export async function createPostgresPilot(schema: string) {
       };
     });
 
-    function visibleHistory(history: ConversationHistory) {
-      const exchanges = history.items.map((item) => {
+    async function verifiedRun(owner: string, id: string) {
+      const run = await workbench.ownedRun(owner, id);
+      if (run.answer) {
+        for (const citation of run.answer.citations) {
+          await store.evidence.preview(owner, run.id, citation);
+        }
+      }
+      return run;
+    }
+
+    async function visibleHistory(owner: string, history: ConversationHistory) {
+      const exchanges: Conversation['exchanges'] = [];
+      for (const item of history.items) {
         if (!item.latestRun) {
           throw new RequestError(500, 'INTERNAL_ERROR', 'Incomplete conversation history');
         }
-        return {
-          id: item.messageId,
-          question: item.question,
-          run: {
-            id: item.latestRun.id,
-            conversationId: history.conversation.id,
-            messageId: item.messageId,
-            status: item.latestRun.status,
-            sequence: item.latestRun.sequence,
-            text: item.latestRun.text,
-          },
+        const run = {
+          id: item.latestRun.id,
+          conversationId: history.conversation.id,
+          messageId: item.messageId,
+          status: item.latestRun.status,
+          sequence: item.latestRun.sequence,
+          text: item.latestRun.text,
         };
-      });
+        try {
+          exchanges.push({
+            id: item.messageId,
+            question: item.question,
+            run: item.latestRun.answer ? await verifiedRun(owner, run.id) : run,
+          });
+        } catch (error) {
+          if (!(error instanceof RequestError && [404, 409].includes(error.statusCode))) throw error;
+          exchanges.push({ id: item.messageId, question: item.question,
+            run: { ...run, text: '原引用已失效或不可用，请重新核实。' } });
+        }
+      }
 
-      // Pilot intentionally omits optional answer, attachments, thinking, and errors
-      // because production reference visibility is not yet integrated.
       const conversation: Conversation = {
         id: history.conversation.id,
         title: history.conversation.title,
@@ -228,12 +244,45 @@ export async function createPostgresPilot(schema: string) {
       const id = inputText(body.id, 36).toLowerCase();
       if (!UUID_RE.test(id)) throw new RequestError(400, 'INVALID_INPUT', '对话编号无效。');
       await workbench.ensureConversation(owner, id, optionalFlag(body.temporary));
-      return visibleHistory(await workbench.history(owner, id));
+      return visibleHistory(owner, await workbench.history(owner, id));
     });
     app.get<{ Params: { id: string } }>('/api/conversations/:id', async request => {
       const owner = await requireOwner(request);
       if (!UUID_RE.test(request.params.id)) throw new RequestError(404, 'NOT_FOUND', '找不到对话。');
-      return visibleHistory(await workbench.history(owner, request.params.id.toLowerCase()));
+      return visibleHistory(owner, await workbench.history(owner, request.params.id.toLowerCase()));
+    });
+    // No model jobs or network calls. Only the deterministic course quote can complete here.
+    app.post<{ Params: { id: string } }>('/api/conversations/:id/messages', async (request, reply) => {
+      const owner = await requireOwner(request);
+      const body = isRecord(request.body) ? request.body : {};
+      const requestId = inputText(body.requestId, 36);
+      if (!UUID_RE.test(requestId) || !UUID_RE.test(request.params.id) ||
+          body.attachmentId !== undefined || body.modelId !== undefined || optionalFlag(body.webSearch)) {
+        throw new RequestError(400, 'INVALID_INPUT', '演练仅支持单轮文字报价。');
+      }
+      const submission = await workbench.submit(owner, request.params.id.toLowerCase(),
+        requestId.toLowerCase(), inputText(body.question, 6000));
+      const { runId, messageId, sequence } = submission;
+      if (!submission.deduplicated) {
+        try {
+          await store.evidence.answerQuote(owner, runId, sequence);
+        } catch (error) {
+          await workbench.failPendingQuote(owner, runId, sequence);
+          if (!(error instanceof RequestError && error.statusCode === 409)) throw error;
+        }
+      }
+      return reply.code(202).send({ runId, messageId });
+    });
+    app.get<{ Params: { id: string } }>('/api/runs/:id', async request => {
+      return verifiedRun(await requireOwner(request), request.params.id);
+    });
+    app.get<{ Params: { id: string } }>('/api/knowledge/:id/preview', async request => {
+      const owner = await requireOwner(request);
+      const query = isRecord(request.query) ? request.query : {};
+      const key = { documentId: inputText(request.params.id, 200), version: inputText(query.version, 200),
+        passageId: inputText(query.passageId, 200) };
+      const runId = await workbench.latestPublishedRun(owner, key);
+      return { ...await store.evidence.preview(owner, runId, key), isCurrent: true };
     });
     app.get('/api/feedback', async request => ({
       items: await workbench.listFeedback(await requireOwner(request)),

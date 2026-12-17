@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import type { ConversationSummary, FeedbackItem } from '../contracts.js';
+import type { ConversationSummary, FeedbackItem, PassageKey, Run } from '../contracts.js';
 
 const SCHEMA_PATTERN = /^leader_test_[a-z0-9_]{1,40}$/;
 
@@ -523,6 +523,53 @@ export class PostgresWorkbench {
         sequence: 0,
         deduplicated: false,
       };
+    });
+  }
+
+  async failPendingQuote(ownerId: string, runId: string, sequence: number) {
+    return this.withTransaction(async client => {
+      const error = { code: 'QUOTE_UNAVAILABLE', message: '无法核实当前报价，请核对问题和适用制度。' };
+      await client.query(
+        `UPDATE runs r SET status = 'failed', sequence = sequence + 1, error = $4
+         FROM conversations c WHERE c.id = r.conversation_id AND c.session_id = $1
+           AND r.id = $2 AND r.status = 'running' AND r.sequence = $3`,
+        [ownerId, runId, sequence, JSON.stringify(error)],
+      );
+    });
+  }
+
+  async ownedRun(ownerId: string, runId: string): Promise<Run> {
+    return this.withTransaction(async client => {
+      const { rows } = await client.query<{
+        id: string; conversation_id: string; message_id: string; status: string;
+        sequence: string; text: string; answer: string | null; error: string | null;
+      }>(
+        `SELECT r.id, r.conversation_id, r.message_id, r.status, r.sequence, r.text, r.answer, r.error
+         FROM runs r JOIN conversations c ON r.conversation_id = c.id
+         WHERE c.session_id = $1 AND r.id = $2`, [ownerId, runId],
+      );
+      const row = rows[0];
+      if (!row) throw new WorkbenchError('NOT_FOUND', 'Run not found');
+      return {
+        id: row.id, conversationId: row.conversation_id, messageId: row.message_id,
+        status: parseRunStatus(row.status), sequence: Number(row.sequence), text: row.text,
+        ...(row.status === 'completed' && row.answer ? { answer: JSON.parse(row.answer) } : {}),
+        ...(row.status === 'failed' && row.error ? { error: JSON.parse(row.error) } : {}),
+      };
+    });
+  }
+
+  async latestPublishedRun(ownerId: string, key: PassageKey): Promise<string> {
+    return this.withTransaction(async client => {
+      const { rows } = await client.query<{ id: string }>(
+        `SELECT r.id FROM runs r JOIN conversations c ON c.id = r.conversation_id
+         JOIN run_references ref ON ref.run_id = r.id
+         WHERE c.session_id = $1 AND r.status = 'completed' AND ref.published = 1
+           AND ref.document_id = $2 AND ref.version = $3 AND ref.passage_id = $4
+         ORDER BY r.rowid DESC LIMIT 1`, [ownerId, key.documentId, key.version, key.passageId],
+      );
+      if (!rows[0]) throw new WorkbenchError('NOT_FOUND', 'Reference not found');
+      return rows[0].id;
     });
   }
 
