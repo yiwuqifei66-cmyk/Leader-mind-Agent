@@ -3,6 +3,7 @@ import type { SearchConditions } from '../contracts.js';
 import { PostgresAccountAuth } from './auth.js';
 import { validatePgTestUrl } from './migration-cli.js';
 import { searchKnowledge, searchWiki, searchWithWiki } from './search.js';
+import { retryFailed } from './retry.js';
 import { PostgresWorkbench } from './workbench.js';
 import { PostgresPersonalStore } from './personal.js';
 import { PostgresEvidenceStore } from './evidence.js';
@@ -42,6 +43,7 @@ export interface PostgresRehearsalHandle {
   workbench: PostgresWorkbench;
   personal: PostgresPersonalStore;
   evidence: PostgresEvidenceStore;
+  retry(ownerId: string, runId: string): ReturnType<typeof retryFailed>;
   search(
     ownerId: string,
     query: string,
@@ -199,6 +201,7 @@ export async function openPostgresRehearsal(schema: string): Promise<PostgresReh
       workbench,
       personal: new PostgresPersonalStore(pool, schema),
       evidence: new PostgresEvidenceStore(pool, schema),
+      retry: (ownerId, runId) => retryFailed(pool, schema, ownerId, runId),
       async search(
         ownerId: string,
         query: string,

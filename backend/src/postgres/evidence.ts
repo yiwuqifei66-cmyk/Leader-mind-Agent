@@ -15,6 +15,7 @@ const notFound = () => new RequestError(404, 'NOT_FOUND', '找不到这条记录
 const stale = () => new RequestError(409, 'WIKI_CHANGED', '请核实当前适用的制度和引用版本。')
 
 type RunRow = {
+  message_row: string
   question: string
   conversation_id: string
   status: string
@@ -48,7 +49,7 @@ export class PostgresEvidenceStore {
       // A shared lock excludes a concurrent replaceRehearsalPolicy transaction.
       await client.query('SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))', [this.schema])
       const { rows } = await client.query<RunRow>(
-        `SELECT m.question, m.attachment_id, r.conversation_id, r.status, r.sequence
+        `SELECT m.rowid AS message_row, m.question, m.attachment_id, r.conversation_id, r.status, r.sequence
          FROM runs r JOIN conversations c ON c.id = r.conversation_id
          JOIN messages m ON m.id = r.message_id AND m.conversation_id = c.id
          WHERE r.id = $1 AND c.session_id = $2
@@ -61,7 +62,7 @@ export class PostgresEvidenceStore {
       if (mode === 'write' && run.status !== 'running') {
         throw new RequestError(409, 'RUN_CONFLICT', '这轮回答已结束。')
       }
-      const context = prepareContext({ runId, question: run.question, history: [] })
+      const context = await this.quoteContext(client, runId, run)
       const result = await work(client, run, context)
       await client.query('COMMIT')
       return result
@@ -71,6 +72,46 @@ export class PostgresEvidenceStore {
     } finally {
       client.release(discard)
     }
+  }
+
+  // A short follow-up may inherit only the subject, campus and format. The old
+  // amount is never copied into the new answer. Unrelated turns stop inheritance.
+  private async quoteContext(client: PoolClient, runId: string, run: RunRow): Promise<AgentContext> {
+    const question = run.question.trim()
+    const followUp = /^(?:那|那么|换成|改成)?(线上|线下)(?:班|课|课程)?(?:呢|怎么样)?[？?。！!]*$/u.exec(question)
+    const sameFormat = /^(?:那|那么)?(?:优惠价|优惠|原价|学费|价格)(?:呢|是多少|多少钱|怎么算|从什么时候开始算)?[？?。！!]*$/u.test(question)
+    const direct = prepareContext({ runId, question, history: [] })
+    if (!followUp && !sameFormat) return direct
+
+    const prior = await client.query<{ question: string; title: string; run_id: string }>(
+      `SELECT m.question, r.answer::jsonb ->> 'title' AS title, r.id AS run_id
+       FROM (SELECT id, question FROM messages WHERE conversation_id = $1 AND rowid < $2
+             ORDER BY rowid DESC LIMIT 1) m
+       JOIN LATERAL (SELECT id, answer, status FROM runs WHERE message_id = m.id AND conversation_id = $1
+                     ORDER BY rowid DESC LIMIT 1) r ON true
+       WHERE r.status = 'completed' AND r.answer::jsonb ->> 'kind' = 'answered'`,
+      [run.conversation_id, run.message_row],
+    )
+    const previous = prior.rows[0]
+    if (!previous || !/^(线上|线下)课程报价$/u.test(previous.title)) throw stale()
+    const scope = prepareContext({ runId: previous.run_id, question: previous.question, history: [] })
+    const format = followUp?.[1] ?? previous.title.slice(0, 2)
+    const resolved = prepareContext({ runId, question: format + '课程价格是多少？', history: [] })
+    if (scope.campus) resolved.campus = scope.campus
+
+    const references = await client.query<PassageKey>(
+      `SELECT ref.document_id AS "documentId", ref.version, ref.passage_id AS "passageId"
+       FROM run_references ref JOIN wiki_pages wp ON wp.page_id = $2
+       JOIN wiki_sources ws ON ws.page_id = wp.page_id AND ws.version = wp.current_version
+         AND ws.document_id = ref.document_id AND ws.source_version = ref.version AND ws.passage_id = ref.passage_id
+       WHERE ref.run_id = $1 AND ref.published = 1 AND ref.document_id = 'team-edu-v1-course-pricing'
+         AND NOT EXISTS (SELECT 1 FROM wiki_auto_reviews WHERE page_id = $2 AND state <> 'published')
+       FOR SHARE OF ref, wp, ws`, [previous.run_id, quotePage],
+    )
+    const reference = references.rows[0]
+    if (references.rows.length !== 1 || !reference) throw stale()
+    await this.readPolicy(client, resolved, reference)
+    return resolved
   }
 
   private async readPolicy(client: PoolClient, context: AgentContext, key: PassageKey): Promise<KnowledgePassage> {
@@ -129,7 +170,7 @@ export class PostgresEvidenceStore {
     })
   }
 
-  // Only the deterministic single-turn price path is enabled in this rehearsal.
+  // Resolve each quote against current policy even when the format came from history.
   answerQuote(ownerId: string, runId: string, expectedSequence: number): Promise<Answer> {
     return this.withRun(ownerId, runId, 'write', async (client, run, context) => {
       if (!Number.isSafeInteger(expectedSequence) || Number(run.sequence) !== expectedSequence) {
