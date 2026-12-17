@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { migrateSqliteToPostgres, verifyMigration } from './migration.js';
 import { validatePgTestUrl } from './migration-cli.js';
+import { inspectPostgresJobs, inventorySqliteJobs } from './jobs.js';
+import { tokenize } from '../knowledge.js';
 import { rebuildSearchIndexes, searchKnowledge, searchWiki } from './search.js';
 
 type Stage = 'cli' | 'connect' | 'migrate' | 'verify' | 'search' | 'cleanup';
@@ -23,11 +25,14 @@ class RehearsalError extends Error {
 export interface RehearsalReport {
   ok: boolean; migrationApplied: boolean; migrationVerified: boolean;
   tableCount: number; rowCount: number;
+  queuesMatch: boolean; activeTasks: number; waitingTasks: number; unknownStates: number;
   wikiPageCount: number; missingWikiPageCount: number;
   bindingCount: number; invalidBindingCount: number; pagesWithoutBindingsCount: number;
   wikiTitleHitCount: number; wikiTitleMissCount: number;
   wikiAliasTestedCount: number; wikiAliasHitCount: number;
   knowledgeTitleHitCount: number; knowledgeTitleMissCount: number;
+  pairedQueries: number; sqliteHits: number; postgresHits: number;
+  lostAfterMigration: number; gainedAfterMigration: number;
   elapsedMs: number;
 }
 
@@ -54,6 +59,17 @@ function firstNonEmptyAlias(raw: unknown): string | null {
   return null;
 }
 
+interface SqliteKnowledgeHit {
+  document_id: string; version: string | number | bigint; passage_id: string;
+}
+
+function searchSqliteKnowledge(stmt: ReturnType<DatabaseSync['prepare']>, query: string): SqliteKnowledgeHit[] {
+  const tokens = tokenize(query.slice(0, 500)).slice(0, 32);
+  if (tokens.length === 0) return [];
+  const matchExpr = tokens.map((t) => `"${t.replaceAll('"', '""')}"`).join(' OR ');
+  return stmt.all(matchExpr) as unknown as SqliteKnowledgeHit[];
+}
+
 export async function rehearse(source: DatabaseSync, client: pg.Client): Promise<RehearsalReport> {
   const startedAt = performance.now();
   const schema = `leader_test_${randomUUID().replaceAll('-', '')}`;
@@ -65,6 +81,9 @@ export async function rehearse(source: DatabaseSync, client: pg.Client): Promise
     stage = 'verify';
     const verification = await verifyMigration(source, client, schema);
     const migrationVerified = Boolean(report.verification?.ok && verification.ok);
+    const queues = inventorySqliteJobs(source);
+    const { before } = await inspectPostgresJobs(client, schema);
+    const queuesMatch = JSON.stringify(queues) === JSON.stringify(before);
 
     stage = 'search';
     await client.query('BEGIN');
@@ -75,7 +94,8 @@ export async function rehearse(source: DatabaseSync, client: pg.Client): Promise
     const pagesRes = await client.query<PageRow>(
       `SELECT wp.page_id, wp.current_version, wpv.title, wpv.aliases_json
        FROM wiki_pages wp
-       LEFT JOIN wiki_page_versions wpv ON wpv.page_id = wp.page_id AND wpv.version = wp.current_version`,
+       LEFT JOIN wiki_page_versions wpv ON wpv.page_id = wp.page_id AND wpv.version = wp.current_version
+       WHERE wp.current_version IS NOT NULL`,
     );
     const sourcesRes = await client.query<SourceRow>(
       `SELECT ws.page_id, ws.document_id, ws.source_version, ws.passage_id,
@@ -102,8 +122,36 @@ export async function rehearse(source: DatabaseSync, client: pg.Client): Promise
       if (set) set.add(key); else sourcesByPage.set(r.page_id, new Set([key]));
     }
 
+    const sqliteSearchStmt = source.prepare(
+      `SELECT p.document_id, p.version, p.passage_id
+       FROM knowledge_search
+       JOIN knowledge_passages p ON p.row_id = knowledge_search.rowid
+       JOIN knowledge_documents d ON d.document_id = p.document_id AND d.version = p.version
+       WHERE knowledge_search MATCH ? AND d.active = 1 AND d.withdrawn = 0 AND d.owner_session IS NULL
+       ORDER BY d.category = 'leader_script', bm25(knowledge_search, 3.0, 2.0, 1.0), p.row_id
+       LIMIT 6`,
+    );
+
     let missingWikiPageCount = 0, pagesWithoutBindingsCount = 0, wikiTitleHitCount = 0, wikiTitleMissCount = 0;
     let wikiAliasTestedCount = 0, wikiAliasHitCount = 0, knowledgeTitleHitCount = 0, knowledgeTitleMissCount = 0;
+    let pairedQueries = 0, sqliteHits = 0, postgresHits = 0, lostAfterMigration = 0, gainedAfterMigration = 0;
+
+    const compareKnowledge = async (query: string, expected: Set<string> | undefined): Promise<boolean> => {
+      const pgHits = await searchKnowledge(client, query);
+      const pgHit = expected !== undefined &&
+        pgHits.some((h) => expected.has(`${h.documentId}\0${String(h.version)}\0${h.passageId}`));
+      const sqliteHit = expected !== undefined &&
+        searchSqliteKnowledge(sqliteSearchStmt, query).some(
+          (h) => expected.has(`${h.document_id}\0${String(h.version)}\0${h.passage_id}`),
+        );
+      pairedQueries += 1;
+      if (sqliteHit) sqliteHits += 1;
+      if (pgHit) postgresHits += 1;
+      if (sqliteHit && !pgHit) lostAfterMigration += 1;
+      if (!sqliteHit && pgHit) gainedAfterMigration += 1;
+      return pgHit;
+    };
+
     for (const p of pagesRes.rows) {
       const expected = sourcesByPage.get(p.page_id);
       if (!expected || expected.size === 0) pagesWithoutBindingsCount += 1;
@@ -113,28 +161,35 @@ export async function rehearse(source: DatabaseSync, client: pg.Client): Promise
       }
       if ((await searchWiki(client, title)).some((h) => h.id === p.page_id)) wikiTitleHitCount += 1;
       else wikiTitleMissCount += 1;
+      if (await compareKnowledge(title, expected)) knowledgeTitleHitCount += 1;
+      else knowledgeTitleMissCount += 1;
       const alias = firstNonEmptyAlias(p.aliases_json);
       if (alias) {
         wikiAliasTestedCount += 1;
         if ((await searchWiki(client, alias)).some((h) => h.id === p.page_id)) wikiAliasHitCount += 1;
+        await compareKnowledge(alias, expected);
       }
-      const kHits = await searchKnowledge(client, title);
-      const hitOk = expected !== undefined && kHits.some((h) => expected.has(`${h.documentId}\0${String(h.version)}\0${h.passageId}`));
-      if (hitOk) knowledgeTitleHitCount += 1; else knowledgeTitleMissCount += 1;
     }
 
     await client.query('ROLLBACK');
     inTx = false;
     const wikiPageCount = pagesRes.rows.length;
-    const ok = migrationVerified && wikiPageCount > 0 && missingWikiPageCount === 0 &&
-      invalidBindingCount === 0 && pagesWithoutBindingsCount === 0 && wikiTitleMissCount === 0;
+    const ok = migrationVerified && queuesMatch && wikiPageCount > 0 && missingWikiPageCount === 0 &&
+      invalidBindingCount === 0 && pagesWithoutBindingsCount === 0 && wikiTitleMissCount === 0 &&
+      wikiAliasHitCount === wikiAliasTestedCount && lostAfterMigration === 0;
     return {
       ok, migrationApplied: true, migrationVerified,
+      queuesMatch,
+      activeTasks: queues.reduce((sum, queue) => sum + queue.active, 0),
+      waitingTasks: queues.reduce((sum, queue) => sum + queue.waiting, 0),
+      unknownStates: queues.reduce((sum, queue) => sum + queue.unknown, 0),
       tableCount: report.tables.length, rowCount: Number(report.totalRows),
       wikiPageCount, missingWikiPageCount, bindingCount: sourcesRes.rows.length,
       invalidBindingCount, pagesWithoutBindingsCount,
       wikiTitleHitCount, wikiTitleMissCount, wikiAliasTestedCount, wikiAliasHitCount,
-      knowledgeTitleHitCount, knowledgeTitleMissCount, elapsedMs: Math.round(performance.now() - startedAt),
+      knowledgeTitleHitCount, knowledgeTitleMissCount,
+      pairedQueries, sqliteHits, postgresHits, lostAfterMigration, gainedAfterMigration,
+      elapsedMs: Math.round(performance.now() - startedAt),
     };
   } catch (err) {
     if (err instanceof RehearsalError) throw err;
