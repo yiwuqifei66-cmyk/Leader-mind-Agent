@@ -8,7 +8,7 @@ import { migrateSqliteToPostgres, verifyMigration } from './migration.js';
 import { validatePgTestUrl } from './migration-cli.js';
 import { inspectPostgresJobs, inventorySqliteJobs } from './jobs.js';
 import { tokenize } from '../knowledge.js';
-import { rebuildSearchIndexes, searchWithWiki } from './search.js';
+import { searchWithWiki } from './search.js';
 
 type Stage = 'cli' | 'connect' | 'migrate' | 'verify' | 'search' | 'cleanup';
 type FailureCode =
@@ -33,6 +33,8 @@ export interface RehearsalReport {
   knowledgeTitleHitCount: number; knowledgeTitleMissCount: number;
   pairedQueries: number; sqliteHits: number; postgresHits: number;
   wikiAssistedHits: number; wikiAssistedLosses: number;
+  sqliteKeywordMs: number; postgresWikiAndKeywordMs: number;
+  importAndIndexMs: number; verificationMs: number;
   lostAfterMigration: number; gainedAfterMigration: number;
   elapsedMs: number;
 }
@@ -76,21 +78,22 @@ export async function rehearse(source: DatabaseSync, client: pg.Client): Promise
   const schema = `leader_test_${randomUUID().replaceAll('-', '')}`;
   let owned = false, inTx = false, stage: Stage = 'migrate';
   try {
-    const report = await migrateSqliteToPostgres(source, client, schema, { apply: true });
+    const report = await migrateSqliteToPostgres(source, client, schema, { apply: true, withSearch: true });
     if (!report.applied) throw new RehearsalError('MIGRATION_FAILED', 'migrate');
     owned = true;
+    const importedAt = performance.now();
     stage = 'verify';
-    const verification = await verifyMigration(source, client, schema);
+    const verification = await verifyMigration(source, client, schema, { withSearch: true });
     const migrationVerified = Boolean(report.verification?.ok && verification.ok);
     const queues = inventorySqliteJobs(source);
     const { before } = await inspectPostgresJobs(client, schema);
     const queuesMatch = JSON.stringify(queues) === JSON.stringify(before);
+    const verifiedAt = performance.now();
 
     stage = 'search';
-    await client.query('BEGIN');
+    await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     inTx = true;
     await client.query(`SET LOCAL search_path TO "${schema}"`);
-    await rebuildSearchIndexes(client);
 
     const pagesRes = await client.query<PageRow>(
       `SELECT wp.page_id, wp.current_version, wpv.title, wpv.aliases_json
@@ -137,14 +140,20 @@ export async function rehearse(source: DatabaseSync, client: pg.Client): Promise
     let wikiAliasTestedCount = 0, wikiAliasHitCount = 0, knowledgeTitleHitCount = 0, knowledgeTitleMissCount = 0;
     let pairedQueries = 0, sqliteHits = 0, postgresHits = 0, lostAfterMigration = 0, gainedAfterMigration = 0;
     let wikiAssistedHits = 0, wikiAssistedLosses = 0;
+    let sqliteKeywordMs = 0, postgresWikiAndKeywordMs = 0;
 
     const compareKnowledge = async (query: string, pageId: string, expected: Set<string> | undefined) => {
+      const pgStarted = performance.now();
       const { keywordHits: pgHits, pages, passages } = await searchWithWiki(client, query);
+      postgresWikiAndKeywordMs += performance.now() - pgStarted;
       const assistedHit = passages.some(h => expected?.has(`${h.documentId}\0${h.version}\0${h.passageId}`));
       const pgHit = expected !== undefined &&
         pgHits.some((h) => expected.has(`${h.documentId}\0${String(h.version)}\0${h.passageId}`));
+      const sqliteStarted = performance.now();
+      const sqliteHitsForQuery = searchSqliteKnowledge(sqliteSearchStmt, query);
+      sqliteKeywordMs += performance.now() - sqliteStarted;
       const sqliteHit = expected !== undefined &&
-        searchSqliteKnowledge(sqliteSearchStmt, query).some(
+        sqliteHitsForQuery.some(
           (h) => expected.has(`${h.document_id}\0${String(h.version)}\0${h.passage_id}`),
         );
       pairedQueries += 1;
@@ -196,6 +205,10 @@ export async function rehearse(source: DatabaseSync, client: pg.Client): Promise
       knowledgeTitleHitCount, knowledgeTitleMissCount,
       pairedQueries, sqliteHits, postgresHits, lostAfterMigration, gainedAfterMigration,
       wikiAssistedHits, wikiAssistedLosses,
+      importAndIndexMs: Math.round(importedAt - startedAt),
+      verificationMs: Math.round(verifiedAt - importedAt),
+      sqliteKeywordMs: Math.round(sqliteKeywordMs),
+      postgresWikiAndKeywordMs: Math.round(postgresWikiAndKeywordMs),
       elapsedMs: Math.round(performance.now() - startedAt),
     };
   } catch (err) {
