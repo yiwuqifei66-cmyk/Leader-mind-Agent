@@ -67,17 +67,9 @@ interface WikiVersionRow {
   aliases_json: string;
 }
 
-interface WikiSourceCheckRow {
-  document_id: string;
-  source_version: string;
-  passage_id: string;
-  passage_text: string | null;
+interface WikiSourceCheckRow extends KnowledgeSearchRow {
   doc_active: BigIntValue | null;
   doc_withdrawn: BigIntValue | null;
-  doc_status: string | null;
-  doc_owner_session: string | null;
-  doc_category: string | null;
-  doc_scope_json: string | null;
 }
 
 interface WikiLinkRow {
@@ -420,21 +412,19 @@ async function hydrateEligibleWikiPage(
   client: PgSearchClient,
   row: WikiVersionRow,
   conditions: SearchConditions,
+  exactSources?: KnowledgePassage[],
 ): Promise<(WikiPage & { version: number }) | null> {
   const version = toSafeInt(row.version, 'wiki_page_versions.version');
   const sourceResult = await client.query<WikiSourceCheckRow>(
     `
     SELECT
       ws.document_id,
-      ws.source_version,
+      ws.source_version AS version,
       ws.passage_id,
-      kp.text AS passage_text,
+      kp.text, kp.section, kd.title, kd.source,
       kd.active AS doc_active,
       kd.withdrawn AS doc_withdrawn,
-      kd.status AS doc_status,
-      kd.owner_session AS doc_owner_session,
-      kd.category AS doc_category,
-      kd.scope_json AS doc_scope_json
+      kd.status, kd.owner_session, kd.category, kd.scope_json
     FROM wiki_sources ws
     LEFT JOIN knowledge_passages kp
       ON kp.document_id = ws.document_id
@@ -455,28 +445,30 @@ async function hydrateEligibleWikiPage(
   const sources: WikiSource[] = [];
   for (const src of sourceResult.rows) {
     if (
-      src.passage_text === null
+      src.text === null
       || src.doc_active === null
       || toSafeInt(src.doc_active, 'knowledge_documents.active') !== 1
       || (src.doc_withdrawn !== null && toSafeInt(src.doc_withdrawn, 'knowledge_documents.withdrawn') !== 0)
-      || src.doc_status !== 'reviewed'
-      || src.doc_owner_session !== null
-      || src.doc_category !== 'policy'
-      || !isUsableKnowledgePassage(src.passage_text)
+      || src.status !== 'reviewed'
+      || src.owner_session !== null
+      || src.category !== 'policy'
+      || !isUsableKnowledgePassage(src.text)
     ) {
       return null;
     }
-    const scope = typeof src.doc_scope_json === 'string' ? decodeScope(src.doc_scope_json) : undefined;
+    const scope = typeof src.scope_json === 'string' ? decodeScope(src.scope_json) : undefined;
     if (!matchesScope(scope, conditions)) {
       return null;
     }
     sources.push({
       documentId: src.document_id,
-      version: src.source_version,
+      version: src.version,
       passageId: src.passage_id,
     });
   }
 
+  // Never return even one bound passage until all sources on the page passed review and scope checks.
+  if (exactSources) exactSources.push(...sourceResult.rows.map(toKnowledgePassage));
   const linkResult = await client.query<WikiLinkRow>(
     `
     SELECT target_page_id
@@ -504,6 +496,7 @@ export async function searchWiki(
   client: PgSearchClient,
   query: string,
   conditions: SearchConditions = {},
+  exactSources?: KnowledgePassage[],
 ): Promise<Array<WikiPage & { version: number }>> {
   if (typeof query !== 'string') {
     throw new RequestError(400, 'INVALID_QUERY', '检索关键词必须是字符串。');
@@ -573,7 +566,7 @@ export async function searchWiki(
   for (const match of directMatches) {
     if (results.length >= MAX_RESULTS) return results;
     seenIds.add(match.row.page_id);
-    const hydrated = await hydrateEligibleWikiPage(client, match.row, conditions);
+    const hydrated = await hydrateEligibleWikiPage(client, match.row, conditions, match.score === 4 ? exactSources : undefined);
     if (hydrated) results.push(hydrated);
   }
 
@@ -620,4 +613,23 @@ export async function searchWiki(
   }
 
   return results;
+}
+
+// Call within the same read snapshot so a replacement cannot mix versions across searches.
+export async function searchWithWiki(
+  client: PgSearchClient,
+  query: string,
+  conditions: SearchConditions = {},
+  owner?: string,
+) {
+  const exactSources: KnowledgePassage[] = [];
+  const pages = await searchWiki(client, query, conditions, exactSources);
+  const keywordHits = await searchKnowledge(client, query, conditions, owner);
+  const unique = new Map<string, KnowledgePassage>();
+  for (const passage of [...exactSources, ...keywordHits]) {
+    const key = JSON.stringify([passage.documentId, passage.version, passage.passageId]);
+    if (!unique.has(key)) unique.set(key, passage);
+    if (unique.size === MAX_RESULTS) break;
+  }
+  return { pages, passages: [...unique.values()], keywordHits };
 }

@@ -6,6 +6,7 @@ import {
   rebuildSearchIndexes,
   searchKnowledge,
   searchWiki,
+  searchWithWiki,
 } from '../src/postgres/search.js';
 
 const rawTestUrl = process.env.WORKBENCH_PG_TEST_URL;
@@ -801,6 +802,12 @@ describe('postgres search', { skip: skipReason }, () => {
         { documentId: 'pol-refund', version: '2', passageId: 'p2' },
       ]);
       assert.deepEqual(first.links, ['wiki-link-a', 'wiki-link-b']);
+      const exact = await searchWithWiki(client, '费用退还', { campus: '徐汇', format: 'online' });
+      assert.deepEqual(exact.passages.slice(0, 2).map(p => [p.documentId, p.version, p.passageId]), [
+        ['pol-refund', '2', 'p1'], ['pol-refund', '2', 'p2'],
+      ]);
+      assert.equal(exact.passages.filter(p => p.documentId === 'pol-refund').length, 2);
+      assert.ok(exact.passages.every(p => p.documentId !== 'pol-personal'));
       assert.deepEqual(
         Object.keys(first).sort(),
         ['aliases', 'body', 'id', 'kind', 'links', 'sources', 'title', 'version'],
@@ -815,6 +822,8 @@ describe('postgres search', { skip: skipReason }, () => {
         `UPDATE knowledge_documents SET active = 0, withdrawn = 1 WHERE document_id = 'pol-refund' AND version = '2'`,
       );
       const knowledgeAfterWithdraw = await searchKnowledge(client, '退费');
+      const stale = await searchWithWiki(client, '费用退还', { campus: '徐汇', format: 'online' });
+      assert.ok(stale.passages.every(p => p.documentId !== 'pol-refund'));
       assert.equal(knowledgeAfterWithdraw.some((p) => p.documentId === 'pol-refund'), false);
 
       const wikiAfterSourceWithdraw = await searchWiki(client, '退费办理', { campus: '浦东', format: 'offline' });

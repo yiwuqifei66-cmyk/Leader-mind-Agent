@@ -8,7 +8,7 @@ import { migrateSqliteToPostgres, verifyMigration } from './migration.js';
 import { validatePgTestUrl } from './migration-cli.js';
 import { inspectPostgresJobs, inventorySqliteJobs } from './jobs.js';
 import { tokenize } from '../knowledge.js';
-import { rebuildSearchIndexes, searchKnowledge, searchWiki } from './search.js';
+import { rebuildSearchIndexes, searchWithWiki } from './search.js';
 
 type Stage = 'cli' | 'connect' | 'migrate' | 'verify' | 'search' | 'cleanup';
 type FailureCode =
@@ -32,6 +32,7 @@ export interface RehearsalReport {
   wikiAliasTestedCount: number; wikiAliasHitCount: number;
   knowledgeTitleHitCount: number; knowledgeTitleMissCount: number;
   pairedQueries: number; sqliteHits: number; postgresHits: number;
+  wikiAssistedHits: number; wikiAssistedLosses: number;
   lostAfterMigration: number; gainedAfterMigration: number;
   elapsedMs: number;
 }
@@ -135,9 +136,11 @@ export async function rehearse(source: DatabaseSync, client: pg.Client): Promise
     let missingWikiPageCount = 0, pagesWithoutBindingsCount = 0, wikiTitleHitCount = 0, wikiTitleMissCount = 0;
     let wikiAliasTestedCount = 0, wikiAliasHitCount = 0, knowledgeTitleHitCount = 0, knowledgeTitleMissCount = 0;
     let pairedQueries = 0, sqliteHits = 0, postgresHits = 0, lostAfterMigration = 0, gainedAfterMigration = 0;
+    let wikiAssistedHits = 0, wikiAssistedLosses = 0;
 
-    const compareKnowledge = async (query: string, expected: Set<string> | undefined): Promise<boolean> => {
-      const pgHits = await searchKnowledge(client, query);
+    const compareKnowledge = async (query: string, pageId: string, expected: Set<string> | undefined) => {
+      const { keywordHits: pgHits, pages, passages } = await searchWithWiki(client, query);
+      const assistedHit = passages.some(h => expected?.has(`${h.documentId}\0${h.version}\0${h.passageId}`));
       const pgHit = expected !== undefined &&
         pgHits.some((h) => expected.has(`${h.documentId}\0${String(h.version)}\0${h.passageId}`));
       const sqliteHit = expected !== undefined &&
@@ -149,7 +152,9 @@ export async function rehearse(source: DatabaseSync, client: pg.Client): Promise
       if (pgHit) postgresHits += 1;
       if (sqliteHit && !pgHit) lostAfterMigration += 1;
       if (!sqliteHit && pgHit) gainedAfterMigration += 1;
-      return pgHit;
+      if (assistedHit) wikiAssistedHits += 1;
+      if ((sqliteHit || pgHit) && !assistedHit) wikiAssistedLosses += 1;
+      return { pgHit, pageHit: pages.some(page => page.id === pageId) };
     };
 
     for (const p of pagesRes.rows) {
@@ -159,15 +164,15 @@ export async function rehearse(source: DatabaseSync, client: pg.Client): Promise
       if (title.length === 0) {
         missingWikiPageCount += 1; wikiTitleMissCount += 1; knowledgeTitleMissCount += 1; continue;
       }
-      if ((await searchWiki(client, title)).some((h) => h.id === p.page_id)) wikiTitleHitCount += 1;
+      const titleResult = await compareKnowledge(title, p.page_id, expected);
+      if (titleResult.pageHit) wikiTitleHitCount += 1;
       else wikiTitleMissCount += 1;
-      if (await compareKnowledge(title, expected)) knowledgeTitleHitCount += 1;
+      if (titleResult.pgHit) knowledgeTitleHitCount += 1;
       else knowledgeTitleMissCount += 1;
       const alias = firstNonEmptyAlias(p.aliases_json);
       if (alias) {
         wikiAliasTestedCount += 1;
-        if ((await searchWiki(client, alias)).some((h) => h.id === p.page_id)) wikiAliasHitCount += 1;
-        await compareKnowledge(alias, expected);
+        if ((await compareKnowledge(alias, p.page_id, expected)).pageHit) wikiAliasHitCount += 1;
       }
     }
 
@@ -176,7 +181,8 @@ export async function rehearse(source: DatabaseSync, client: pg.Client): Promise
     const wikiPageCount = pagesRes.rows.length;
     const ok = migrationVerified && queuesMatch && wikiPageCount > 0 && missingWikiPageCount === 0 &&
       invalidBindingCount === 0 && pagesWithoutBindingsCount === 0 && wikiTitleMissCount === 0 &&
-      wikiAliasHitCount === wikiAliasTestedCount && lostAfterMigration === 0;
+      wikiAliasHitCount === wikiAliasTestedCount && lostAfterMigration === 0 &&
+      wikiAssistedLosses === 0 && wikiAssistedHits === pairedQueries;
     return {
       ok, migrationApplied: true, migrationVerified,
       queuesMatch,
@@ -189,6 +195,7 @@ export async function rehearse(source: DatabaseSync, client: pg.Client): Promise
       wikiTitleHitCount, wikiTitleMissCount, wikiAliasTestedCount, wikiAliasHitCount,
       knowledgeTitleHitCount, knowledgeTitleMissCount,
       pairedQueries, sqliteHits, postgresHits, lostAfterMigration, gainedAfterMigration,
+      wikiAssistedHits, wikiAssistedLosses,
       elapsedMs: Math.round(performance.now() - startedAt),
     };
   } catch (err) {
@@ -215,7 +222,7 @@ function resolveValidatedPgUrl(raw: string | undefined): string {
     validatePgTestUrl(raw);
     const u = new URL(raw);
     if ((u.protocol !== 'postgres:' && u.protocol !== 'postgresql:') ||
-        u.hostname !== '127.0.0.1' || u.pathname !== '/leader_pg_test' || u.search !== '') throw new Error();
+        u.hostname !== '127.0.0.1' || u.port !== '56547' || u.pathname !== '/leader_pg_test' || u.search !== '') throw new Error();
     return raw;
   } catch { throw new RehearsalError('INVALID_PG_URL', 'cli'); }
 }

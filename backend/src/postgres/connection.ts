@@ -2,7 +2,7 @@ import pg from 'pg';
 import type { SearchConditions } from '../contracts.js';
 import { PostgresAccountAuth } from './auth.js';
 import { validatePgTestUrl } from './migration-cli.js';
-import { searchKnowledge, searchWiki } from './search.js';
+import { searchKnowledge, searchWiki, searchWithWiki } from './search.js';
 import { PostgresWorkbench } from './workbench.js';
 import { PostgresPersonalStore } from './personal.js';
 import { PostgresEvidenceStore } from './evidence.js';
@@ -221,8 +221,7 @@ export async function openPostgresRehearsal(schema: string): Promise<PostgresReh
             throw new Error(`PostgreSQL rehearsal search owner not found`);
           }
 
-          const passages = await searchKnowledge(client, query, conditions, ownerId);
-          const pages = await searchWiki(client, query, conditions);
+          const { pages, passages } = await searchWithWiki(client, query, conditions, ownerId);
 
           await client.query('ROLLBACK');
           inTransaction = false;
