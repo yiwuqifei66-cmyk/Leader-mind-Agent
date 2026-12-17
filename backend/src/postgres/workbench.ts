@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import type { ConversationSummary, FeedbackItem } from '../contracts.js';
 
 const SCHEMA_PATTERN = /^leader_test_[a-z0-9_]{1,40}$/;
 
@@ -272,6 +273,7 @@ export class PostgresWorkbench {
   private async withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     let began = false;
+    let discard = false;
     try {
       await client.query('BEGIN');
       began = true;
@@ -284,13 +286,67 @@ export class PostgresWorkbench {
         try {
           await client.query('ROLLBACK');
         } catch {
-          // Keep the original error when rollback fails.
+          discard = true;
         }
       }
       throw error;
     } finally {
-      client.release();
+      client.release(discard);
     }
+  }
+
+  async listConversations(ownerId: string): Promise<ConversationSummary[]> {
+    return this.withTransaction(async client => {
+      const result = await client.query<ConversationSummary & { temporary: boolean }>(
+        `SELECT c.id, c.title, c.updated_at AS "updatedAt", c.temporary <> 0 AS temporary
+           FROM conversations c WHERE c.session_id = $1
+           AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id)
+           ORDER BY c.updated_at DESC, c.rowid DESC`, [ownerId],
+      );
+      return result.rows.map(({ temporary, ...item }) => temporary ? { ...item, temporary } : item);
+    });
+  }
+
+  private readFeedback(ownerId: string | null): Promise<FeedbackItem[]> {
+    return this.withTransaction(async client => {
+      const result = await client.query<{ item: FeedbackItem }>(
+        `SELECT json_strip_nulls(json_build_object(
+          'id', id, 'category', category, 'content', reason, 'authorUsername', author_username,
+          'createdAt', created_at, 'updatedAt', updated_at, 'authorAccountId', author_account_id,
+          'conversationId', conversation_id, 'messageId', message_id, 'answerId', answer_id
+        )) AS item FROM feedback WHERE ($1::text IS NULL OR session_id = $1)
+        ORDER BY created_at DESC, rowid DESC`, [ownerId],
+      );
+      return result.rows.map(({ item }) => item);
+    });
+  }
+
+  async listFeedback(ownerId: string) {
+    assertNonEmptyString(ownerId, 'ownerId');
+    return this.readFeedback(ownerId);
+  }
+
+  // Only the local administrator export command calls this method.
+  listAllFeedback() {
+    return this.readFeedback(null);
+  }
+
+  async ensureConversation(ownerId: string, id: string, temporary?: boolean) {
+    await this.withTransaction(async client => {
+      await client.query(
+        `INSERT INTO conversations (id, session_id, title, updated_at, temporary)
+           VALUES ($1, $2, '新对话', $3, $4) ON CONFLICT (id) DO NOTHING`,
+        [id, ownerId, new Date().toISOString(), Number(temporary === true)],
+      );
+      const result = await client.query<{ temporary: boolean }>(
+        'SELECT temporary <> 0 AS temporary FROM conversations WHERE id = $1 AND session_id = $2',
+        [id, ownerId],
+      );
+      if (!result.rows[0]) throw new WorkbenchError('NOT_FOUND', 'Conversation not found');
+      if (temporary !== undefined && result.rows[0].temporary !== temporary) {
+        throw new WorkbenchError('CONFLICT', 'Cannot change conversation mode');
+      }
+    });
   }
 
   public async createConversation(ownerId: string, title: string): Promise<ConversationRecord> {

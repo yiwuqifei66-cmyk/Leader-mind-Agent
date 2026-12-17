@@ -4,6 +4,8 @@ import { PostgresAccountAuth } from './auth.js';
 import { validatePgTestUrl } from './migration-cli.js';
 import { searchKnowledge, searchWiki } from './search.js';
 import { PostgresWorkbench } from './workbench.js';
+import { PostgresPersonalStore } from './personal.js';
+import { PostgresEvidenceStore } from './evidence.js';
 
 const REHEARSAL_SCHEMA_PATTERN = /^leader_test_[a-z0-9_]{1,40}$/;
 const EXPECTED_HOST = '127.0.0.1';
@@ -20,6 +22,14 @@ const REQUIRED_TABLES = [
   'wiki_pages',
   'messages',
   'wiki_sources',
+  'knowledge_search',
+  'wiki_search',
+  'workbench_account_sessions',
+  'runs',
+  'conversations',
+  'run_references',
+  'personal_memory_items',
+  'feedback',
 ] as const;
 
 export interface PostgresRehearsalSearchResult {
@@ -30,6 +40,8 @@ export interface PostgresRehearsalSearchResult {
 export interface PostgresRehearsalHandle {
   auth: PostgresAccountAuth;
   workbench: PostgresWorkbench;
+  personal: PostgresPersonalStore;
+  evidence: PostgresEvidenceStore;
   search(
     ownerId: string,
     query: string,
@@ -164,6 +176,8 @@ export async function openPostgresRehearsal(schema: string): Promise<PostgresReh
     max: POOL_MAX_CONNECTIONS,
     connectionTimeoutMillis: POOL_CONNECTION_TIMEOUT_MS,
   });
+  // A disconnected idle client is evicted by pg. Avoid printing connection details.
+  pool.on('error', () => console.warn('演练库空闲连接中断。'));
 
   try {
     const client = await pool.connect();
@@ -183,6 +197,8 @@ export async function openPostgresRehearsal(schema: string): Promise<PostgresReh
     return {
       auth,
       workbench,
+      personal: new PostgresPersonalStore(pool, schema),
+      evidence: new PostgresEvidenceStore(pool, schema),
       async search(
         ownerId: string,
         query: string,

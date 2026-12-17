@@ -3,7 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
 import { createApp } from '../src/app.js';
-import { openDatabase } from '../src/database.js';
+import { openDatabase, storageTarget } from '../src/database.js';
+import { withMaintenanceStore } from '../src/maintenance-storage.js';
 import { openPostgresRehearsal } from '../src/postgres/connection.js';
 import { migrateSqliteToPostgres } from '../src/postgres/migration.js';
 import { rebuildSearchIndexes } from '../src/postgres/search.js';
@@ -89,6 +90,16 @@ function closeDbSafely(db: unknown): void {
 }
 
 const rehearsalUrl = getValidRehearsalUrl();
+
+test('storage target requires an explicit non-production rehearsal schema', () => {
+  const config = { WORKBENCH_STORAGE: 'postgres-rehearsal', WORKBENCH_PG_SCHEMA: 'leader_test_roles' };
+  assert.deepEqual(storageTarget({}), { driver: 'sqlite' });
+  assert.deepEqual(storageTarget(config), { driver: 'postgres-rehearsal', schema: config.WORKBENCH_PG_SCHEMA });
+  assert.throws(() => storageTarget({ WORKBENCH_STORAGE: 'unknown' }));
+  assert.throws(() => storageTarget({ WORKBENCH_STORAGE: 'postgres-rehearsal' }));
+  assert.throws(() => storageTarget({ ...config, WORKBENCH_STORAGE: 'sqlite' }));
+  assert.throws(() => storageTarget({ ...config, NODE_ENV: 'production' }));
+});
 
 test('openPostgresRehearsal rejects invalid schema names and invalid config without connecting', async () => {
   await withEnv(
@@ -180,6 +191,7 @@ test(
 
     try {
       db.prepare('INSERT INTO sessions (id) VALUES (?)').run(ownerId);
+      db.prepare("INSERT INTO feedback (id,session_id,reason,created_at,updated_at) VALUES ('f1', ?, '示例','a','a')").run(ownerId);
 
       await adminClient.connect();
       await migrateSqliteToPostgres(db, adminClient, schema, { apply: true });
@@ -195,6 +207,20 @@ test(
         const searchResult = await rehearsal.search(ownerId, 'synthetic');
         assert.deepEqual(searchResult.pages, []);
         assert.deepEqual(searchResult.passages, []);
+        assert.equal((await rehearsal.workbench.listFeedback(ownerId)).length, 1);
+        const registration = await rehearsal.auth.register('testrole', 'synthetic1234', false, undefined, undefined);
+        const previous = process.env;
+        process.env = { ...previous, WORKBENCH_STORAGE: 'postgres-rehearsal', WORKBENCH_PG_SCHEMA: schema };
+        try {
+          assert.throws(() => openDatabase());
+          await withMaintenanceStore(async store => {
+            assert.equal(await store.setRole('testrole', 'leader'), true);
+            assert.deepEqual((await store.listAllFeedback()).map(item => item.id), ['f1']);
+          });
+          assert.equal((await rehearsal.auth.current(registration.token))?.user.role, 'leader');
+        } finally {
+          process.env = previous;
+        }
 
         const created = await rehearsal.workbench.createConversation(ownerId, 'title');
         assert.ok(created);

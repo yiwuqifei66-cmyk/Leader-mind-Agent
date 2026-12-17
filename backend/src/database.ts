@@ -21,7 +21,24 @@ export function writeTransaction<T>(db: DatabaseSync, write: () => T): T {
   }
 }
 
-export function openDatabase(path = process.env.WORKBENCH_DB_PATH || '.data/workbench.sqlite'): DatabaseSync {
+export function storageTarget(env: NodeJS.ProcessEnv = process.env) {
+  const driver = env.WORKBENCH_STORAGE ?? 'sqlite'
+  const schema = env.WORKBENCH_PG_SCHEMA
+  if (driver === 'sqlite' && schema === undefined) return { driver } as const
+  if (driver === 'postgres-rehearsal' && env.NODE_ENV !== 'production'
+    && schema && /^leader_test_[a-z0-9_]{1,40}$/.test(schema)) {
+    return { driver, schema } as const
+  }
+  throw new Error('工作台数据库配置不完整或当前环境不允许使用该数据库。')
+}
+
+export function openDatabase(path?: string): DatabaseSync {
+  // An explicit file is used for isolated fixtures and snapshots only. Never fall back
+  // to the default workbench file when a command does not yet support PostgreSQL.
+  if (path === undefined && storageTarget().driver !== 'sqlite') {
+    throw new Error('此入口尚未接入 PostgreSQL 演练库，已停止，未写入 SQLite。')
+  }
+  path ??= process.env.WORKBENCH_DB_PATH || '.data/workbench.sqlite'
   const filename = path === ':memory:' ? path : resolve(workspaceRoot, path)
   if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true })
   const database = new DatabaseSync(filename)

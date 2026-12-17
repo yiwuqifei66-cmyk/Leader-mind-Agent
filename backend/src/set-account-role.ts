@@ -1,19 +1,19 @@
-import { AccountAuth } from './account-auth.js'
-import { openDatabase } from './database.js'
+import { withMaintenanceStore } from './maintenance-storage.js'
 
 const [username, role, ...extra] = process.argv.slice(2)
 if (!username || (role !== 'leader' && role !== 'member') || extra.length) {
   console.error('用法：npm run account:set-role -- <username> <leader|member>')
   process.exitCode = 1
 } else {
-  const db = openDatabase()
   try {
-    if (!new AccountAuth(db, '').setRole(username, role)) throw new Error('账号不存在。')
-    console.log('账号角色已更新。')
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error))
+    if (await withMaintenanceStore(store => store.setRole(username, role))) {
+      console.log('账号角色已更新。')
+    } else {
+      console.error('账号不存在。')
+      process.exitCode = 1
+    }
+  } catch {
+    console.error('账号角色更新失败，请核对数据库目标、连接和权限。')
     process.exitCode = 1
-  } finally {
-    db.close()
   }
 }

@@ -8,6 +8,8 @@ import { AccountAuth, accountCookie } from '../src/account-auth.js';
 import { validatePgTestUrl } from '../src/postgres/migration-cli.js';
 import { migrateSqliteToPostgres } from '../src/postgres/migration.js';
 import { createPostgresPilot } from '../src/postgres/pilot-app.js';
+import { createApp } from '../src/app.js';
+import { rebuildSearchIndexes } from '../src/postgres/search.js';
 
 const EXPECTED_HOST = '127.0.0.1';
 const EXPECTED_PORT = 56547;
@@ -48,6 +50,7 @@ test(
 
     const client = new pg.Client(parseClientConfig(rawUrl));
     const source = openDatabase(':memory:');
+    const fixture = createApp({ db: source, wikiEnabled: true, wikiMaintenanceEnabled: false });
     const schema = 'leader_test_' + randomUUID().replace(/-/g, '');
     assert.match(schema, PILOT_SCHEMA_RE);
 
@@ -89,6 +92,8 @@ test(
       }
       assert.equal(report.applied, true);
 
+      await client.query(`SET search_path TO "${schema}"`);
+      await rebuildSearchIndexes(client);
       pilot = await createPostgresPilot(schema);
 
       // Migrated SQLite session cookie is accepted
@@ -242,6 +247,33 @@ test(
         'NOT_FOUND',
       );
 
+      const otherCookies = { [accountCookie]: reg2.token };
+      const list = await pilot.inject({ method: 'GET', url: '/api/conversations', cookies: authCookies });
+      assert.deepEqual(list.json().conversations.map((c: { id: string }) => c.id), [conversationId]);
+      const fresh = { id: randomUUID(), temporary: true };
+      const create = (cookies: Record<string, string>, temporary: boolean) => pilot!.inject({
+        method: 'POST', url: '/api/conversations', cookies, payload: { ...fresh, temporary },
+      });
+      assert.equal((await create(authCookies, true)).json().id, fresh.id);
+      assert.equal((await create(authCookies, true)).json().temporary, true);
+      assert.equal((await create(authCookies, false)).statusCode, 409);
+      assert.equal((await create(otherCookies, true)).statusCode, 404);
+      const search = await pilot.inject({ method: 'GET', url: '/api/knowledge/search?q=example', cookies: authCookies });
+      assert.deepEqual(search.json(), { matches: [] });
+      const settingsUrl = '/api/memory/settings';
+      const changed = await pilot.inject({ method: 'PATCH', url: settingsUrl, cookies: authCookies, payload: { enabled: true } });
+      assert.equal(changed.json().enabled, true);
+      const otherSettings = await pilot.inject({ method: 'GET', url: settingsUrl, cookies: otherCookies });
+      assert.equal(otherSettings.json().enabled, false);
+      const memory = await pilot.inject({
+        method: 'POST', url: '/api/memory/items', cookies: authCookies, payload: { text: '演练时只展示两条摘要' },
+      });
+      assert.equal(memory.statusCode, 201);
+      const memoryUrl = '/api/memory/items/' + memory.json().id;
+      assert.equal((await pilot.inject({ method: 'DELETE', url: memoryUrl, cookies: otherCookies })).statusCode, 404);
+      assert.equal((await pilot.inject({ method: 'DELETE', url: memoryUrl, cookies: authCookies })).statusCode, 200);
+      assert.equal((await pilot.inject({ method: 'GET', url: '/api/feedback', cookies: authCookies })).statusCode, 200);
+
       // Logout revokes cookie and subsequent requests fail
       const logoutRes = await pilot.inject({
         method: 'POST',
@@ -279,7 +311,8 @@ test(
       if (clientConnected) {
         await client.end().catch(() => {});
       }
-      source.close();
+      await fixture.close();
+      if (source.isOpen) source.close();
     }
   },
 );
