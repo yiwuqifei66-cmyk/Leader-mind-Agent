@@ -231,6 +231,10 @@ describe('PostgreSQL migration offline validation & CLI rules', () => {
 
   it('parses CLI arguments explicitly and sanitizes errors', () => {
     assert.deepEqual(
+      parseCliArgs(['--source', './db.sqlite', '--schema', 'leader_test_cli_4', '--apply', '--with-search']),
+      { source: './db.sqlite', schema: 'leader_test_cli_4', apply: true, verify: false, withSearch: true },
+    );
+    assert.deepEqual(
       parseCliArgs(['--source', './db.sqlite', '--schema', 'leader_test_cli_1']),
       { source: './db.sqlite', schema: 'leader_test_cli_1', apply: false, verify: false },
     );

@@ -6,10 +6,9 @@ import { openDatabase } from '../src/database.js';
 import { WorkbenchStore } from '../src/workbench-store.js';
 import { AccountAuth, accountCookie } from '../src/account-auth.js';
 import { validatePgTestUrl } from '../src/postgres/migration-cli.js';
-import { migrateSqliteToPostgres } from '../src/postgres/migration.js';
+import { migrateSqliteToPostgres, verifyMigration } from '../src/postgres/migration.js';
 import { createPostgresPilot } from '../src/postgres/pilot-app.js';
 import { createApp } from '../src/app.js';
-import { rebuildSearchIndexes } from '../src/postgres/search.js';
 
 const EXPECTED_HOST = '127.0.0.1';
 const EXPECTED_PORT = 56547;
@@ -86,14 +85,14 @@ test(
       );
       store.append(submission.runId, '合成片段', 1);
 
-      const report = await migrateSqliteToPostgres(source, client, schema, { apply: true });
+      const report = await migrateSqliteToPostgres(source, client, schema, { apply: true, withSearch: true });
       if (report.applied) {
         schemaOwned = true;
       }
       assert.equal(report.applied, true);
 
-      await client.query(`SET search_path TO "${schema}"`);
-      await rebuildSearchIndexes(client);
+      assert.equal((await verifyMigration(source, client, schema, { withSearch: true })).ok, true);
+      assert.equal((await verifyMigration(source, client, schema)).ok, false);
       pilot = await createPostgresPilot(schema);
 
       // Migrated SQLite session cookie is accepted

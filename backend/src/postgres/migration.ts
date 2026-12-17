@@ -99,6 +99,7 @@ export class MigrationError extends Error {
 
 export interface MigrateOptions {
   apply?: boolean;
+  withSearch?: boolean;
 }
 
 export interface TableMigrationSummary {
@@ -1965,6 +1966,7 @@ async function verifyAgainstPg(
   schema: string,
   specs: TableSpec[],
   sourceSnapshots: Map<string, SqliteTableSnapshot>,
+  withSearch = false,
 ): Promise<VerificationReport> {
   const globalMismatches: string[] = [];
   const tableResults: TableVerificationResult[] = [];
@@ -1985,6 +1987,10 @@ async function verifyAgainstPg(
   );
   const pgTableSet = new Set(pgTablesRes.rows.map((r) => r.tablename));
   const expectedTableSet = new Set(specs.map((s) => s.name));
+  if (withSearch) {
+    expectedTableSet.add('knowledge_search');
+    expectedTableSet.add('wiki_search');
+  }
 
   for (const expectedTable of expectedTableSet) {
     if (!pgTableSet.has(expectedTable)) {
@@ -2339,7 +2345,12 @@ export async function migrateSqliteToPostgres(
         }
       }
 
-      const verification = await verifyAgainstPg(client, schema, specs, snapshots);
+      if (options?.withSearch) {
+        const { rebuildSearchIndexes } = await import('./search.js');
+        await client.query(`SET LOCAL search_path TO "${schema}"`);
+        await rebuildSearchIndexes(client);
+      }
+      const verification = await verifyAgainstPg(client, schema, specs, snapshots, options?.withSearch);
       if (!verification.ok) {
         throw new MigrationError(
           'VERIFICATION_FAILED',
@@ -2373,6 +2384,7 @@ export async function verifyMigration(
   source: DatabaseSync,
   client: Client,
   schema: string,
+  options: Pick<MigrateOptions, 'withSearch'> = {},
 ): Promise<VerificationReport> {
   validateSchemaName(schema);
   await assertPgGuard(client);
@@ -2385,6 +2397,6 @@ export async function verifyMigration(
       snapshots.set(spec.name, readSqliteTableSnapshot(source, spec, false));
     }
 
-    return verifyAgainstPg(client, schema, specs, snapshots);
+    return verifyAgainstPg(client, schema, specs, snapshots, options.withSearch);
   });
 }

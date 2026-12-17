@@ -16,6 +16,7 @@ export interface ParsedCliArgs {
   schema: string;
   apply: boolean;
   verify: boolean;
+  withSearch?: boolean;
 }
 
 export function sanitizeErrorMessage(error: unknown): string {
@@ -106,6 +107,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let schema: string | undefined;
   let apply = false;
   let verify = false;
+  let withSearch = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -151,6 +153,11 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       continue;
     }
 
+    if (arg === '--with-search') {
+      withSearch = true;
+      continue;
+    }
+
     if (arg === '--apply') {
       apply = true;
       continue;
@@ -181,7 +188,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
 
   validateSchemaName(schema);
 
-  return { source, schema, apply, verify };
+  return { source, schema, apply, verify, ...(withSearch ? { withSearch } : {}) };
 }
 
 function assertReadableSourceFile(sourcePath: string): string {
@@ -205,6 +212,10 @@ export async function runMigrationCli(
   // Validate everything BEFORE opening SQLite or connecting to PostgreSQL
   const parsedArgs = parseCliArgs(argv);
   const pgUrl = validatePgTestUrl(env.WORKBENCH_PG_TEST_URL, env.NODE_ENV);
+  const target = new URL(pgUrl);
+  if (target.hostname !== '127.0.0.1' || target.port !== '56547') {
+    throw new MigrationError('INVALID_PG_URL', 'Use the dedicated local PostgreSQL rehearsal service.');
+  }
   const sourcePath = assertReadableSourceFile(parsedArgs.source);
 
   let source: DatabaseSync | undefined;
@@ -216,13 +227,14 @@ export async function runMigrationCli(
     await client.connect();
 
     if (parsedArgs.verify) {
-      const report = await verifyMigration(source, client, parsedArgs.schema);
+      const report = await verifyMigration(source, client, parsedArgs.schema, parsedArgs);
       process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
       return report.ok ? 0 : 1;
     }
 
     const report = await migrateSqliteToPostgres(source, client, parsedArgs.schema, {
       apply: parsedArgs.apply,
+      withSearch: parsedArgs.withSearch === true,
     });
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return 0;
