@@ -4,7 +4,7 @@
 
 [主应用](../backend/src/app.ts)继续使用 SQLite。[数据库入口](../backend/src/database.ts)默认选择 sqlite，显式指定 postgres-rehearsal 时阻止未适配的默认入口写回 SQLite。[维护命令](../backend/src/maintenance-storage.ts)支持按目标设置角色和导出反馈。
 
-[演练接口](../backend/src/postgres/pilot-app.ts)只接收进程内请求，经[连接池](../backend/src/postgres/connection.ts)访问独立的 PostgreSQL 17 数据库。单轮报价写入引用与回答时使用同一事务，预览时重新核对账号、原文版本及适用范围。详见[演练结果和排错入口](POSTGRESQL_REHEARSAL.md)。
+[启动入口](../backend/src/server.ts)根据显式配置进入[演练接口](../backend/src/postgres/pilot-app.ts)。该模式只监听 127.0.0.1 的 56548 端口，经[连接池](../backend/src/postgres/connection.ts)访问独立的 PostgreSQL 17 数据库。[本地问答](../backend/src/postgres/local-run.ts)复用教务问答规则，按会话读取最近 12 条消息。报价追问重新查证依据，正式回答和引用在同一事务内提交。[事件订阅](../backend/src/postgres/run-events.ts)从库中读取快照和后续变更，预览时重新核对账号、原文版本及适用范围。详见[演练结果和排错入口](POSTGRESQL_REHEARSAL.md)。
 
 ## Wiki 自动审核
 

@@ -2,7 +2,7 @@
 
 2026-12-17 · **本机副本迁移通过。工作台主服务继续使用 SQLite。**
 
-本轮确认可以把当前数据搬到 PostgreSQL 17，保留账号归属、历史数据、原文与 Wiki 的联系。部分接口已在独立进程内测试。正式切换仍需完成下方三组验收。范围以[六层设计](POSTGRESQL_MIGRATION.md)为准。
+本轮确认可以把当前数据搬到 PostgreSQL 17，保留账号归属、历史数据、原文与 Wiki 的联系。已验证主服务本机启动和部分业务接口。正式切换仍需完成下方三组验收。范围以[六层设计](POSTGRESQL_MIGRATION.md)为准。
 
 ## 本机副本核对
 
@@ -26,9 +26,16 @@
 - 5、10、20、50 个合成会话分批写入，每轮写两段文字后读取历史。计数和内容均一致。50 个会话的一次测量中，SQLite 内存库同步执行约 33 毫秒，PostgreSQL 连接池并发执行约 158 毫秒。未包含模型耗时和真实网络。
 - 已验证迁移中断回滚、原库备份恢复、重新迁移、后台任务停写后恢复及重复执行保护。演练结束后已停止专用实例，清理本轮临时数据库、凭据和快照。
 
+## 主服务第二轮验收
+
+- 实际启动 [server.ts](../backend/src/server.ts) 子进程，通过本机 HTTP 验证登录态、账号隔离、接收增量、断线重连、失败重试、登出关闭订阅。流测试用合成写入模拟独立执行器，重试使用项目本地问答规则。每 250 毫秒读取数据库变化，重连先发最新快照。正式制度回答通过校验后整体返回。
+- 进程内接口验证线上报价后追问线下价格，原文换版时阻断过期引用。验证文本附件上传、绑定、读取和历史展示，另测过期、配额、跨账号访问及并发重复重试。没有调用外部模型，也没有对真实老师端页面做浏览器验收。
+- Grok CLI 跑通类型检查、构建、后端 408 项及前端 19 项，均无跳过。构建仍有两条 lucide-react 警告。前一轮副本数据核对结果独立保留。
+- 联调时需已准备好带索引的独立架构和合成账号。仅在独立 PowerShell 会话中设置 WORKBENCH_STORAGE 为 postgres-rehearsal、WORKBENCH_PG_SCHEMA 为对应架构，保留下文测试连接配置，使用 `node --import tsx backend/src/server.ts`。只允许 127.0.0.1:56548，禁止代理和生产配置。关闭进程后不再提供演练服务。
+
 ## 正式切换前还要做什么
 
-1. 让[主服务](../backend/src/app.ts)和问答执行器使用同一异步存储接口，接通多轮上下文、流式输出、断线续传、重试、完整附件和历史引用。用相同业务问题验收两库的结论、引用和权限。
+1. 统一[日常工作台](../backend/src/app.ts)和演练分支的路由及问答执行器，接通完整的模型、图片识别、文件预览和资料权限。用相同业务问题验收两库的结论、引用和权限。
 2. 接通完整 Wiki 审核与撤回流程、资料导入、个人记忆提炼及后台任务。验收聊天和资料更新同时发生、普通账号尝试审核、断电重启等情形。
 3. 在同规模环境验证备份恢复和重新开放写入后的增量保全与回放，再确认正式窗口。当前只验证开放新写入前的回退。线上部署、数据搬迁和切换需单独确认。
 
@@ -54,6 +61,6 @@ npm run db:pg:migrate -- --source $copy --schema $schema --verify --with-search
 
 ## 排错入口
 
-- [数据库入口](../backend/src/database.ts)读取 WORKBENCH_STORAGE。默认 sqlite。postgres-rehearsal 配合 WORKBENCH_PG_SCHEMA 只接通已适配的维护命令。主服务在该模式下会停止启动，防止误写原库。
+- [数据库入口](../backend/src/database.ts)读取 WORKBENCH_STORAGE。默认 sqlite。postgres-rehearsal 配合 WORKBENCH_PG_SCHEMA 接通已适配的维护命令和本机服务。未适配的命令会停止，防止误写原库。
 - [迁移](../backend/src/postgres/migration.ts)和[副本验收](../backend/src/postgres/rehearsal.ts)中，migrationVerified 表示数据与约束通过复核，queuesMatch 表示任务状态计数相同。优先排查缺表、未知表和版本不符。
-- [进程内接口](../backend/src/postgres/pilot-app.ts)经[连接池](../backend/src/postgres/connection.ts)调用[检索](../backend/src/postgres/search.ts)或[报价和引用核对](../backend/src/postgres/evidence.ts)。遇到过期引用，先查原文版本、审核状态及适用范围。
+- [演练接口](../backend/src/postgres/pilot-app.ts)经[连接池](../backend/src/postgres/connection.ts)调用[检索](../backend/src/postgres/search.ts)或[报价和引用核对](../backend/src/postgres/evidence.ts)。遇到过期引用，先查原文版本、审核状态及适用范围。
