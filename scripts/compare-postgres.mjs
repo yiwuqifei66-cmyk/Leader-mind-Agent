@@ -1,10 +1,9 @@
 // Offline end-to-end comparison. Always clone the input and discard the test schema.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { DatabaseSync, backup } from 'node:sqlite'
-import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import pg from 'pg'
 import { createApp } from '../backend/src/app.ts'
@@ -23,7 +22,8 @@ const connectionString = validatePgTestUrl(process.env.WORKBENCH_PG_TEST_URL)
 assert.equal(new URL(connectionString).host, '127.0.0.1:56547')
 const schema = 'leader_test_qa_' + randomUUID().replaceAll('-', '')
 const client = new pg.Client({ connectionString })
-const folder = mkdtempSync(join(tmpdir(), 'workbench-compare-'))
+// Keep the disposable comparison copy under the same protected directory as the snapshot.
+const folder = mkdtempSync(join(dirname(source), 'workbench-compare-'))
 const path = join(folder, 'compare.sqlite')
 const prompts = [
   ['试听需要准备什么？'], ['请假后如何补课？'], ['学员想转班怎么办？'], ['退费需要准备哪些材料？'],
