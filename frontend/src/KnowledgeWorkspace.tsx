@@ -396,7 +396,7 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
 
   return (
     <>
-      <header className="grid gap-2">
+      <header className="knowledge-header grid gap-2">
         <p className="m-0 text-sm text-[var(--subtle)]">
           {activeTab === 'personal'
             ? '上传 Markdown 或 TXT 个人资料，供后续对话检索和引用；团队制度与协议可在对话中直接查阅和下载。'
@@ -414,8 +414,7 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
         )}
       </header>
 
-      {role && <WikiReview />}
-      <div className="flex flex-wrap gap-2">
+      <div className="knowledge-actions flex flex-wrap gap-2">
         {activeTab === 'personal' && <>
           <input ref={uploadInput} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" multiple hidden onChange={(event) => {
             const selected = Array.from(event.currentTarget.files ?? [])
@@ -436,6 +435,7 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
           <button type="submit" className="button-secondary personal-action"><Search size={16} aria-hidden="true" />搜索</button>
         </form>
       </div>
+      {role && <WikiReview />}
 
       <WorkspaceStatus error={!removing ? task.error : undefined} notice={task.notice} />
       <WorkspaceStatus notice={notice} />

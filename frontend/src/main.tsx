@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AccountGate } from './AccountGate'
 import './styles.css'
+import './wiki-review.css'
 
 const root = document.getElementById('root')
 
