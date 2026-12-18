@@ -341,6 +341,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       reviewers,
       accountId: async request => (await requireAccount(request)).user.id,
       dashboard: () => store.wiki.dashboard(),
+      drafts: (write, action) => store.wiki.drafts(write, action),
       history: id => store.wiki.history(id),
       withdraw: (id, version, actor) => store.wiki.withdraw(id, version, actor),
       retry: autoReview ? () => store.wiki.run(true) : undefined,

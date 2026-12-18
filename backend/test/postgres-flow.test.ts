@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { AccountAuth, accountCookie } from '../src/account-auth.js'
 import { createConfiguredApp } from '../src/app.js'
+import { WikiStore } from '../src/wiki-store.js'
+import { KnowledgeStore } from '../src/knowledge.js'
 import { importPolicies } from '../src/postgres/import.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -94,6 +96,63 @@ test('shared workbench routes receive committed imports and enforce Wiki reviewe
     assert.equal((await get(document)).statusCode, 200)
     assert.equal((await app.inject({ method: 'DELETE', url: '/api/' + document, cookies })).statusCode, 200)
     assert.equal((await get(document)).statusCode, 404)
+  } finally {
+    await app?.close()
+    if (owned) await client.query(`DROP SCHEMA "${schema}" CASCADE`)
+    await client.end()
+    await fixture.close()
+    db.close()
+  }
+})
+
+test('shared draft endpoints preserve source keys, require the reviewer and reject stale revisions', { skip: !url }, async () => {
+  const connectionString = validatePgTestUrl(url)
+  assert.equal(new URL(connectionString).host, '127.0.0.1:56547')
+  const schema = 'leader_test_manual_' + randomUUID().replaceAll('-', '')
+  const db = openDatabase(':memory:')
+  const fixture = createApp({ db, wikiEnabled: true, wikiMaintenanceEnabled: false })
+  const client = new pg.Client({ connectionString })
+  let owned = false
+  let app: Awaited<ReturnType<typeof createConfiguredApp>> | undefined
+  try {
+    const auth = new AccountAuth(db, '', 'member')
+    const reviewer = await auth.register('review_manual', 'ExamplePwd123', false, undefined, undefined)
+    const member = await auth.register('ordinary_user', 'ExamplePwd987', false, undefined, undefined)
+    const cookies = { [accountCookie]: reviewer.token }
+    const other = { [accountCookie]: member.token }
+    new KnowledgeStore(db).importMarkdown(policy())
+    const wiki = new WikiStore(db)
+    const key = { documentId: 'leave', version: '1', passageId: 'p1' }
+    const page = { id: 'test-leave', kind: 'policy' as const, title: '请假', body: message, aliases: [], links: [], sources: [key] }
+    const first = wiki.propose(page, 'test')
+    const second = wiki.propose({ ...page, id: 'other-leave' }, 'test')
+    await client.connect()
+    await migrateSqliteToPostgres(db, client, schema, { apply: true, withSearch: true })
+    owned = true
+    app = await createConfiguredApp({ driver: 'postgres-rehearsal', schema },
+      { wikiEnabled: true, wikiReviewerIds: [reviewer.user.id] },
+      async () => { throw new Error('Unexpected SQLite connection') }, { autoReview: false })
+    const path = '/api/wiki/drafts/' + first.id
+    assert.equal((await app.inject({ method: 'GET', url: path + '/sources', cookies: other })).statusCode, 403)
+    const sources = await app.inject({ method: 'GET', url: path + '/sources', cookies })
+    assert.equal(sources.json().sources[0].text, message)
+    const edit = await app.inject({ method: 'PATCH', url: path, cookies, payload: {
+      ...page, revision: first.revision, title: '请假手续', sources: [{ ...key, version: '999' }],
+    } })
+    assert.equal(edit.statusCode, 200)
+    const approve = (revision: number, actor = cookies) => app!.inject({
+      method: 'POST', url: path + '/approve', cookies: actor, payload: { revision },
+    })
+    assert.equal((await approve(first.revision)).statusCode, 409)
+    assert.equal((await approve(edit.json().revision, other)).statusCode, 403)
+    assert.equal((await approve(edit.json().revision)).statusCode, 200)
+    const reject = await app.inject({ method: 'POST', url: '/api/wiki/drafts/' + second.id + '/reject',
+      cookies, payload: { revision: second.revision } })
+    assert.equal(reject.statusCode, 200)
+    const view = await app.inject({ method: 'GET', url: '/api/wiki', cookies })
+    assert.equal(view.json().pages[0].title, '请假手续')
+    assert.equal(view.json().pages[0].sources[0].version, '1')
+    assert.equal(view.json().drafts.length, 0)
   } finally {
     await app?.close()
     if (owned) await client.query(`DROP SCHEMA "${schema}" CASCADE`)

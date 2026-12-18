@@ -24,7 +24,7 @@ const shared = "d.owner_session IS NULL AND d.category = 'policy' AND d.source_c
 async function projection(client: PoolClient) {
   const db = new DatabaseSync(':memory:')
   try {
-    new KnowledgeStore(db)
+    const knowledge = new KnowledgeStore(db)
     const wiki = new WikiStore(db)
     const hashes: string[] = []
     for (const table of tables) {
@@ -56,7 +56,7 @@ async function projection(client: PoolClient) {
         }))
       }
     }
-    return { db, wiki, hash: digest(hashes.join(':')) }
+    return { db, wiki, knowledge, hash: digest(hashes.join(':')) }
   } catch (error) {
     db.close()
     throw error
@@ -187,6 +187,16 @@ export class PostgresWikiReview {
         counts: { pending: 0, running: 0, done: 0, failed: 0, manualRequired: 0 }, tasks: [],
       },
     }))
+  }
+
+  async drafts(write: boolean, action: (wiki: WikiStore, knowledge: KnowledgeStore) => unknown) {
+    return this.read(async view => {
+      const result = await action(view.wiki, view.knowledge)
+      if (write && !await this.persist(view)) {
+        throw new RequestError(409, 'WIKI_CHANGED', '页面或来源已经变化，请重新核对。')
+      }
+      return result
+    })
   }
 
   history(pageId: string) { return this.read(view => view.wiki.history(pageId)) }

@@ -42,7 +42,17 @@ function numberField(body: unknown, key: string) {
   return value
 }
 
+function checkedDraft(wiki: WikiStore, request: FastifyRequest) {
+  const id = (request.params as { id: string }).id
+  const draft = wiki.drafts().find(item => item.id === id)
+  if (!draft || draft.revision !== numberField(request.body, 'revision')) {
+    throw new RequestError(409, 'WIKI_CHANGED', '草稿已变化，请刷新后重试。')
+  }
+  return draft
+}
+
 type WikiAccess = {
+  drafts(write: boolean, action: (wiki: WikiStore, knowledge: KnowledgeStore) => unknown): unknown
   accountId(request: FastifyRequest): string | Promise<string>
   reviewers: ReadonlySet<string>
   dashboard(): unknown
@@ -61,6 +71,67 @@ export function registerWikiReviewRoutes(app: FastifyInstance, access: WikiAcces
     if (!access.reviewers.has(actor)) throw new RequestError(403, 'FORBIDDEN', '仅指定的知识审核员可以操作。')
     return actor
   }
+  app.get<{ Params: { id: string } }>('/api/wiki/drafts/:id/sources', async request => {
+    await reviewer(request)
+    return access.drafts(false, (wiki, knowledge) => {
+      const draft = wiki.drafts().find(item => item.id === request.params.id)
+      if (!draft) throw new RequestError(404, 'NOT_FOUND', '找不到草稿。')
+      const structured = isStructuredScenarioId(draft.page.id)
+      return { sources: draft.page.sources.map((key, index) => {
+        const hit = knowledge.preview(key.documentId, key.version, key.passageId)
+        const invalid = !hit || hit.category !== 'policy' || hit.visibility === 'personal'
+          || !knowledge.isCurrent(key.documentId, key.version) || (structured && hit.status !== 'reviewed')
+        if (invalid) return { ...key, ordinal: `S${index + 1}`, stale: true }
+        return {
+          ...key,
+          ordinal: `S${index + 1}`,
+          status: hit.status,
+          title: hit.title,
+          section: hit.section,
+          ...(hit.scope ? { scope: hit.scope } : {}),
+          text: hit.text,
+        }
+      }) }
+    })
+  })
+
+  app.patch('/api/wiki/drafts/:id', async request => {
+    const actor = await reviewer(request)
+    return access.drafts(true, (wiki) => {
+      const draft = checkedDraft(wiki, request)
+      const input = request.body as Record<string, unknown>
+      // Evidence pointers and page identity are server-owned, even for reviewers.
+      const { title, body, links, aliases } = input
+      if (typeof title !== 'string' || typeof body !== 'string' || !Array.isArray(links) || !Array.isArray(aliases)
+        || !links.every(link => typeof link === 'string') || !aliases.every(alias => typeof alias === 'string')) {
+        throw new RequestError(400, 'INVALID_INPUT', '请检查标题、正文、别名和链接。')
+      }
+      return wiki.edit(draft.id, draft.revision, { ...draft.page, title, body, links, aliases }, actor)
+    })
+  })
+
+  app.post('/api/wiki/drafts/:id/approve', async request => {
+    const actor = await reviewer(request)
+    return access.drafts(true, (wiki, knowledge) => {
+      const draft = checkedDraft(wiki, request)
+      if (draft.page.kind === 'policy' && draft.page.sources.some(key =>
+        knowledge.preview(key.documentId, key.version, key.passageId)?.status !== 'reviewed')) {
+        throw new RequestError(409, 'WIKI_UNREVIEWED', '正式制度必须有已审核的原文。')
+      }
+      wiki.approve(draft.id, draft.revision, actor)
+      return { ok: true }
+    })
+  })
+
+  app.post('/api/wiki/drafts/:id/reject', async request => {
+    const actor = await reviewer(request)
+    return access.drafts(true, (wiki) => {
+      const draft = checkedDraft(wiki, request)
+      wiki.reject(draft.id, draft.revision, actor)
+      return { ok: true }
+    })
+  })
+
   app.get('/api/wiki', async request => {
     await reviewer(request)
     return access.dashboard()
@@ -87,6 +158,7 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
   const { wiki, maintenance, catalog, gaps, organizationEnabled, db, accountId, reviewers, knowledge, model } = options
   registerWikiReviewRoutes(app, wiki ? {
     accountId, reviewers,
+    drafts: (_write, action) => action(wiki, knowledge),
     history: id => wiki.history(id),
     withdraw: (id, version, actor) => { wiki.withdraw(id, version, actor) },
     retry: options.autoReview ? () => options.autoReview!.run(true) : undefined,
@@ -118,15 +190,6 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
     const id = accountId(request)
     if (!reviewers.has(id)) throw new RequestError(403, 'FORBIDDEN', '仅指定的知识审核员可以操作。')
     return id
-  }
-
-  function currentDraft(request: FastifyRequest) {
-    const id = (request.params as { id: string }).id
-    const draft = wiki!.drafts().find(item => item.id === id)
-    if (!draft || draft.revision !== numberField(request.body, 'revision')) {
-      throw new RequestError(409, 'WIKI_CHANGED', '草稿已变化，请刷新后重试。')
-    }
-    return draft
   }
 
   app.post('/api/wiki/maintenance/scan', request => {
@@ -231,66 +294,13 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
 
   app.post('/api/wiki/drafts/:id/suggest', async request => {
     const actor = reviewer(request)
-    const draft = currentDraft(request)
+    const draft = checkedDraft(wiki, request)
     const result = isStructuredScenarioId(draft.page.id)
       ? await suggestStructuredScenario(db, draft.page, wiki, model)
       : await suggestWiki(draft.page, wiki, knowledge, model)
-    currentDraft(request)
+    checkedDraft(wiki, request)
     wiki.recordIssues(result.issues.map(message => ({ pageId: draft.page.id, message })), actor, draft.page.id)
     return result
-  })
-
-  app.get<{ Params: { id: string } }>('/api/wiki/drafts/:id/sources', request => {
-    reviewer(request)
-    const draft = wiki.drafts().find(item => item.id === request.params.id)
-    if (!draft) throw new RequestError(404, 'NOT_FOUND', '找不到草稿。')
-    const structured = isStructuredScenarioId(draft.page.id)
-    return { sources: draft.page.sources.map((key, index) => {
-      const hit = knowledge.preview(key.documentId, key.version, key.passageId)
-      const invalid = !hit || hit.category !== 'policy' || hit.visibility === 'personal'
-        || !knowledge.isCurrent(key.documentId, key.version) || (structured && hit.status !== 'reviewed')
-      if (invalid) return { ...key, ordinal: `S${index + 1}`, stale: true }
-      return {
-        ...key,
-        ordinal: `S${index + 1}`,
-        status: hit.status,
-        title: hit.title,
-        section: hit.section,
-        ...(hit.scope ? { scope: hit.scope } : {}),
-        text: hit.text,
-      }
-    }) }
-  })
-
-  app.patch('/api/wiki/drafts/:id', request => {
-    const actor = reviewer(request)
-    const draft = currentDraft(request)
-    const input = request.body as Record<string, unknown>
-    // Evidence pointers and page identity are server-owned, even for reviewers.
-    const { title, body, links, aliases } = input
-    if (typeof title !== 'string' || typeof body !== 'string' || !Array.isArray(links) || !Array.isArray(aliases)
-      || !links.every(link => typeof link === 'string') || !aliases.every(alias => typeof alias === 'string')) {
-      throw new RequestError(400, 'INVALID_INPUT', '请检查标题、正文、别名和链接。')
-    }
-    return wiki.edit(draft.id, draft.revision, { ...draft.page, title, body, links, aliases }, actor)
-  })
-
-  app.post('/api/wiki/drafts/:id/approve', request => {
-    const actor = reviewer(request)
-    const draft = currentDraft(request)
-    if (draft.page.kind === 'policy' && draft.page.sources.some(key =>
-      knowledge.preview(key.documentId, key.version, key.passageId)?.status !== 'reviewed')) {
-      throw new RequestError(409, 'WIKI_UNREVIEWED', '正式制度必须有已审核的原文。')
-    }
-    wiki.approve(draft.id, draft.revision, actor)
-    return { ok: true }
-  })
-
-  app.post('/api/wiki/drafts/:id/reject', request => {
-    const actor = reviewer(request)
-    const draft = currentDraft(request)
-    wiki.reject(draft.id, draft.revision, actor)
-    return { ok: true }
   })
 
   if (organizationEnabled && catalog) {
