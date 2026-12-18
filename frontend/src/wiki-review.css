@@ -17,6 +17,7 @@
 }
 
 .wiki-review {
+  --wiki-pane-height: clamp(430px, 59vh, 740px);
   container-type: inline-size;
   background: var(--paper);
   border: 1px solid var(--line);
@@ -95,11 +96,15 @@
   gap: 24px;
 }
 .wiki-directory {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  height: var(--wiki-pane-height);
   padding: 10px;
   border-radius: 9px;
   background: var(--wash);
 }
+.wiki-directory > :not(.wiki-list) { flex-shrink: 0; }
 .wiki-directory label {
   display: flex;
   align-items: center;
@@ -120,7 +125,8 @@
 }
 .wiki-list {
   margin-top: 8px;
-  max-height: min(55vh, 590px);
+  flex: 1 1 0;
+  min-height: 0;
   overflow: auto;
   scrollbar-width: thin;
 }
@@ -140,6 +146,12 @@
   font-weight: 600;
 }
 .wiki-page-actions { justify-content: space-between; }
+.wiki-page-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 .wiki-detail > .wiki-snapshot { border: 0; padding: 4px 0; }
 .wiki-detail > .wiki-snapshot > strong:first-child { font-size: 21px; }
 .wiki-detail > .wiki-snapshot > p:first-of-type { font-size: 15px; line-height: 2; }
@@ -181,7 +193,7 @@
   border: 1px solid var(--line);
   border-radius: 10px;
 }
-.wiki-columns .wiki-pane { height: clamp(430px, 59vh, 740px); }
+.wiki-columns .wiki-pane, .wiki-single .wiki-pane { height: var(--wiki-pane-height); }
 .wiki-pane-title, .wiki-find {
   display: flex;
   align-items: center;
@@ -203,6 +215,7 @@
 .wiki-find button { padding: 3px; border: none; background: transparent; }
 .wiki-find button:hover { background: var(--accent-wash); }
 .wiki-scroll {
+  flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
   scrollbar-width: thin;
@@ -224,7 +237,8 @@
 .wiki-note { border-left: 3px solid var(--answer-attention-line); padding: 8px 10px; font-size: 13px; margin: 0; }
 @container (max-width: 1030px) {
   .wiki-review-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .wiki-list { max-height: 114px; }
+  .wiki-directory, .wiki-single .wiki-pane { height: auto; }
+  .wiki-list { flex: none; max-height: 114px; }
 }
 @container (max-width: 680px) {
   .wiki-decisions { position: static; }

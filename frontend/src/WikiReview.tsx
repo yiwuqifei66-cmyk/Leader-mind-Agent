@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { BookOpenCheck, ChevronDown, FileText, RefreshCw, Search, Plus } from 'lucide-react'
 import { personalInputClass } from './PersonalWorkspace'
 import { usePersonalResource, usePersonalTask } from './usePersonalResource'
@@ -76,23 +76,64 @@ function Snapshot({ page }: { page: Page }) {
   </div>
 }
 
-function PublishedReader({ page }: { page: Published }) {
-  const evidence = usePersonalResource(useCallback(signal =>
-    request<{ version: number; trace: Trace }>('/api/wiki/pages/' + encodeURIComponent(page.id) + '/sources', { signal }), [page.id]))
+function PublishedReader({
+  page,
+  sourceRefresh,
+  directory,
+  controls,
+  history,
+}: {
+  page: Published
+  sourceRefresh: number
+  directory: ReactNode
+  controls: ReactNode
+  history: ReactNode
+}) {
+  const sourceKey = `${page.id}:${page.version}:${sourceRefresh}`
+  const evidence = usePersonalResource(useCallback(async signal => {
+    try {
+      const data = await request<{ version: number; trace: Trace }>(
+        '/api/wiki/pages/' + encodeURIComponent(page.id) + '/sources',
+        { signal },
+      )
+      return { key: sourceKey, data }
+    } catch (err) {
+      if (signal.aborted) throw err
+      return { key: sourceKey, error: err instanceof Error ? err.message : String(err) }
+    }
+  }, [page.id, sourceKey]))
   const [compare, setCompare] = useState(false)
-  const outdated = evidence.data && evidence.data.version !== page.version
-  const trace = outdated ? undefined : evidence.data?.trace
+  useEffect(() => {
+    setCompare(false)
+  }, [sourceRefresh])
+  const matched = evidence.data?.key === sourceKey ? evidence.data : undefined
+  const loading = !matched
+  const error = matched?.error
+  const outdated = Boolean(matched?.data && matched.data.version !== page.version)
+  const trace = outdated ? undefined : matched?.data?.trace
   return <>
     <div className="wiki-page-actions">
-      <span className={muted}>{kinds[page.kind]} · {page.body.length} 字</span>
-      <button className={secondary} aria-expanded={compare} onClick={() => setCompare(!compare)}>{compare ? '收起原文' : '查看原文'}</button>
+      <div className="wiki-page-meta">
+        <strong className={page.stale ? 'wiki-attention' : 'wiki-active'}>第 {page.version} 版 · {page.stale ? '原文或审核结果待核，已停用' : '生效中'}</strong>
+        <span className={muted}>{kinds[page.kind]} · {page.body.length} 字</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button className={secondary} aria-expanded={compare} onClick={() => setCompare(!compare)}>{compare ? '收起原文' : '查看原文'}</button>
+        {controls}
+      </div>
     </div>
     {outdated ? <p role="alert">版本已更新，请刷新知识页。</p> :
-      !compare && !evidence.loading && !evidence.error && traceProblem(trace) && <p className="wiki-note">{traceProblem(trace)}请联系开发人员处理。</p>}
-    <div className={compare ? 'wiki-columns' : 'wiki-single'}>
-      {compare && <WikiSourceReader {...evidence} trace={trace} />}
-      <div className="wiki-pane"><div className="wiki-scroll" tabIndex={0}><Reading title={page.title} body={page.body} /></div></div>
+      !compare && !loading && !error && traceProblem(trace) && <p className="wiki-note">{traceProblem(trace)}请联系开发人员处理。</p>}
+    <div className="wiki-review-layout">
+      {directory}
+      <div className="wiki-detail">
+        <div className={compare ? 'wiki-columns' : 'wiki-single'}>
+          {compare && <WikiSourceReader key={`source:${sourceKey}`} loading={loading} error={error} reload={evidence.reload} trace={trace} />}
+          <div key={`reading:${sourceKey}`} className="wiki-pane"><div className="wiki-scroll" tabIndex={0}><Reading title={page.title} body={page.body} /></div></div>
+        </div>
+      </div>
     </div>
+    {history}
   </>
 }
 function History({
@@ -279,6 +320,22 @@ function ReviewBoard() {
       reload()
     })
   }
+  const directory = page ? <nav aria-label="选择知识页" className="wiki-directory">
+    <label>
+      <Search size={15} aria-hidden />
+      <input type="search" aria-label="筛选知识页" placeholder="搜索标题、别名或编号"
+        value={query} onChange={event => setQuery(event.target.value)} />
+    </label>
+    {keyword && !matches.includes(page) && <p className={muted}>当前打开的页面不在筛选结果中。</p>}
+    <div className="wiki-list">
+      {matches.map(item => <button key={item.id} aria-current={item.id === page.id ? 'page' : undefined}
+        onClick={() => setSelected(item.id)}>
+        <FileText size={15} aria-hidden />
+        <span>{item.title}<small>{kinds[item.kind]}</small></span>
+      </button>)}
+      {!matches.length && <p className={muted}>没有匹配的知识页。</p>}
+    </div>
+  </nav> : null
   return <div className="wiki-board">
     <div className="wiki-toolbar">
       <div className="wiki-queues" role="group" aria-label="审核队列">
@@ -370,52 +427,36 @@ function ReviewBoard() {
     {summary && <p role="status" className={muted}>{summary}</p>}
     {(task.error || error) && <span role="alert">{task.error || error}</span>}
     {!creating && !page && <p className={muted}>{published ? '还没有已发布的页面。' : '暂无待审草稿。扫描只创建草稿，不会自动发布。'}</p>}
-    {!creating && page && <div className="wiki-review-layout">
-      <nav aria-label="选择知识页" className="wiki-directory">
-        <label>
-          <Search size={15} aria-hidden />
-          <input type="search" aria-label="筛选知识页" placeholder="搜索标题、别名或编号"
-            value={query} onChange={event => setQuery(event.target.value)} />
-        </label>
-        {keyword && !matches.includes(page) && <p className={muted}>当前打开的页面不在筛选结果中。</p>}
-        <div className="wiki-list">
-          {matches.map(item => <button key={item.id} aria-current={item.id === page.id ? 'page' : undefined}
-            onClick={() => setSelected(item.id)}>
-            <FileText size={15} aria-hidden />
-            <span>{item.title}<small>{kinds[item.kind]}</small></span>
-          </button>)}
-          {!matches.length && <p className={muted}>没有匹配的知识页。</p>}
-        </div>
-      </nav>
+    {!creating && page && !published && draft && <div className="wiki-review-layout">
+      {directory}
       <div className="wiki-detail">
-        {!published && draft && <Editor key={draft.id + ':' + draft.revision} draft={draft} sourceRefresh={sourceRefresh} review={data} reload={reload} />}
-        {published && current && <>
-          <div className="wiki-page-actions">
-            <strong className={current.stale ? 'wiki-attention' : 'wiki-active'}>第 {current.version} 版 · {current.stale ? '原文或审核结果待核，已停用' : '生效中'}</strong>
-            <div className="flex flex-wrap gap-2">
-              <button className={primary} disabled={task.pending || (current.stale && !draft)} onClick={() => draft ? openDraft(current.id) : update('revise')}>
-                {draft ? '查看待审草稿' : '创建修订稿'}</button>
-              <button className={secondary} disabled={task.pending} onClick={() => update('withdraw')}>撤回</button>
-            </div>
-          </div>
-          <PublishedReader key={current.id + ':' + current.version + ':' + sourceRefresh} page={current} />
-          <details><summary>历史版本</summary>
-          <History
-            key={current.id + ':' + current.version}
-            id={current.id}
-            currentVersion={current.version}
-            canRestore={current.id.startsWith(SCENARIO_PREFIX) && current.kind === 'scenario'}
-            hasPendingDraft={Boolean(draft)}
-            onRestored={pageId => {
-              openDraft(pageId)
-              setSummary('已基于历史版本创建回退待审草稿，请核对原文后批准或驳回。')
-              reload()
-            }}
-          />
-          </details>
-        </>}
+        <Editor key={draft.id + ':' + draft.revision} draft={draft} sourceRefresh={sourceRefresh} review={data} reload={reload} />
       </div>
     </div>}
+    {!creating && page && published && current && <PublishedReader
+      page={current}
+      sourceRefresh={sourceRefresh}
+      directory={directory}
+      controls={<>
+        <button className={primary} disabled={task.pending || (current.stale && !draft)} onClick={() => draft ? openDraft(current.id) : update('revise')}>
+          {draft ? '查看待审草稿' : '创建修订稿'}</button>
+        <button className={secondary} disabled={task.pending} onClick={() => update('withdraw')}>撤回</button>
+      </>}
+      history={<details><summary>历史版本</summary>
+        <History
+          key={current.id + ':' + current.version}
+          id={current.id}
+          currentVersion={current.version}
+          canRestore={current.id.startsWith(SCENARIO_PREFIX) && current.kind === 'scenario'}
+          hasPendingDraft={Boolean(draft)}
+          onRestored={pageId => {
+            openDraft(pageId)
+            setSummary('已基于历史版本创建回退待审草稿，请核对原文后批准或驳回。')
+            reload()
+          }}
+        />
+      </details>}
+    />}
   </div>
 }
 
