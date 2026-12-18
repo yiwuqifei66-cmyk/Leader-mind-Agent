@@ -233,6 +233,7 @@ export async function rebuildSearchIndexes(client: PgSearchClient): Promise<void
   await client.query(`
     CREATE TABLE IF NOT EXISTS knowledge_search (
       row_id BIGINT PRIMARY KEY REFERENCES knowledge_passages (row_id) ON DELETE CASCADE,
+      token_count INTEGER,
       search_vector TSVECTOR NOT NULL
     )
   `);
@@ -241,6 +242,8 @@ export async function rebuildSearchIndexes(client: PgSearchClient): Promise<void
       ON knowledge_search USING GIN (search_vector)
   `);
   await client.query('DELETE FROM knowledge_search');
+  const column = await client.query("SELECT 1 FROM pg_attribute WHERE attrelid='knowledge_search'::regclass AND attname='token_count' AND NOT attisdropped");
+  if (!column.rows.length) await client.query('ALTER TABLE knowledge_search ADD COLUMN token_count INTEGER');
 
   const knowledgeResult = await client.query<KnowledgeRebuildRow>(`
     SELECT p.row_id, d.title, p.section, p.text
@@ -267,9 +270,11 @@ export async function rebuildSearchIndexes(client: PgSearchClient): Promise<void
 
     await client.query(
       `
-      INSERT INTO knowledge_search (row_id, search_vector)
+      INSERT INTO knowledge_search (row_id, token_count, search_vector)
       SELECT
         u.row_id,
+        cardinality(string_to_array(u.title_terms, ' ')) + cardinality(string_to_array(u.section_terms, ' '))
+          + cardinality(string_to_array(u.body_terms, ' ')),
         setweight(to_tsvector('simple', u.title_terms), 'A')
           || setweight(to_tsvector('simple', u.section_terms), 'B')
           || setweight(to_tsvector('simple', u.body_terms), 'C')
@@ -341,11 +346,31 @@ export async function rebuildSearchIndexes(client: PgSearchClient): Promise<void
   }
 }
 
+// Match SQLite FTS5 weighted BM25 (3/2/1) for the agent's limited evidence window.
+// Only aggregate statistics span the whole index.
+const bm25 = `
+  WITH corpus AS (
+    SELECT count(*)::float8 AS total, avg(token_count)::float8 AS mean FROM knowledge_search
+  ), occurrences AS (
+    SELECT idx.row_id, idx.token_count, term.lexeme,
+      (CASE WHEN 'A'=ANY(term.weights) THEN 3 ELSE 0 END +
+       CASE WHEN 'B'=ANY(term.weights) THEN 2 ELSE 0 END +
+       CASE WHEN 'C'=ANY(term.weights) THEN 1 ELSE 0 END)::float8 AS frequency,
+      count(*) OVER (PARTITION BY term.lexeme) AS matched
+    FROM knowledge_search idx CROSS JOIN LATERAL unnest(idx.search_vector) term
+    WHERE idx.search_vector @@ to_tsquery('simple',$1) AND term.lexeme=ANY(string_to_array($1,' | '))
+  ), scores AS (
+    SELECT row_id, sum(greatest(0.000001, ln((total-matched+0.5)/(matched+0.5))) *
+      frequency * 2.2 / (frequency + 1.2 * (0.25 + 0.75 * token_count / nullif(mean,0)))) AS score
+    FROM occurrences CROSS JOIN corpus GROUP BY row_id
+  )`;
+
 export async function searchKnowledge(
   client: PgSearchClient,
   query: string,
   conditions: SearchConditions = {},
   owner?: string,
+  ranking: 'weighted' | 'bm25' = 'weighted',
 ): Promise<KnowledgePassage[]> {
   const tsQuery = buildTsQuery(query, MAX_KNOWLEDGE_QUERY_LENGTH);
   if (tsQuery === null) return [];
@@ -353,7 +378,9 @@ export async function searchKnowledge(
   const ownerParam = owner ?? null;
   const campusParam = conditions.campus ?? null;
   const formatParam = conditions.format ?? null;
+  const byFrequency = ranking === 'bm25';
   const sql = `
+    ${byFrequency ? bm25 : ''}
     SELECT
       d.document_id,
       d.version,
@@ -367,6 +394,7 @@ export async function searchKnowledge(
       d.scope_json,
       d.owner_session
     FROM knowledge_search s
+    ${byFrequency ? 'JOIN scores ON scores.row_id=s.row_id' : ''}
     JOIN knowledge_passages p
       ON p.row_id = s.row_id
     JOIN knowledge_documents d
@@ -379,7 +407,7 @@ export async function searchKnowledge(
       ${scopeFilterSql('d', '$3', '$4')}
     ORDER BY
       CASE WHEN d.category = 'leader_script' THEN 1 ELSE 0 END ASC,
-      ts_rank(${RANK_WEIGHTS_SQL}, s.search_vector, to_tsquery('simple', $1)) DESC,
+      ${byFrequency ? 'scores.score' : `ts_rank(${RANK_WEIGHTS_SQL}, s.search_vector, to_tsquery('simple', $1))`} DESC,
       p.row_id ASC
     LIMIT $5 OFFSET $6
   `;

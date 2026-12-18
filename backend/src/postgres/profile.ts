@@ -42,3 +42,10 @@ export function connectionUrl(env: NodeJS.ProcessEnv) {
   if (!password) throw new Error('本机数据库缺少应用连接配置。')
   return `postgresql://workbench_app:${encodeURIComponent(password)}@127.0.0.1:${profile.port}/${profile.database}`
 }
+
+export function confirmedDigest() {
+  const configured = process.env.WORKBENCH_WIKI_CONFIRMED_SHA256
+  if (configured || !profile.local) return configured
+  const path = resolve(root, '.data/pg-local/wiki.sha256')
+  return existsSync(path) ? readFileSync(path, 'utf8').trim() : undefined
+}

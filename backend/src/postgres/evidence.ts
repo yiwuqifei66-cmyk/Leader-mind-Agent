@@ -1,4 +1,7 @@
-import { targetSql } from './profile.js'
+import type { WikiGuide } from '../wiki-query.js'
+import { digest } from '../wiki-auto-sources.js'
+import { noticesForReferences } from '../agent/answer.js'
+import { confirmedDigest, targetSql } from './profile.js'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { prepareContext, type AgentContext } from '../agent/context.js'
@@ -8,7 +11,7 @@ import { guardPolicyClaims } from '../agent/policy-guard.js'
 import type { SearchMatch } from '../agent/retrieval.js'
 import { courseQuote } from '../agent/wiki-quote.js'
 import { RequestError, validateResult, type Answer, type PassageKey } from '../contracts.js'
-import { decodeScope, isUsableKnowledgePassage, type KnowledgePassage } from '../knowledge.js'
+import { decodeScope, isUsableKnowledgePassage, parseMarkdown, type KnowledgePassage } from '../knowledge.js'
 import { isLinkedKnowledgeId, type TeamKnowledge } from '../team-knowledge.js'
 import { validateSchemaName } from './migration.js'
 
@@ -23,6 +26,7 @@ type RunRow = {
   status: string
   sequence: string
   attachment_id: string | null
+  answer: string | null
 }
 
 // The owner comes from the authenticated session. Neither the question nor the
@@ -35,6 +39,7 @@ export class PostgresEvidenceStore {
   private async withRun<T>(
     ownerId: string, runId: string, mode: 'write' | 'preview',
     work: (client: PoolClient, run: RunRow, context: AgentContext) => Promise<T>,
+    strictQuote = false,
   ): Promise<T> {
     if (process.env.NODE_ENV === 'production') throw new Error('Rehearsal only')
     const client = await this.pool.connect()
@@ -49,7 +54,7 @@ export class PostgresEvidenceStore {
       // A shared lock excludes a concurrent replaceRehearsalPolicy transaction.
       await client.query('SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))', [this.schema])
       const { rows } = await client.query<RunRow>(
-        `SELECT m.rowid AS message_row, m.question, m.attachment_id, r.conversation_id, r.status, r.sequence
+        `SELECT m.rowid AS message_row, m.question, m.attachment_id, r.conversation_id, r.status, r.sequence, r.answer
          FROM runs r JOIN conversations c ON c.id = r.conversation_id
          JOIN messages m ON m.id = r.message_id AND m.conversation_id = c.id
          WHERE r.id = $1 AND c.session_id = $2
@@ -62,7 +67,7 @@ export class PostgresEvidenceStore {
       if (mode === 'write' && run.status !== 'running') {
         throw new RequestError(409, 'RUN_CONFLICT', '这轮回答已结束。')
       }
-      const context = await this.quoteContext(client, runId, run)
+      const context = await this.quoteContext(client, runId, run, strictQuote)
       const result = await work(client, run, context)
       await client.query('COMMIT')
       return result
@@ -76,7 +81,7 @@ export class PostgresEvidenceStore {
 
   // A short follow-up may inherit only the subject, campus and format. The old
   // amount is never copied into the new answer. Unrelated turns stop inheritance.
-  private async quoteContext(client: PoolClient, runId: string, run: RunRow): Promise<AgentContext> {
+  private async quoteContext(client: PoolClient, runId: string, run: RunRow, strict: boolean): Promise<AgentContext> {
     const question = run.question.trim()
     const followUp = /^(?:那|那么|换成|改成)?(线上|线下)(?:班|课|课程)?(?:呢|怎么样)?[？?。！!]*$/u.exec(question)
     const sameFormat = /^(?:那|那么)?(?:优惠价|优惠|原价|学费|价格)(?:呢|是多少|多少钱|怎么算|从什么时候开始算)?[？?。！!]*$/u.test(question)
@@ -93,7 +98,10 @@ export class PostgresEvidenceStore {
       [run.conversation_id, run.message_row],
     )
     const previous = prior.rows[0]
-    if (!previous || !/^(线上|线下)课程报价$/u.test(previous.title)) throw stale()
+    if (!previous || !/^(线上|线下)课程报价$/u.test(previous.title)) {
+      if (strict) throw stale()
+      return direct
+    }
     const scope = prepareContext({ runId: previous.run_id, question: previous.question, history: [] })
     const format = followUp?.[1] ?? previous.title.slice(0, 2)
     const resolved = prepareContext({ runId, question: format + '课程价格是多少？', history: [] })
@@ -125,9 +133,9 @@ export class PostgresEvidenceStore {
       return passage
     }
     const { rows } = await client.query<{
-      title: string; section: string; source: string; text: string; scope_json: string | null
+      title: string; section: string; source: string; text: string; scope_json: string | null; markdown: string
     }>(
-      `SELECT d.title, p.section, d.source, p.text, d.scope_json
+      `SELECT d.title, p.section, d.source, p.text, d.scope_json, d.markdown
        FROM knowledge_documents d JOIN knowledge_passages p
          ON p.document_id = d.document_id AND p.version = d.version
        WHERE d.document_id = $1 AND d.version = $2 AND p.passage_id = $3
@@ -137,9 +145,24 @@ export class PostgresEvidenceStore {
       [key.documentId, key.version, key.passageId],
     )
     const row = rows[0]
-    if (!row || !isUsableKnowledgePassage(row.text) || !row.scope_json) throw stale()
-    const scope = decodeScope(row.scope_json)
-    if (!scope.campus || scope.campus.kind === 'unknown' || !scope.format || scope.format === 'unknown') throw stale()
+    if (!row || !isUsableKnowledgePassage(row.text)) throw stale()
+    const scope = row.scope_json ? decodeScope(row.scope_json) : undefined
+    if (!scope) {
+      // The legacy pricing page was reviewed against a pinned source before
+      // scope metadata existed. Do not generalize this to other shared policies.
+      if (key.documentId !== 'team-edu-v1-course-pricing' || digest(row.markdown) !== confirmedDigest()) throw stale()
+      const { metadata, passages } = parseMarkdown(row.markdown)
+      if (metadata.documentId !== key.documentId || metadata.version !== key.version || metadata.status !== 'reviewed' ||
+          metadata.title !== row.title || !passages.some(p => p.passageId === key.passageId &&
+            p.section === row.section && p.text === row.text)) throw stale()
+      const approved = await client.query(`SELECT 1 FROM wiki_pages wp JOIN wiki_sources ws
+        ON ws.page_id=wp.page_id AND ws.version=wp.current_version JOIN wiki_auto_reviews a ON a.page_id=wp.page_id
+        WHERE wp.page_id=$1 AND ws.document_id=$2 AND ws.source_version=$3 AND ws.passage_id=$4
+        AND a.state='published' FOR SHARE OF wp, ws, a`, [quotePage, key.documentId, key.version, key.passageId])
+      if (!approved.rowCount) throw stale()
+    } else if (!scope.campus || scope.campus.kind === 'unknown' || !scope.format || scope.format === 'unknown') {
+      throw stale()
+    }
     const passage: KnowledgePassage = {
       documentId: key.documentId, version: key.version, passageId: key.passageId,
       title: row.title, section: row.section, source: row.source, text: row.text,
@@ -147,6 +170,49 @@ export class PostgresEvidenceStore {
     }
     if (!fitsKnownScope(context, { ...passage, referenceId: '' })) throw stale()
     return passage
+  }
+
+  private async readReference(client: PoolClient, owner: string, context: AgentContext, key: PassageKey,
+    expected?: { status: string; category?: string; visibility?: string }): Promise<KnowledgePassage> {
+    if (!expected || (expected.status === 'reviewed' && expected.category !== 'leader_script' &&
+        expected.visibility !== 'personal')) return this.readPolicy(client, context, key)
+    if (isLinkedKnowledgeId(key.documentId)) {
+      const passage = this.team?.preview(key.documentId, key.version, key.passageId)
+      if (!passage || !this.team?.isCurrentPassage(key.documentId, key.version, key.passageId) ||
+          passage.status !== expected.status || passage.visibility !== 'team' || !isUsableKnowledgePassage(passage.text)) throw stale()
+      return passage
+    }
+    const { rows } = await client.query(`SELECT d.title,d.source,d.status,d.category,d.scope_json,
+        d.owner_session,p.section,p.text FROM knowledge_documents d JOIN knowledge_passages p
+        USING(document_id,version)
+      WHERE d.document_id=$1 AND d.version=$2 AND p.passage_id=$3 AND d.active=1 AND d.withdrawn=0
+        AND (d.owner_session IS NULL OR (d.owner_session=$4 AND (d.category='leader_script' OR
+          EXISTS (SELECT 1 FROM personal_knowledge_uploads u WHERE u.id=d.document_id AND u.owner=$4 AND u.status='ready'))))
+      FOR SHARE OF d,p`, [key.documentId, key.version, key.passageId, owner])
+    const row = rows[0]
+    if (!row || row.status !== expected.status || row.category !== (expected.category ?? 'policy') ||
+        (row.owner_session !== null) !== (expected.visibility === 'personal') || !isUsableKnowledgePassage(row.text)) throw stale()
+    const passage: KnowledgePassage = { documentId: key.documentId, version: key.version, passageId: key.passageId,
+      title: row.title, source: row.source, status: row.status, category: row.category, section: row.section, text: row.text,
+      ...(row.owner_session ? { visibility: 'personal' } : row.category === 'leader_script' ? { visibility: 'team' } : {}),
+      ...(row.scope_json ? { scope: decodeScope(row.scope_json) } : {}) }
+    if (!fitsKnownScope(context, { ...passage, referenceId: '' })) throw stale()
+    return passage
+  }
+
+  registerMatches(owner: string, runId: string, hits: KnowledgePassage[]) {
+    return this.withRun(owner, runId, 'write', async (client, _run, context) => {
+      const matches: SearchMatch[] = []
+      for (const hit of hits) {
+        try {
+          const current = await this.readReference(client, owner, context, hit, hit)
+          if (current.text === hit.text) matches.push(await this.record(client, runId, current))
+        } catch (error) {
+          if (!(error instanceof RequestError && error.code === 'WIKI_CHANGED')) throw error
+        }
+      }
+      return matches
+    })
   }
 
   private async record(client: PoolClient, runId: string, passage: KnowledgePassage): Promise<SearchMatch> {
@@ -168,22 +234,35 @@ export class PostgresEvidenceStore {
   }
 
   preview(ownerId: string, runId: string, key: PassageKey): Promise<KnowledgePassage> {
-    return this.withRun(ownerId, runId, 'preview', async (client, _run, context) => {
+    return this.withRun(ownerId, runId, 'preview', async (client, run, context) => {
       const published = await client.query(
         `SELECT 1 FROM run_references WHERE run_id = $1 AND document_id = $2
          AND version = $3 AND passage_id = $4 AND published = 1 FOR SHARE`,
         [runId, key.documentId, key.version, key.passageId],
       )
       if (!published.rowCount) throw notFound()
-      return this.readPolicy(client, context, key)
+      const answer: Answer | undefined = run.answer ? JSON.parse(run.answer) : undefined
+      const expected = answer?.citations.find(c => c.documentId === key.documentId && c.version === key.version && c.passageId === key.passageId)
+      return this.readReference(client, ownerId, context, key, expected)
     })
   }
 
   // Resolve every reference against the current policy before exposing an answer.
-  publish(owner: string, runId: string, sequence: number, answer: Answer, ids: string[], text: string) {
+  publish(owner: string, runId: string, sequence: number, answer: Answer, ids: string[], text: string,
+    observed?: ReadonlyMap<string, SearchMatch>, guides: WikiGuide[] = [],
+    excerpts: { referenceId: string; quote: string }[] = []) {
     return this.withRun(owner, runId, 'write', async (client, run, context) => {
       if (Number(run.sequence) !== sequence || !ids.length || answer.citations.length) throw stale()
+      for (const guide of guides) {
+        const current = await client.query(`SELECT 1 FROM wiki_pages p
+          WHERE p.page_id=$1 AND p.current_version=$2 AND NOT EXISTS (
+            SELECT 1 FROM wiki_auto_reviews a WHERE a.page_id=p.page_id AND a.state<>'published'
+          ) FOR SHARE`, [guide.id, guide.version])
+        if (!current.rowCount) throw stale()
+        for (const source of guide.sourceKeys) await this.readPolicy(client, context, source)
+      }
       const citations: Answer['citations'] = []
+      const checked: SearchMatch[] = []
       for (const id of new Set(ids)) {
         const result = await client.query<PassageKey>(
           `UPDATE run_references SET published = 1 WHERE id = $1 AND run_id = $2
@@ -191,13 +270,23 @@ export class PostgresEvidenceStore {
         )
         const key = result.rows[0]
         if (!key) throw stale()
-        const { title, section, status, visibility } = await this.readPolicy(client, context, key)
-        citations.push({ ...key, title, section, status, category: 'policy', ...(visibility ? { visibility } : {}) })
+        const expected = observed?.get(id)
+        if (observed && !expected) throw stale()
+        const passage = await this.readReference(client, owner, context, key, expected)
+        if (expected && (expected.text !== passage.text || expected.documentId !== key.documentId ||
+            expected.version !== key.version || expected.passageId !== key.passageId)) throw stale()
+        checked.push({ ...passage, referenceId: id })
+        const { title, section, status, category, visibility } = passage
+        const highlights = [...new Set(excerpts.filter(e => e.referenceId === id && e.quote.trim() &&
+          passage.text.includes(e.quote)).map(e => e.quote))]
+        citations.push({ ...key, title, section, status, category, ...(visibility ? { visibility } : {}),
+          ...(highlights.length ? { highlights } : {}) })
       }
+      const notices = [...new Set([...(answer.notices ?? []), ...noticesForReferences(checked, ids)])]
       const completed = await client.query(
         `UPDATE runs SET status = 'completed', sequence = sequence + 1, answer_id = $1, answer = $2, text = $3
          WHERE id = $4 AND sequence = $5 AND status = 'running'`,
-        [answer.id, JSON.stringify({ ...answer, citations }), text, runId, sequence],
+        [answer.id, JSON.stringify({ ...answer, citations, ...(notices.length ? { notices } : {}) }), text, runId, sequence],
       )
       if (completed.rowCount !== 1) throw stale()
     })
@@ -261,6 +350,6 @@ export class PostgresEvidenceStore {
       )
       if (completed.rowCount !== 1) throw stale()
       return answer
-    })
+    }, true)
   }
 }

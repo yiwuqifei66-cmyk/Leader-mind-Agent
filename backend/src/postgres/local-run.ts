@@ -1,3 +1,7 @@
+import type { WikiGuide } from '../wiki-query.js'
+import type { KnowledgePassage } from '../knowledge.js'
+import type { SearchMatch } from '../agent/retrieval.js'
+import { isDraftRequest } from '../agent/dialogue.js'
 import { randomUUID } from 'node:crypto'
 import { ModelCatalog } from '../model-catalog.js'
 import { createAcademicAgent } from '../agent/index.js'
@@ -46,34 +50,55 @@ async function loadInput(store: PostgresRehearsalHandle, owner: string, job: Sub
 }
 
 // Models may be injected by trusted callers. The server defaults to only the local rule catalog.
-export async function executeLocalRun(store: PostgresRehearsalHandle, owner: string, job: SubmitResult, models = new ModelCatalog()) {
+export async function executeLocalRun(store: PostgresRehearsalHandle, owner: string, job: SubmitResult, models = new ModelCatalog(), wikiEnabled = false) {
   const { evidence, workbench } = store
   let sequence = job.sequence
   try {
     const input = await loadInput(store, owner, job)
     const { modelId } = await workbench.ownedRun(owner, job.runId)
     const model = models.resolve(modelId ?? "local-rules").client
-    if (!input.attachment && (/多少钱|价格|原价|优惠价|学费|报价/u.test(input.question) ||
-        /^(?:那|那么|换成|改成)?(?:线上|线下|优惠)(?:班|课|课程)?(?:呢|怎么样)?[？?。！!]*$/u.test(input.question))) {
+    const prior = input.history.at(-1)?.answer?.title
+    const followUp = /^(线上|线下)课程报价$/u.test(prior ?? '') &&
+      /^(?:那|那么|换成|改成)?(?:线上|线下|优惠价?|价格|原价|学费)(?:班|课|课程)?(?:呢|怎么样|是多少|多少钱|怎么算)?[？?。！!]*$/u.test(input.question)
+    const direct = /线上|线下/u.test(input.question) && /多少钱|价格|原价|优惠价|学费|报价/u.test(input.question)
+      && !(/分期|特批|连报|退|转课|减免|叠加|延期|例外|活动|过期|能否|能不能|还可以|还能|话术|回复|家长|怎么说|[0-9]/u.test(input.question)
+        || (/线上/u.test(input.question) && /线下/u.test(input.question)))
+    if (!input.attachment && !isDraftRequest(input.question) && (direct || followUp)) {
       await evidence.answerQuote(owner, job.runId, sequence)
       return
     }
+    const observed = new Map<string, SearchMatch>()
+    const register = async (hits: KnowledgePassage[]) => {
+      if (!hits.length) return []
+      const matches = await evidence.registerMatches(owner, job.runId, hits)
+      for (const match of matches) observed.set(match.referenceId, match)
+      return matches
+    }
+    let guides: WikiGuide[] = []
     const agent = createAcademicAgent({
+      catalog: (_runId, signal) => {
+        signal.throwIfAborted()
+        return store.knowledge.catalog(owner)
+      },
+      readDocument: async (_runId, documentId, section, signal) => {
+        signal.throwIfAborted()
+        return register(await store.knowledge.readDocument(owner, documentId, section))
+      },
+      fileCatalog: () => store.knowledge.fileCatalog(owner),
+      wikiLookup: wikiEnabled ? async (_runId, context) => {
+        const snapshot = await store.wiki.lookup(context)
+        const passages = await register(snapshot.passages)
+        if (passages.length !== snapshot.passages.length) throw new RequestError(409, 'WIKI_CHANGED', '依据已变化。')
+        guides = snapshot.guides
+        // The final transaction checks the live version before publishing.
+        return { ...snapshot, passages, isCurrent: () => true }
+      } : undefined,
       model,
       ...(store.team ? { rankEvidence: (passages, query) => store.team!.rank(passages, query) } : {}),
-      search: async (runId, query, signal, conditions) => {
+      search: async (_runId, query, signal, conditions) => {
         signal.throwIfAborted()
-        const { passages } = await store.search(owner, query, conditions)
-        const matches = []
-        for (const passage of passages) {
-          if (passage.status !== 'reviewed' || passage.category !== 'policy' || passage.visibility === 'personal') continue
-          try {
-            matches.push(await evidence.register(owner, runId, passage))
-          } catch (error) {
-            if (!(error instanceof RequestError && error.code === 'WIKI_CHANGED')) throw error
-          }
-        }
-        return matches
+        const { passages } = await store.search(owner, query, conditions, true)
+        return register(passages)
       },
     })
     const chunks: string[] = []
@@ -85,10 +110,16 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
         (content.attachmentEvidence && content.attachmentEvidence.attachmentId !== attachmentId)) {
       throw new RequestError(409, 'UNVERIFIED_ATTACHMENT', '无法核实附件来源。')
     }
-    const answer: Answer = { ...content, id: randomUUID(), citations: [] }
+    const used = new Set(usedMemoryIds?.slice(0, 5))
+    const usedMemories = []
+    for (const item of input.personalMemory?.items ?? []) {
+      if (used.has(item.id) && await store.personal.stillCurrent(owner, item)) usedMemories.push(item)
+    }
+    const answer: Answer = { ...content, id: randomUUID(), citations: [],
+      ...(usedMemories.length ? { usedMemories } : {}), ...(files?.length ? { files } : {}) }
     if (referenceIds.length || result.kind === 'answered') {
       // Never stream an unverified policy conclusion. Commit the answer and its citations together.
-      await evidence.publish(owner, job.runId, sequence, answer, referenceIds, chunks.join(''))
+      await evidence.publish(owner, job.runId, sequence, answer, referenceIds, chunks.join(''), observed, guides, excerpts)
       return
     }
     // Batch small deltas, preserving the complete text for reconnection.

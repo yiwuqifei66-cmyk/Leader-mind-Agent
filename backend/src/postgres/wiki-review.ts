@@ -1,3 +1,5 @@
+import { wikiContext } from '../wiki-query.js'
+import type { AgentContext } from '../agent/context.js'
 import { targetSql } from './profile.js'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import type { Pool, PoolClient } from 'pg'
@@ -173,6 +175,13 @@ export class PostgresWikiReview {
   private state(view: Projection) {
     const snapshot = new AutoReview(view.db, view.wiki).snapshot()
     return { ...snapshot, running: !!this.active, failure: this.failure }
+  }
+
+  lookup(context: AgentContext) {
+    return this.read(({ wiki, knowledge }) => {
+      const { mode, guides, passages } = wikiContext(wiki, knowledge, context)
+      return { mode, guides, passages }
+    })
   }
 
   snapshot() { return this.read(view => this.state(view)) }

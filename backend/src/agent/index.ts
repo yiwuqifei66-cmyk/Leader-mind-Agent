@@ -26,8 +26,8 @@ export function createAcademicAgent(options: {
   search: Search; model?: ModelClient; chunkDelay?: number; rankEvidence?: EvidenceRanker
   catalog?: Catalog; readDocument?: ReadDocument
   webSearch?: WebSearchProvider
-  wikiLookup?: (runId: string, context: AgentContext) => WikiContext
-  fileCatalog?: (runId: string) => DownloadableFile[]
+  wikiLookup?: (runId: string, context: AgentContext) => WikiContext | Promise<WikiContext>
+  fileCatalog?: (runId: string) => DownloadableFile[] | Promise<DownloadableFile[]>
   verifyReferences?: (runId: string, referenceIds: readonly string[], signal: AbortSignal) => boolean | Promise<boolean>
 }): AgentAdapter {
   return {
@@ -65,7 +65,7 @@ export function createAcademicAgent(options: {
         priceTopic = priceDraftTopic(context, input)
         if (priceTopic) context = { ...context, topicQuestion: priceTopic }
         try {
-          wiki = options.wikiLookup(input.runId, context)
+          wiki = await options.wikiLookup(input.runId, context)
         } catch {
           // A damaged or unavailable index must not disable the normal knowledge tools.
           wiki = { mode: 'none', guides: [], passages: [], isCurrent: () => true }
@@ -79,7 +79,7 @@ export function createAcademicAgent(options: {
         for (const passage of activeWiki!.passages) observedSources.set(passage.referenceId, passage)
       } else if (fileCatalog) {
         onPhase?.('retrieving')
-        answer = await answerFileRequest({ ...options, input, signal, files: fileCatalog(input.runId) })
+        answer = await answerFileRequest({ ...options, input, signal, files: await fileCatalog(input.runId) })
       } else if (model && knowledgeLoopEnabled && route !== 'social' && !direct && !fixedBusiness) {
         try {
           answer = await runKnowledgeLoop({ ...options, model, input, context, signal, onPhase, observed: observedSources,

@@ -1,4 +1,5 @@
-import { connectionUrl, profile } from './profile.js'
+import { AgentKnowledge } from './agent-knowledge.js'
+import { confirmedDigest, connectionUrl, profile } from './profile.js'
 import pg from 'pg';
 import type { ModelClient } from '../agent/model-client.js';
 import { extractPersonalMemory } from '../agent/memory-extraction.js';
@@ -52,6 +53,7 @@ export interface PostgresRehearsalHandle {
   watchImports(): Promise<void>;
   auth: PostgresAccountAuth;
   workbench: PostgresWorkbench;
+  knowledge: AgentKnowledge;
   personal: PostgresPersonalStore;
   evidence: PostgresEvidenceStore;
   retry(ownerId: string, runId: string): ReturnType<typeof retryFailed>;
@@ -59,6 +61,7 @@ export interface PostgresRehearsalHandle {
     ownerId: string,
     query: string,
     conditions?: SearchConditions,
+    agent?: boolean,
   ): Promise<PostgresRehearsalSearchResult>;
   close(): Promise<void>;
 }
@@ -208,7 +211,7 @@ export async function openPostgresRehearsal(schema: string, reviewModel?: ModelC
     const workbench = new PostgresWorkbench(pool, schema);
 
     const memoryJobs = new PostgresMemoryJobs(pool, schema, input => extractPersonalMemory(input));
-    const wiki = new PostgresWikiReview(pool, schema, reviewModel, { pinned: process.env.WORKBENCH_WIKI_CONFIRMED_SHA256 });
+    const wiki = new PostgresWikiReview(pool, schema, reviewModel, { pinned: confirmedDigest() });
     let listener: pg.Client | undefined;
     let stopping = false;
     let reconnect: NodeJS.Timeout | undefined;
@@ -243,6 +246,7 @@ export async function openPostgresRehearsal(schema: string, reviewModel?: ModelC
       pool, wiki, memoryJobs, watchImports, team,
       auth,
       workbench,
+      knowledge: new AgentKnowledge(pool, schema, team),
       personal: new PostgresPersonalStore(pool, schema),
       evidence: new PostgresEvidenceStore(pool, schema, team),
       retry: (ownerId, runId) => retryFailed(pool, schema, ownerId, runId),
@@ -250,6 +254,7 @@ export async function openPostgresRehearsal(schema: string, reviewModel?: ModelC
         ownerId: string,
         query: string,
         conditions?: SearchConditions,
+        agent = false,
       ): Promise<PostgresRehearsalSearchResult> {
         if (!ownerId || ownerId.trim() !== ownerId) {
           throw new Error('PostgreSQL rehearsal search requires a non-empty ownerId without padding.');
@@ -268,7 +273,9 @@ export async function openPostgresRehearsal(schema: string, reviewModel?: ModelC
             throw new Error(`PostgreSQL rehearsal search owner not found`);
           }
 
-          const { pages, passages } = await searchWithWiki(client, query, conditions, ownerId);
+          const { pages, passages } = agent
+            ? { pages: [], passages: await searchKnowledge(client, query, conditions, ownerId, 'bm25') }
+            : await searchWithWiki(client, query, conditions, ownerId);
 
           await client.query('ROLLBACK');
           inTransaction = false;

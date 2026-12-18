@@ -228,7 +228,14 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
           await store.evidence.preview(owner, run.id, citation);
         }
       }
-      return run;
+      if (run.answer?.usedMemories) {
+        const valid = [];
+        for (const item of run.answer.usedMemories) {
+          if (await personal.stillCurrent(owner, item)) valid.push(item);
+        }
+        run.answer.usedMemories = valid.length ? valid : undefined;
+      }
+      return store.knowledge.visibleRun(owner, run);
     }
 
     async function visibleHistory(owner: string, history: ConversationHistory) {
@@ -312,7 +319,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     function scheduleLocal(owner: string, submission: SubmitResult) {
       const { runId, messageId } = submission;
       if (!submission.deduplicated) {
-        const task = executeLocalRun(store, owner, submission, local);
+        const task = executeLocalRun(store, owner, submission, local, wikiEnabled);
         pending.add(task);
         void task.catch(() => console.warn('演练回答状态未能保存，请检查数据库连接。'))
           .finally(() => pending.delete(task));
