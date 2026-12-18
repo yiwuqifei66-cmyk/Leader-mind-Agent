@@ -137,8 +137,8 @@ export function BodyDiffView({
     <summary>前后对照（对比已发布第 {beforeVersion} 版）</summary>
     <div className={panel + ' mt-2'}>
       {hasTitleChange && <div className="grid gap-1 text-xs">
-        <p className="m-0 text-red-700">- 标题：{beforeTitle}</p>
-        <p className="m-0 text-emerald-700">+ 标题：{afterTitle}</p>
+        <p className="m-0 text-[var(--warning)]">- 标题：{beforeTitle}</p>
+        <p className="m-0 text-[var(--success)]">+ 标题：{afterTitle}</p>
       </div>}
       {!hasTitleChange && !hasBodyChange
         ? <p className={muted}>当前草稿正文与已发布第 {beforeVersion} 版一致。</p>
@@ -146,9 +146,9 @@ export function BodyDiffView({
           {diffLines.map((entry, idx) => {
             const prefix = entry.kind === 'removed' ? '- ' : entry.kind === 'added' ? '+ ' : '  '
             const tone = entry.kind === 'removed'
-              ? 'bg-red-500/10 text-red-700'
+              ? 'bg-[color-mix(in_srgb,var(--warning)_10%,transparent)] text-[var(--warning)]'
               : entry.kind === 'added'
-                ? 'bg-emerald-500/10 text-emerald-700'
+                ? 'bg-[var(--success-wash)] text-[var(--success)]'
                 : 'text-[var(--subtle)]'
             return <div key={idx} className={'whitespace-pre-wrap rounded px-1.5 py-0.5 ' + tone}>
               {prefix}{entry.text || ' '}

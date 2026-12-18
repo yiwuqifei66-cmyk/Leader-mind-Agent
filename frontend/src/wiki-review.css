@@ -3,21 +3,6 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-:root:not([data-theme="dark"]) .personal-workspace-content:has(> .wiki-review) {
-  --paper: #fffefa;
-  --ink: #262923;
-  --subtle: #656960;
-  --line: #e3e4db;
-  --line-strong: #cfd3c9;
-  --wash: #f6f6f1;
-  --accent: #24553f;
-  --accent-hover: #1d4534;
-  --accent-active: #173e2c;
-  --accent-strong: #21513b;
-  --accent-wash: #e4eee5;
-  color: var(--ink);
-}
-
 .knowledge-actions form { min-width: min(100%, 17rem); }
 .knowledge-actions .personal-action,
 .knowledge-header .personal-action,
@@ -82,8 +67,8 @@
   padding: 6px 11px;
 }
 .wiki-queues button[aria-pressed=true] {
-  background: var(--ink);
-  color: var(--canvas);
+  background: var(--accent);
+  color: var(--on-accent);
 }
 .wiki-queues span { font-variant-numeric: tabular-nums; margin-left: 4px; }
 .wiki-tools {
@@ -150,7 +135,7 @@
 .wiki-list small { display: block; color: var(--subtle); font-size: 12px; }
 .wiki-list button:hover { background: var(--paper); }
 .wiki-list button[aria-current] {
-  background: var(--accent-wash);
+  background: var(--accent-selected);
   color: var(--accent-strong);
   font-weight: 600;
 }
@@ -227,16 +212,16 @@
 }
 .wiki-original { white-space: pre-wrap; padding-top: 6px; border-top: 1px solid var(--line); }
 .wiki-original mark { color: var(--accent-strong); background: var(--accent-wash); }
-.wiki-original mark[aria-current=true] { color: #153b26; background: #b6e6bf; border-bottom: 2px solid #21864c; }
+.wiki-original mark[aria-current=true] { color: var(--selection-ink); background: var(--selection-bg); border-bottom: 2px solid var(--accent); }
 .wiki-reading h3 { font-size: 20px; line-height: 1.45; margin: 0 0 16px; }
 .wiki-reading h4 { margin: 18px 0 6px; font-size: 16px; }
 .wiki-reading p { margin: 0 0 8px; white-space: pre-wrap; }
 .wiki-single .wiki-reading { max-width: 45em; margin: 6px auto; font-size: 15px; }
 .wiki-note, .wiki-reading mark {
-  background: #fff2ce;
-  color: #744314;
+  background: var(--answer-attention-wash);
+  color: var(--answer-attention);
 }
-.wiki-note { border-left: 3px solid #d39a35; padding: 8px 10px; font-size: 13px; margin: 0; }
+.wiki-note { border-left: 3px solid var(--answer-attention-line); padding: 8px 10px; font-size: 13px; margin: 0; }
 @container (max-width: 1030px) {
   .wiki-review-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .wiki-list { max-height: 114px; }
