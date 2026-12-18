@@ -8,7 +8,7 @@ import { notFound } from '../workbench-store.js'
 import { validateSchemaName } from './migration.js'
 import { rebuildSearchIndexes } from './search.js'
 
-type Source = {
+export type Source = {
   kind: 'manual' | 'paste' | 'message'
   quote: string
   conversationId?: string
@@ -16,7 +16,7 @@ type Source = {
   jobId?: string
   sourceId?: string
 }
-type Item = MemoryContextItem & {
+export type Item = MemoryContextItem & {
   item_key: string
   status: 'active' | 'pending' | 'suspended'
   version: string
@@ -38,7 +38,7 @@ const uploadFields = 'id, name, status, updated_at AS "updatedAt", passage_count
 const invalid = (message: string) => new RequestError(400, 'INVALID_INPUT', message)
 const canonical = (text: string) => text.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, '')
 
-function itemKey({ text, scope, kind }: Omit<MemoryContextItem, 'id'>) {
+export function itemKey({ text, scope, kind }: Omit<MemoryContextItem, 'id'>) {
   if (!text.trim() || text.length > 600 || !scope.trim() || scope.length > 120 ||
       (kind !== 'preference' && kind !== 'fact')) throw invalid('请检查记忆内容、范围和类型。')
   return createHash('sha256').update(JSON.stringify([kind, canonical(scope), canonical(text)])).digest('hex')
@@ -60,7 +60,7 @@ function describeUpload(row: Upload) {
 }
 
 // Validate the quoted text against the current owner's non-temporary messages in one query.
-async function validSources(client: PoolClient, owner: string, items: Item[]) {
+export async function validSources(client: PoolClient, owner: string, items: Item[]) {
   const sources = new Map<string, Source[]>()
   const ids = new Set<string>()
   for (const item of items) {
