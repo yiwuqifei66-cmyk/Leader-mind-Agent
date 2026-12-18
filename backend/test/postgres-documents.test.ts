@@ -6,6 +6,7 @@ import { createApp } from '../src/app.js'
 import { AccountAuth, accountCookie } from '../src/account-auth.js'
 import { openDatabase } from '../src/database.js'
 import { KnowledgeStore } from '../src/knowledge.js'
+import { CanonicalKnowledgeStore } from '../src/canonical-knowledge.js'
 import { KnowledgeFileStore } from '../src/knowledge-files.js'
 import { validatePgTestUrl } from '../src/postgres/migration-cli.js'
 import { migrateSqliteToPostgres } from '../src/postgres/migration.js'
@@ -32,6 +33,7 @@ test('PG documents enforce account visibility, current versions, download owners
       auth.setRole(leader.user.username, 'leader')
       const owner = auth.current(teacher.token)!.ownerId
       const knowledge = new KnowledgeStore(db)
+      new CanonicalKnowledgeStore(db).upsertDocument({ id: 'pg-handbook', title: '合成 quartz 手册', topic: 'consultation', version: '1', status: 'reviewed', markdown: '# 合成手册\n## quartz\n仅用于测试规范库。' })
       const files = new KnowledgeFileStore(db)
       for (let i = 0; i < 7; i++) {
         knowledge.importMarkdown([
@@ -53,6 +55,14 @@ test('PG documents enforce account visibility, current versions, download owners
       const get = (path: string, token = teacher.token) => app!.inject({
         method: 'GET', url: '/api/knowledge/' + path, cookies: { [accountCookie]: token },
       })
+      assert.equal((await get('canonical')).statusCode, 403)
+      assert.equal((await get('canonical?topic=consultation', leader.token)).json().documents[0].id, 'pg-handbook')
+      assert.equal((await get('canonical/pg-handbook', leader.token)).json().sections.length > 0, true)
+      assert.equal((await get('search?q=quartz&scope=canonical')).statusCode, 403)
+      assert.equal((await get('search?q=quartz&scope=canonical', leader.token)).json().matches[0].documentId, 'pg-handbook')
+      const edited = await app.inject({method:'PATCH',url:'/api/knowledge/canonical/pg-handbook',cookies:{[accountCookie]:leader.token},payload:{title:'新版手册'}})
+      assert.equal(edited.statusCode,200)
+      assert.equal((await get('canonical/pg-handbook',leader.token)).json().title,'新版手册')
       assert.equal((await get('documents', 'bad')).statusCode, 401)
       assert.equal((await get('documents?view=invalid')).statusCode, 400)
       const personalList = (await get('documents?view=personal')).json().documents

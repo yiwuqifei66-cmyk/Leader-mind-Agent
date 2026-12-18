@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { ModelCatalog } from '../model-catalog.js'
 import { createAcademicAgent } from '../agent/index.js'
 import { validateAttachment } from '../attachment.js'
 import { isSocialAnswer, RequestError, validateResult, type AgentInput, type Answer } from '../contracts.js'
@@ -44,18 +45,22 @@ async function loadInput(store: PostgresRehearsalHandle, owner: string, job: Sub
   return input
 }
 
-// No external client is constructed. The academic agent uses the same local rules as SQLite.
-export async function executeLocalRun(store: PostgresRehearsalHandle, owner: string, job: SubmitResult) {
+// Models may be injected by trusted callers. The server defaults to only the local rule catalog.
+export async function executeLocalRun(store: PostgresRehearsalHandle, owner: string, job: SubmitResult, models = new ModelCatalog()) {
   const { evidence, workbench } = store
   let sequence = job.sequence
   try {
     const input = await loadInput(store, owner, job)
+    const { modelId } = await workbench.ownedRun(owner, job.runId)
+    const model = models.resolve(modelId ?? "local-rules").client
     if (!input.attachment && (/多少钱|价格|原价|优惠价|学费|报价/u.test(input.question) ||
         /^(?:那|那么|换成|改成)?(?:线上|线下|优惠)(?:班|课|课程)?(?:呢|怎么样)?[？?。！!]*$/u.test(input.question))) {
       await evidence.answerQuote(owner, job.runId, sequence)
       return
     }
     const agent = createAcademicAgent({
+      model,
+      ...(store.team ? { rankEvidence: (passages, query) => store.team!.rank(passages, query) } : {}),
       search: async (runId, query, signal, conditions) => {
         signal.throwIfAborted()
         const { passages } = await store.search(owner, query, conditions)

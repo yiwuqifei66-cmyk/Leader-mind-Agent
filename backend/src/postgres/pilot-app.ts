@@ -3,6 +3,8 @@ import cookie from '@fastify/cookie';
 import { registerWorkbenchRoutes, type AppOptions } from '../app.js';
 import { registerWikiReviewRoutes } from '../wiki-routes.js';
 import { createStaticHosting } from '../static-hosting.js';
+import { registerRemainingWorkbenchRoutes } from './workbench-routes.js';
+import { registerCanonicalRoutes } from './canonical-routes.js';
 import { registerDocumentRoutes } from './document-routes.js';
 import { executeLocalRun } from './local-run.js';
 import { registerRunEvents } from './run-events.js';
@@ -57,10 +59,12 @@ function toPublicUser(user: { id: string; username: string; role: string }) {
 export type PostgresAppOptions = Pick<AppOptions, 'wikiEnabled' | 'wikiReviewerIds' | 'staticDir'> & {
   autoReview?: boolean;
   reviewModel?: AppOptions['model'];
+  models?: AppOptions['models'];
+  teamKnowledge?: AppOptions['teamKnowledge'];
 };
 
 export async function createPostgresPilot(schema: string, options: PostgresAppOptions = {}) {
-  const store = await openPostgresRehearsal(schema, options.reviewModel);
+  const store = await openPostgresRehearsal(schema, options.reviewModel, options.teamKnowledge);
   const { auth: accounts, workbench, personal } = store;
   async function requireAccount(request: FastifyRequest) {
     const session = await accounts.current(request.cookies[accountCookie]);
@@ -263,7 +267,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       await requireOwner(request);
       return { ok: true };
     });
-    const local = new ModelCatalog();
+    const local = options.models ?? new ModelCatalog();
     registerWorkbenchRoutes(app, {
       owner: requireOwner,
       models: () => ({ ...local.describe(), webSearchAvailable: false }),
@@ -284,12 +288,13 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       removeUpload: (owner, id) => personal.removeUpload(owner, id),
     });
     registerAttachments(app, workbench, requireOwner);
+    registerRemainingWorkbenchRoutes(app, store, schema, requireAccount);
     registerRunEvents(app, requireOwner, verifiedRun);
 
     function scheduleLocal(owner: string, submission: SubmitResult) {
       const { runId, messageId } = submission;
       if (!submission.deduplicated) {
-        const task = executeLocalRun(store, owner, submission);
+        const task = executeLocalRun(store, owner, submission, local);
         pending.add(task);
         void task.catch(() => console.warn('演练回答状态未能保存，请检查数据库连接。'))
           .finally(() => pending.delete(task));
@@ -306,16 +311,17 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       const body = isRecord(request.body) ? request.body : {};
       const requestId = inputText(body.requestId, 36);
       if (!UUID_RE.test(requestId) || !UUID_RE.test(request.params.id) ||
-          optionalFlag(body.webSearch) || (body.modelId !== undefined && body.modelId !== local.defaultModelId)) {
+          optionalFlag(body.webSearch)) {
         throw new RequestError(400, 'INVALID_INPUT', '演练只允许本地规则，需提供正确的对话与发送编号。');
       }
+      const modelId = local.resolve(body.modelId === undefined ? undefined : inputText(body.modelId, 120)).id;
       const attachment = body.attachmentId === undefined ? undefined : inputText(body.attachmentId, 36).toLowerCase();
       if (attachment && !UUID_RE.test(attachment)) throw new RequestError(400, 'INVALID_INPUT', '附件编号无效。');
       const empty = body.question === undefined || (typeof body.question === 'string' &&
         body.question.length <= 6000 && !body.question.trim());
       const question = attachment && empty ? '' : inputText(body.question, 6000);
       const submission = await workbench.submit(owner, request.params.id.toLowerCase(),
-        requestId.toLowerCase(), question, attachment);
+        requestId.toLowerCase(), question, attachment, modelId);
       return reply.code(202).send(scheduleLocal(owner, submission));
     });
     app.get<{ Params: { id: string } }>('/api/runs/:id', async request => {
@@ -332,7 +338,8 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     app.get('/api/feedback', async request => ({
       items: await workbench.listFeedback(await requireOwner(request)),
     }));
-    registerDocumentRoutes(app, store.pool, schema, requireOwner, store);
+    const canonicalSearch = registerCanonicalRoutes(app, store.pool, schema, requireAccount);
+    registerDocumentRoutes(app, store.pool, schema, requireOwner, store, canonicalSearch);
     const wikiEnabled = options.wikiEnabled ?? process.env.WORKBENCH_WIKI_ENABLED === 'true';
     const autoReview = wikiEnabled && (options.autoReview ?? process.env.WORKBENCH_WIKI_AUTO_REVIEW === 'true');
     const reviewers = new Set(options.wikiReviewerIds ?? (process.env.WORKBENCH_WIKI_REVIEWER_IDS ?? '')

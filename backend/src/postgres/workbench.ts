@@ -76,6 +76,7 @@ export interface HistoryAttachmentSummary {
 }
 
 export interface HistoryRunRecord {
+  modelId?: string;
   rowid: number;
   id: string;
   status: RunStatus;
@@ -119,6 +120,7 @@ interface ConversationRow {
 }
 
 interface ExistingSubmissionRow {
+  model_id: string | null;
   message_id: string;
   question: string;
   attachment_id: string | null;
@@ -150,6 +152,7 @@ interface CompletedRunRow {
 }
 
 interface HistoryRow {
+  model_id: string | null;
   attachment_size: number | null;
   message_rowid: string | number;
   message_id: string;
@@ -429,6 +432,7 @@ export class PostgresWorkbench {
     requestId: string,
     question: string,
     optionalAttachment?: AttachmentInput | string,
+    modelId?: string,
   ): Promise<SubmitResult> {
     assertNonEmptyString(ownerId, 'ownerId');
     assertNonEmptyString(conversationId, 'conversationId');
@@ -469,6 +473,7 @@ export class PostgresWorkbench {
       const existing = await client.query<ExistingSubmissionRow>(
         `SELECT m.id AS message_id,
                 m.question,
+                to_jsonb(m)->>'model_id' AS model_id,
                 m.attachment_id,
                 a.name AS attachment_name,
                 a.media_type AS attachment_media_type,
@@ -492,7 +497,8 @@ export class PostgresWorkbench {
 
       const existingRow = existing.rows[0];
       if (existingRow) {
-        if (!matchesExistingSubmission(existingRow, question, optionalAttachment)) {
+        if (!matchesExistingSubmission(existingRow, question, optionalAttachment) ||
+            (modelId !== undefined && (existingRow.model_id ?? 'local-rules') !== modelId)) {
           throw new WorkbenchError(
             'CONFLICT',
             'Request ID already exists with a different question or attachment',
@@ -547,11 +553,28 @@ export class PostgresWorkbench {
       }
 
       const messageId = randomUUID();
-      await client.query(
-        `INSERT INTO messages (id, conversation_id, request_id, question, attachment_id)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [messageId, conversationId, requestId, question, attachmentId],
+      const fields = await client.query<{ exists: boolean }>(
+        `SELECT EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = current_schema() AND table_name = 'messages' AND column_name = 'model_id'
+        ) AS exists`
       );
+      if (fields.rows[0]?.exists) {
+        await client.query(
+          `INSERT INTO messages (id, conversation_id, request_id, question, attachment_id, model_id)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [messageId, conversationId, requestId, question, attachmentId, modelId ?? null],
+        );
+      } else {
+        if (modelId && modelId !== 'local-rules') {
+          throw new RequestError(409, 'MODEL_UNAVAILABLE', '旧版消息表不支持指定模型。');
+        }
+        await client.query(
+          `INSERT INTO messages (id, conversation_id, request_id, question, attachment_id)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [messageId, conversationId, requestId, question, attachmentId],
+        );
+      }
 
       const runId = randomUUID();
       await client.query(
@@ -593,10 +616,10 @@ export class PostgresWorkbench {
     return this.withTransaction(async client => {
       const { rows } = await client.query<{
         id: string; conversation_id: string; message_id: string; status: string;
-        sequence: string; text: string; answer: string | null; error: string | null;
+        sequence: string; text: string; answer: string | null; error: string | null; model_id: string | null;
       }>(
-        `SELECT r.id, r.conversation_id, r.message_id, r.status, r.sequence, r.text, r.answer, r.error
-         FROM runs r JOIN conversations c ON r.conversation_id = c.id
+        `SELECT r.id, r.conversation_id, r.message_id, r.status, r.sequence, r.text, r.answer, r.error, to_jsonb(m)->>'model_id' AS model_id
+         FROM runs r JOIN conversations c ON r.conversation_id = c.id JOIN messages m ON m.id = r.message_id
          WHERE c.session_id = $1 AND r.id = $2`, [ownerId, runId],
       );
       const row = rows[0];
@@ -604,6 +627,7 @@ export class PostgresWorkbench {
       return {
         id: row.id, conversationId: row.conversation_id, messageId: row.message_id,
         status: parseRunStatus(row.status), sequence: Number(row.sequence), text: row.text,
+        ...(row.model_id ? { modelId: row.model_id } : {}),
         ...(row.status === 'completed' && row.answer ? { answer: JSON.parse(row.answer) } : {}),
         ...(row.status === 'failed' && row.error ? { error: JSON.parse(row.error) } : {}),
       };
@@ -797,6 +821,7 @@ export class PostgresWorkbench {
                 m.id AS message_id,
                 m.request_id,
                 m.question,
+                to_jsonb(m)->>'model_id' AS model_id,
                 m.attachment_id,
                 a.name AS attachment_name,
                 a.media_type AS attachment_media_type,
@@ -854,6 +879,7 @@ export class PostgresWorkbench {
           row.run_text !== null
             ? {
                 rowid: Number(row.run_rowid),
+                ...(row.model_id ? { modelId: row.model_id } : {}),
                 id: row.run_id,
                 status: parseRunStatus(row.run_status),
                 sequence: Number(row.run_sequence),

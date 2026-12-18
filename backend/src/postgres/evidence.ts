@@ -8,6 +8,7 @@ import type { SearchMatch } from '../agent/retrieval.js'
 import { courseQuote } from '../agent/wiki-quote.js'
 import { RequestError, validateResult, type Answer, type PassageKey } from '../contracts.js'
 import { decodeScope, isUsableKnowledgePassage, type KnowledgePassage } from '../knowledge.js'
+import { isLinkedKnowledgeId, type TeamKnowledge } from '../team-knowledge.js'
 import { validateSchemaName } from './migration.js'
 
 const quotePage = 'edu-review-pricing'
@@ -26,7 +27,7 @@ type RunRow = {
 // The owner comes from the authenticated session. Neither the question nor the
 // source text may be supplied by the caller when publishing an answer.
 export class PostgresEvidenceStore {
-  constructor(private readonly pool: Pool, private readonly schema: string) {
+  constructor(private readonly pool: Pool, private readonly schema: string, private readonly team?: TeamKnowledge) {
     validateSchemaName(schema)
   }
 
@@ -115,6 +116,15 @@ export class PostgresEvidenceStore {
   }
 
   private async readPolicy(client: PoolClient, context: AgentContext, key: PassageKey): Promise<KnowledgePassage> {
+    if (isLinkedKnowledgeId(key.documentId)) {
+      const passage = this.team?.preview(key.documentId, key.version, key.passageId)
+      if (!passage || !this.team?.isCurrentPassage(key.documentId, key.version, key.passageId) ||
+        passage.status !== 'reviewed' || passage.category !== 'policy' || passage.visibility !== 'team' ||
+        !isUsableKnowledgePassage(passage.text) || !passage.scope?.campus || passage.scope.campus.kind === 'unknown' ||
+        !passage.scope.format || passage.scope.format === 'unknown' ||
+        !fitsKnownScope(context, { ...passage, referenceId: '' })) throw stale()
+      return passage
+    }
     const { rows } = await client.query<{
       title: string; section: string; source: string; text: string; scope_json: string | null
     }>(
@@ -182,8 +192,8 @@ export class PostgresEvidenceStore {
         )
         const key = result.rows[0]
         if (!key) throw stale()
-        const { title, section, status } = await this.readPolicy(client, context, key)
-        citations.push({ ...key, title, section, status, category: 'policy' })
+        const { title, section, status, visibility } = await this.readPolicy(client, context, key)
+        citations.push({ ...key, title, section, status, category: 'policy', ...(visibility ? { visibility } : {}) })
       }
       const completed = await client.query(
         `UPDATE runs SET status = 'completed', sequence = sequence + 1, answer_id = $1, answer = $2, text = $3

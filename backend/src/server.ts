@@ -49,6 +49,13 @@ try {
   const address = rehearsal ? rehearsalAddress(process.env) : sqliteAddress()
   const built = resolve(workspaceRoot, 'frontend/dist')
   const staticDir = resolveStaticDir() ?? (rehearsal && existsSync(resolve(built, 'index.html')) ? built : undefined)
+  // Only the separately authorized Flash reviewer may receive shared policy evidence.
+  const review = rehearsal && process.env.NODE_ENV !== 'test' ? {
+    autoReview: process.env.WORKBENCH_WIKI_AUTO_REVIEW === 'true',
+    reviewModel: process.env.WORKBENCH_WIKI_AUTO_REVIEW === 'true'
+      ? loadWorkbenchModels().choices.find(choice => choice.id === 'deepseek-flash')?.client : undefined,
+    teamKnowledge: await loadTeamKnowledge(),
+  } : undefined
   const service = await createConfiguredApp(target, { staticDir }, async () => {
     teamKnowledge = await loadTeamKnowledge()
     return {
@@ -59,7 +66,7 @@ try {
       accountLogin: true,
       trustProxy: process.env.WORKBENCH_TRUST_PROXY === 'true',
     }
-  })
+  }, review)
   app = service
   await service.listen(address)
   if (rehearsal) console.info('PostgreSQL 本机演练已启动，仅使用本地规则。')

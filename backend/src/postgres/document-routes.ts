@@ -82,6 +82,7 @@ async function documents(client: PoolClient, owner: string, id?: string) {
 export function registerDocumentRoutes(
   app: FastifyInstance, pool: Pool, schema: string, requireOwner: (req: FastifyRequest) => Promise<string>,
   store: PostgresRehearsalHandle,
+  canonicalSearch?: (request: FastifyRequest, query: string) => Promise<unknown>,
 ) {
   validateSchemaName(schema)
   if (process.env.NODE_ENV === 'production') throw new Error('Document rehearsal disabled in production')
@@ -112,7 +113,7 @@ export function registerDocumentRoutes(
     const owner = await requireOwner(request)
     const { view } = request.query
     if (view !== undefined && view !== 'all' && view !== 'personal') throw invalid()
-    const docs = await read(client => documents(client, owner))
+    const docs = [...await read(client => documents(client, owner)), ...(store.team?.list().map(doc => ({ ...doc, downloadable: true })) ?? [])]
     return { documents: view === 'personal' ? docs.filter(doc => doc.visibility === 'personal') : docs }
   })
 
@@ -120,7 +121,11 @@ export function registerDocumentRoutes(
     const owner = await requireOwner(request)
     const { id } = request.params
     if (!identifier.test(id)) throw invalid()
-    if (isLinkedKnowledgeId(id)) throw missing()
+    if (isLinkedKnowledgeId(id)) {
+      const detail = store.team?.detail(id, request.query.version)
+      if (!detail) throw missing()
+      return { ...detail, downloadable: true }
+    }
     return read(async client => {
       const [doc] = await documents(client, owner, id)
       if (!doc || (request.query.version !== undefined && request.query.version !== doc.version)) throw missing()
@@ -143,9 +148,16 @@ export function registerDocumentRoutes(
     '/api/knowledge/:documentId/download', async (request, reply) => {
       const owner = await requireOwner(request)
       const id = request.params.documentId
-      if (!identifier.test(id) || isLinkedKnowledgeId(id)) throw missing()
+      if (!identifier.test(id)) throw missing()
       const format = request.query.format
       if (format !== undefined && format !== 'markdown') throw invalid()
+      if (isLinkedKnowledgeId(id)) {
+        const markdown = store.team?.downloadMarkdown(id)
+        const title = store.team?.detail(id)?.title
+        if (markdown === undefined || !title) throw missing()
+        return reply.type("text/markdown; charset=utf-8").header("X-Content-Type-Options", "nosniff")
+          .header("Content-Disposition", attachmentDisposition(markdownFileName(title))).send(Buffer.from(markdown))
+      }
       const file = await read(async client => {
         const { rows } = await client.query(
           `WITH target AS (
@@ -179,8 +191,9 @@ export function registerDocumentRoutes(
     const { q, scope } = request.query
     if (typeof q !== 'string' || !q.trim() || q.length > 500) throw invalid()
     if (scope === 'personal') return { matches: await read(client => personalSearch(client, owner, q.trim())) }
+    if (scope === 'canonical' && canonicalSearch) return { matches: await canonicalSearch(request, q.trim()) }
     if (scope !== undefined && scope !== 'all') throw invalid()
     const { passages } = await store.search(owner, q.trim())
-    return { matches: passages.filter(hit => !isLinkedKnowledgeId(hit.documentId)) }
+    return { matches: passages }
   })
 }

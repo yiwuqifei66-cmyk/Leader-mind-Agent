@@ -3,6 +3,7 @@ import type { ModelClient } from '../agent/model-client.js';
 import { extractPersonalMemory } from '../agent/memory-extraction.js';
 import { PostgresMemoryJobs } from './memory-jobs.js';
 import { PostgresWikiReview } from './wiki-review.js';
+import { isLinkedKnowledgeId, type TeamKnowledge } from '../team-knowledge.js';
 import type { SearchConditions } from '../contracts.js';
 import { PostgresAccountAuth } from './auth.js';
 import { validatePgTestUrl } from './migration-cli.js';
@@ -44,6 +45,7 @@ export interface PostgresRehearsalSearchResult {
 
 export interface PostgresRehearsalHandle {
   pool: pg.Pool;
+  team?: TeamKnowledge;
   memoryJobs: PostgresMemoryJobs;
   wiki: PostgresWikiReview;
   watchImports(): Promise<void>;
@@ -177,7 +179,7 @@ async function verifyServerAndSchema(client: pg.PoolClient, schema: string): Pro
   }
 }
 
-export async function openPostgresRehearsal(schema: string, reviewModel?: ModelClient): Promise<PostgresRehearsalHandle> {
+export async function openPostgresRehearsal(schema: string, reviewModel?: ModelClient, team?: TeamKnowledge): Promise<PostgresRehearsalHandle> {
   assertValidSchemaName(schema);
   const connectionString = resolveRehearsalConnectionString();
 
@@ -237,11 +239,11 @@ export async function openPostgresRehearsal(schema: string, reviewModel?: ModelC
     }
 
     return {
-      pool, wiki, memoryJobs, watchImports,
+      pool, wiki, memoryJobs, watchImports, team,
       auth,
       workbench,
       personal: new PostgresPersonalStore(pool, schema),
-      evidence: new PostgresEvidenceStore(pool, schema),
+      evidence: new PostgresEvidenceStore(pool, schema, team),
       retry: (ownerId, runId) => retryFailed(pool, schema, ownerId, runId),
       async search(
         ownerId: string,
@@ -269,7 +271,9 @@ export async function openPostgresRehearsal(schema: string, reviewModel?: ModelC
 
           await client.query('ROLLBACK');
           inTransaction = false;
-          return { pages, passages };
+          const shared = passages.filter(passage => !isLinkedKnowledgeId(passage.documentId));
+          const linked = team?.search(query, conditions) ?? [];
+          return { pages, passages: team ? team.rank([...shared, ...linked], query) : shared };
         } catch (error) {
           discardConnection = true;
           if (inTransaction) {
@@ -291,7 +295,7 @@ export async function openPostgresRehearsal(schema: string, reviewModel?: ModelC
           await listener?.end();
         } finally {
           await Promise.allSettled([memoryJobs.stop(), wiki.stop()]);
-          await pool.end();
+          try { await pool.end(); } finally { team?.close(); }
         }
       },
     };
