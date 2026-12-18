@@ -227,7 +227,7 @@ export async function createConfiguredApp(
   target: ReturnType<typeof storageTarget>,
   options: Pick<AppOptions, 'staticDir' | 'wikiEnabled' | 'wikiReviewerIds'>,
   sqliteOptions: () => Promise<AppOptions>,
-  review?: { autoReview: boolean; reviewModel?: ModelClient; models?: AppOptions['models']; teamKnowledge?: TeamKnowledge },
+  review?: { autoReview: boolean; reviewModel?: ModelClient; models?: AppOptions['models']; teamKnowledge?: TeamKnowledge; webSearch?: WebSearchProvider },
 ) {
   if (target.driver !== 'sqlite') {
     const { createPostgresPilot } = await import('./postgres/pilot-app.js')

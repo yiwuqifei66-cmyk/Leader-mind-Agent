@@ -1,3 +1,5 @@
+import { sanitizeWebUrl, type WebSearchProvider } from '../web-search.js'
+import { prepareContext } from '../agent/context.js'
 import type { WikiGuide } from '../wiki-query.js'
 import type { KnowledgePassage } from '../knowledge.js'
 import type { SearchMatch } from '../agent/retrieval.js'
@@ -18,7 +20,8 @@ async function loadInput(store: PostgresRehearsalHandle, owner: string, job: Sub
   if (!current || current.latestRun?.id !== job.runId || current.latestRun.status !== 'running') {
     throw new RequestError(409, 'RUN_CONFLICT', '回答状态已变化。')
   }
-  const input: AgentInput = { runId: job.runId, question: current.question, history: [] }
+  const input: AgentInput = { runId: job.runId, question: current.question, history: [],
+    ...(current.webSearch ? { webSearch: true } : {}) }
   for (const item of conversation.items.slice(Math.max(0, index - 12), index)) {
     const run = item.latestRun
     const answer = run?.answer as Answer | null
@@ -44,13 +47,15 @@ async function loadInput(store: PostgresRehearsalHandle, owner: string, job: Sub
     else input.previousAttachment = data
   }
   if (!conversation.conversation.temporary) {
-    input.personalMemory = await store.personal.context(owner, current.question)
+    const { question, topicQuestion } = prepareContext(input)
+    input.personalMemory = await store.personal.context(owner, topicQuestion === question ? question : topicQuestion + ' ' + question)
   }
   return input
 }
 
 // Models may be injected by trusted callers. The server defaults to only the local rule catalog.
-export async function executeLocalRun(store: PostgresRehearsalHandle, owner: string, job: SubmitResult, models = new ModelCatalog(), wikiEnabled = false) {
+export async function executeLocalRun(store: PostgresRehearsalHandle, owner: string, job: SubmitResult, models = new ModelCatalog(),
+  wikiEnabled = false, webSearch?: WebSearchProvider) {
   const { evidence, workbench } = store
   let sequence = job.sequence
   try {
@@ -76,6 +81,7 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
     }
     let guides: WikiGuide[] = []
     const agent = createAcademicAgent({
+      webSearch,
       catalog: (_runId, signal) => {
         signal.throwIfAborted()
         return store.knowledge.catalog(owner)
@@ -102,7 +108,7 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
       },
     })
     const chunks: string[] = []
-    const result = await agent.generate(input, text => chunks.push(text), AbortSignal.timeout(45000))
+    const result = await agent.generate(input, text => chunks.push(text), AbortSignal.timeout(input.webSearch && webSearch ? 60000 : 45000))
     validateResult(result)
     const { referenceIds, excerpts, usedMemoryIds, files, webSources, ...content } = result
     const attachmentId = (input.attachment ?? input.previousAttachment)?.attachmentId
@@ -115,7 +121,12 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
     for (const item of input.personalMemory?.items ?? []) {
       if (used.has(item.id) && await store.personal.stillCurrent(owner, item)) usedMemories.push(item)
     }
-    const answer: Answer = { ...content, id: randomUUID(), citations: [],
+    const sources = new Map<string, NonNullable<Answer['webSources']>[number]>()
+    for (const source of webSources ?? []) {
+      const url = sanitizeWebUrl(source.url)
+      if (url && !sources.has(url)) sources.set(url, { ...source, url })
+    }
+    const answer: Answer = { ...content, ...(sources.size ? { webSources: [...sources.values()] } : {}), id: randomUUID(), citations: [],
       ...(usedMemories.length ? { usedMemories } : {}), ...(files?.length ? { files } : {}) }
     if (referenceIds.length || result.kind === 'answered') {
       // Never stream an unverified policy conclusion. Commit the answer and its citations together.

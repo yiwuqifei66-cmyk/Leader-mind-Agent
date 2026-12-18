@@ -73,6 +73,26 @@ test('PG model selection is persisted, synthetic vision works and linked citatio
     assert.equal(run.answer?.attachmentEvidence?.sourceText, '合成截图内容')
     assert.equal(imageCalls, 1)
 
+    const newId = randomUUID()
+    await store.workbench.ensureConversation(owner, newId)
+    const upload = await store.workbench.saveAttachment(owner, newId, 'test.png', 'image/png', png)
+    const submitId = randomUUID()
+    await assert.rejects(store.workbench.submit(owner, newId, submitId, '识别图片', upload.attachmentId,
+      'local-rules', false, false), { code: 'MODEL_IMAGE_UNSUPPORTED' })
+    assert.notEqual((await store.workbench.download(owner, upload.attachmentId)).expiresAt, null)
+    const web = await store.workbench.submit(owner, newId, submitId, '识别图片', upload.attachmentId,
+      'fixture-vision', true, true)
+    await assert.rejects(store.workbench.submit(owner, newId, submitId, '识别图片', upload.attachmentId,
+      'fixture-vision', false, true), { code: 'CONFLICT' })
+    const saved = await store.workbench.history(owner, newId)
+    assert.equal(saved.items[0]?.webSearch, true)
+    assert.equal(saved.conversation.title, '识别图片')
+    await store.workbench.failPendingRun(owner, web.runId, 0)
+    await store.retry(owner, web.runId)
+    const retried = await store.workbench.history(owner, newId)
+    assert.equal(retried.items[0]?.webSearch, true)
+    assert.equal(retried.items[0]?.latestRun?.modelId, 'fixture-vision')
+
     const nextConversation = await store.workbench.createConversation(owner, '制度')
     const next = await store.workbench.submit(owner, nextConversation.id, randomUUID(), '报名资料如何准备？')
     const result = await store.search(owner, '报名资料')

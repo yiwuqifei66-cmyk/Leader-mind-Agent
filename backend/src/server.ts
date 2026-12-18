@@ -54,6 +54,7 @@ try {
   if (local) teamKnowledge = await loadTeamKnowledge()
   const review = postgres ? {
     models,
+    webSearch: models ? loadWorkbenchWebSearch() : undefined,
     autoReview: local && process.env.WORKBENCH_WIKI_AUTO_REVIEW === 'true',
     reviewModel: models?.choices.find(choice => choice.id === 'deepseek-flash')?.client,
     teamKnowledge,

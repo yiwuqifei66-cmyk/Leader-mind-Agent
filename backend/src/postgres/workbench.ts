@@ -89,6 +89,7 @@ export interface HistoryRunRecord {
 }
 
 export interface HistoryItem {
+  webSearch?: boolean;
   messageRowid: number;
   messageId: string;
   requestId: string;
@@ -122,6 +123,7 @@ interface ConversationRow {
 }
 
 interface ExistingSubmissionRow {
+  web_search: string | null;
   model_id: string | null;
   message_id: string;
   question: string;
@@ -154,6 +156,7 @@ interface CompletedRunRow {
 }
 
 interface HistoryRow {
+  web_search: string | null;
   model_id: string | null;
   attachment_size: number | null;
   message_rowid: string | number;
@@ -435,6 +438,8 @@ export class PostgresWorkbench {
     question: string,
     optionalAttachment?: AttachmentInput | string,
     modelId?: string,
+    webSearch = false,
+    supportsImage = true,
   ): Promise<SubmitResult> {
     assertNonEmptyString(ownerId, 'ownerId');
     assertNonEmptyString(conversationId, 'conversationId');
@@ -475,6 +480,7 @@ export class PostgresWorkbench {
       const existing = await client.query<ExistingSubmissionRow>(
         `SELECT m.id AS message_id,
                 m.question,
+                to_jsonb(m)->>'web_search' AS web_search,
                 to_jsonb(m)->>'model_id' AS model_id,
                 m.attachment_id,
                 a.name AS attachment_name,
@@ -500,6 +506,7 @@ export class PostgresWorkbench {
       const existingRow = existing.rows[0];
       if (existingRow) {
         if (!matchesExistingSubmission(existingRow, question, optionalAttachment) ||
+            Boolean(Number(existingRow.web_search)) !== webSearch ||
             (modelId !== undefined && (existingRow.model_id ?? 'local-rules') !== modelId)) {
           throw new WorkbenchError(
             'CONFLICT',
@@ -530,15 +537,22 @@ export class PostgresWorkbench {
       }
 
       let attachmentId: string | null = null;
+      let attachmentName: string | undefined;
       if (typeof optionalAttachment === 'string') {
-        const bound = await client.query(
+        const bound = await client.query<{ name: string; media_type: string }>(
           `UPDATE attachments SET expires_at = NULL
-           WHERE id = $1 AND conversation_id = $2 AND (expires_at IS NULL OR expires_at > $3)`,
+           WHERE id = $1 AND conversation_id = $2 AND (expires_at IS NULL OR expires_at > $3)
+           RETURNING name, media_type`,
           [optionalAttachment, conversationId, Date.now()],
         );
         if (!bound.rowCount) throw new WorkbenchError('NOT_FOUND', 'Attachment not found');
+        if (!supportsImage && bound.rows[0]!.media_type.startsWith('image/')) {
+          throw new RequestError(409, 'MODEL_IMAGE_UNSUPPORTED', '当前模型不能识别图片，请选择支持图片的模型后发送。');
+        }
+        attachmentName = bound.rows[0]!.name;
         attachmentId = optionalAttachment;
       } else if (optionalAttachment !== undefined) {
+        attachmentName = optionalAttachment.name;
         attachmentId = randomUUID();
         await client.query(
           `INSERT INTO attachments (id, conversation_id, name, media_type, bytes, expires_at)
@@ -578,6 +592,9 @@ export class PostgresWorkbench {
         );
       }
 
+      if (webSearch) {
+        await client.query('UPDATE messages SET web_search=1 WHERE id=$1', [messageId]);
+      }
       const runId = randomUUID();
       await client.query(
         `INSERT INTO runs (id, conversation_id, message_id, status, sequence, text, answer_id, answer)
@@ -585,9 +602,11 @@ export class PostgresWorkbench {
         [runId, conversationId, messageId],
       );
 
+      const title = Array.from((question || attachmentName || '新对话').replace(/\s+/gu, ' ')).slice(0, 60).join('');
       await client.query(
-        'UPDATE conversations SET updated_at = $1 WHERE id = $2',
-        [new Date().toISOString(), conversationId],
+        `UPDATE conversations SET updated_at=$1, title=CASE WHEN title='新对话' AND NOT EXISTS
+           (SELECT 1 FROM messages WHERE conversation_id=$2 AND id<>$3) THEN $4 ELSE title END WHERE id=$2`,
+        [new Date().toISOString(), conversationId, messageId, title],
       );
 
       return {
@@ -823,6 +842,7 @@ export class PostgresWorkbench {
                 m.id AS message_id,
                 m.request_id,
                 m.question,
+                to_jsonb(m)->>'web_search' AS web_search,
                 to_jsonb(m)->>'model_id' AS model_id,
                 m.attachment_id,
                 a.name AS attachment_name,
@@ -858,6 +878,7 @@ export class PostgresWorkbench {
         messageId: row.message_id,
         requestId: row.request_id,
         question: row.question,
+        ...(Number(row.web_search) ? { webSearch: true } : {}),
         attachmentSize: row.attachment_size,
         attachment:
           row.attachment_id !== null &&

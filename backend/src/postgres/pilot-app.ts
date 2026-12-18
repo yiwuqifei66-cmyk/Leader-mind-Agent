@@ -64,6 +64,7 @@ export type PostgresAppOptions = Pick<AppOptions, 'wikiEnabled' | 'wikiReviewerI
   autoReview?: boolean;
   reviewModel?: AppOptions['model'];
   models?: AppOptions['models'];
+  webSearch?: AppOptions['webSearch'];
   teamKnowledge?: AppOptions['teamKnowledge'];
 };
 
@@ -294,7 +295,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
         } catch { return false; }
       },
       owner: requireOwner,
-      models: () => ({ ...local.describe(), webSearchAvailable: false }),
+      models: () => ({ ...local.describe(), webSearchAvailable: Boolean(options.webSearch) }),
       list: owner => workbench.listConversations(owner),
       create: async (owner, id, temporary) => {
         await workbench.ensureConversation(owner, id, temporary);
@@ -319,7 +320,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     function scheduleLocal(owner: string, submission: SubmitResult) {
       const { runId, messageId } = submission;
       if (!submission.deduplicated) {
-        const task = executeLocalRun(store, owner, submission, local, wikiEnabled);
+        const task = executeLocalRun(store, owner, submission, local, wikiEnabled, options.webSearch);
         pending.add(task);
         void task.catch(() => console.warn('演练回答状态未能保存，请检查数据库连接。'))
           .finally(() => pending.delete(task));
@@ -335,18 +336,18 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       const owner = await requireOwner(request);
       const body = isRecord(request.body) ? request.body : {};
       const requestId = inputText(body.requestId, 36);
-      if (!UUID_RE.test(requestId) || !UUID_RE.test(request.params.id) ||
-          optionalFlag(body.webSearch)) {
-        throw new RequestError(400, 'INVALID_INPUT', '演练只允许本地规则，需提供正确的对话与发送编号。');
+      const webSearch = optionalFlag(body.webSearch) ?? false;
+      if (!UUID_RE.test(requestId) || !UUID_RE.test(request.params.id) || (webSearch && !options.webSearch)) {
+        throw new RequestError(400, 'INVALID_INPUT', '请检查联网设置、对话和发送编号。');
       }
-      const modelId = local.resolve(body.modelId === undefined ? undefined : inputText(body.modelId, 120)).id;
+      const model = local.resolve(body.modelId === undefined ? undefined : inputText(body.modelId, 120));
       const attachment = body.attachmentId === undefined ? undefined : inputText(body.attachmentId, 36).toLowerCase();
       if (attachment && !UUID_RE.test(attachment)) throw new RequestError(400, 'INVALID_INPUT', '附件编号无效。');
       const empty = body.question === undefined || (typeof body.question === 'string' &&
         body.question.length <= 6000 && !body.question.trim());
       const question = attachment && empty ? '' : inputText(body.question, 6000);
       const submission = await workbench.submit(owner, request.params.id.toLowerCase(),
-        requestId.toLowerCase(), question, attachment, modelId);
+        requestId.toLowerCase(), question, attachment, model.id, webSearch, model.client?.supportsImage === true);
       return reply.code(202).send(scheduleLocal(owner, submission));
     });
     app.get<{ Params: { id: string } }>('/api/runs/:id', async request => {
