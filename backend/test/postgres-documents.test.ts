@@ -95,6 +95,60 @@ test('PG documents enforce account visibility, current versions, download owners
       assert.equal((await get('documents/shared-0')).statusCode, 404)
       assert.equal((await get('shared-0/download')).statusCode, 404)
       assert.doesNotMatch((await get('documents')).body, /shared-0/)
+      const write = (method: 'POST' | 'PATCH' | 'DELETE', path: string, token: string, payload?: Buffer | object) =>
+        app!.inject({ method, url: '/api/knowledge/' + path, cookies: { [accountCookie]: token }, payload,
+          headers: Buffer.isBuffer(payload) ? { 'content-type': 'application/octet-stream' } : {} })
+      const attach = (id: string, token: string) =>
+        write('POST', 'documents/' + id + '/file?fileName=test.pdf', token, Buffer.from('%PDF-original'))
+      assert.equal((await attach(file.id, leader.token)).statusCode, 404)
+      assert.equal((await attach('pg-handbook', teacher.token)).statusCode, 403)
+      assert.equal((await attach('pg-handbook', leader.token)).statusCode, 200)
+      assert.equal((await get('canonical/pg-handbook', leader.token)).json().attachedFile.fileName, 'test.pdf')
+      assert.equal((await get('pg-handbook/download')).body, '%PDF-original')
+      assert.equal((await write('DELETE', 'documents/pg-handbook/file', teacher.token)).statusCode, 403)
+      assert.equal((await write('DELETE', 'documents/pg-handbook/file', leader.token)).statusCode, 200)
+      assert.match((await get('pg-handbook/download')).body, /合成手册/)
+      assert.equal((await attach(file.id, teacher.token)).statusCode, 200)
+      assert.equal((await get(file.id + '/download')).body, '%PDF-original')
+      assert.equal((await get(file.id + '/download?format=markdown')).body, text)
+      assert.equal((await get(file.id + '/download', leader.token)).statusCode, 404)
+      const retryPath = 'documents/' + failed.id + '/retry'
+      assert.equal((await write('POST', retryPath, leader.token)).statusCode, 404)
+      assert.equal((await write('POST', retryPath, teacher.token)).json().status, 'failed')
+      await client.query('UPDATE personal_knowledge_uploads SET bytes=$1 WHERE id=$2',
+        [Buffer.from('重新处理的数据含有足够清晰的文本内容。'), failed.id])
+      assert.equal((await write('POST', retryPath, teacher.token)).json().status, 'ready')
+      assert.equal((await write('POST', retryPath, teacher.token)).json().id, failed.id)
+      const rawText = '合成星桥邀约话术，先确认家长的方便时间，随后再核实老师安排。'
+      const extract = (token: string) => write('POST', 'scripts/extract', token, { rawText })
+      const drafted = await extract(teacher.token)
+      assert.equal(drafted.statusCode, 201)
+      const path = 'scripts/drafts/' + drafted.json().id
+      assert.equal((await get('scripts/drafts', leader.token)).json().drafts.length, 0)
+      assert.equal((await write('PATCH', path, leader.token, { title: '无权' })).statusCode, 404)
+      assert.equal((await write('PATCH', path, teacher.token, { title: '星桥邀约' })).json().title, '星桥邀约')
+      assert.equal((await write('POST', path + '/publish', teacher.token, { visibility: 'team' })).statusCode, 403)
+      const publish = () => write('POST', path + '/publish', teacher.token, { visibility: 'personal' })
+      const [published, repeated] = await Promise.all([publish(), publish()])
+      assert.equal(published.statusCode, 200)
+      const privateId = published.json().publishedDocumentId
+      assert.equal(privateId, repeated.json().publishedDocumentId)
+      assert.equal((await get('documents/' + privateId, leader.token)).statusCode, 404)
+      assert.equal((await write('DELETE', 'documents/' + privateId, teacher.token)).statusCode, 200)
+      assert.equal((await get('documents/' + privateId)).statusCode, 404)
+      const leaderDraft = (await extract(leader.token)).json()
+      const sharedScript = await write('POST', 'scripts/drafts/' + leaderDraft.id + '/publish', leader.token,
+        { visibility: 'team' })
+      const sharedId = sharedScript.json().publishedDocumentId
+      assert.equal((await get('documents/' + sharedId)).statusCode, 200)
+      const search = 'search?q=' + encodeURIComponent('星桥邀约') + '&scope=canonical'
+      assert.match((await get(search, leader.token)).body, new RegExp(sharedId))
+      assert.equal((await write('DELETE', 'scripts/team/' + sharedId, teacher.token)).statusCode, 403)
+      assert.equal((await write('DELETE', 'scripts/team/' + sharedId, leader.token)).statusCode, 200)
+      assert.doesNotMatch((await get(search, leader.token)).body, new RegExp(sharedId))
+      const toDiscard = (await extract(teacher.token)).json()
+      assert.equal((await write('DELETE', 'scripts/drafts/' + toDiscard.id, teacher.token)).statusCode, 200)
+      assert.deepEqual((await get('scripts/drafts')).json().drafts, [])
       await personal.removeUpload(owner, file.id)
       assert.equal((await get(file.id + '/download')).statusCode, 404)
       assert.deepEqual((await get('search?q=quartz&scope=personal')).json().matches, [])

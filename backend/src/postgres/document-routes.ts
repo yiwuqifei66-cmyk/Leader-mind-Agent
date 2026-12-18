@@ -1,9 +1,11 @@
+import type { AccountSession } from './auth.js'
+import { workspaceTransaction } from './workbench-routes.js'
 import { createHash } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
 import { RequestError } from '../contracts.js'
-import { decodeScope, tokenize, type KnowledgePassage } from '../knowledge.js'
-import { attachmentDisposition, markdownFileName, validateKnowledgeFile } from '../knowledge-files.js'
+import { decodeScope, isUsableKnowledgePassage, tokenize, type KnowledgePassage } from '../knowledge.js'
+import { attachmentDisposition, knowledgeFileLimit, fileTooLarge, markdownFileName, validateKnowledgeFile } from '../knowledge-files.js'
 import { isLinkedKnowledgeId } from '../team-knowledge.js'
 import type { PostgresRehearsalHandle } from './connection.js'
 import { validateSchemaName } from './migration.js'
@@ -27,7 +29,7 @@ function passage({ scopeJson, visibility, ...row }: PassageRow): KnowledgePassag
   return { ...row, ...(visibility ? { visibility } : {}), ...(scopeJson ? { scope: decodeScope(scopeJson) } : {}) }
 }
 
-async function personalSearch(client: PoolClient, owner: string, query: string) {
+async function scopedSearch(client: PoolClient, owner: string, query: string, scope: 'personal' | 'canonical') {
   // Match search.ts encoding. Restrict by owner before ranking, as shared hits can fill all six global slots.
   const terms = tokenize(query).slice(0, 32).map(term => {
     const bytes = Buffer.from(term)
@@ -37,11 +39,11 @@ async function personalSearch(client: PoolClient, owner: string, query: string) 
   const { rows } = await client.query<PassageRow>(
     `SELECT ${fields} FROM knowledge_search s JOIN knowledge_passages p ON p.row_id = s.row_id
      JOIN knowledge_documents d ON d.document_id = p.document_id AND d.version = p.version
-     WHERE ${visible} AND d.owner_session = $1 AND s.search_vector @@ to_tsquery('simple', $2)
+     WHERE ${visible} AND ${scope === 'personal' ? 'd.owner_session = $1' : "d.owner_session IS NULL AND d.category = 'leader_script'"} AND s.search_vector @@ to_tsquery('simple', $2)
      ORDER BY ts_rank(ARRAY[0.0,0.25,0.5,0.75]::float4[], s.search_vector, to_tsquery('simple', $2)) DESC,
        p.row_id LIMIT 12`, [owner, terms.join(' | ')],
   )
-  return rows.map(passage)
+  return rows.map(passage).filter(hit => isUsableKnowledgePassage(hit.text))
 }
 
 async function documents(client: PoolClient, owner: string, id?: string) {
@@ -82,7 +84,8 @@ async function documents(client: PoolClient, owner: string, id?: string) {
 export function registerDocumentRoutes(
   app: FastifyInstance, pool: Pool, schema: string, requireOwner: (req: FastifyRequest) => Promise<string>,
   store: PostgresRehearsalHandle,
-  canonicalSearch?: (request: FastifyRequest, query: string) => Promise<unknown>,
+  requireAccount: (request: FastifyRequest) => Promise<AccountSession>,
+  canonicalSearch: (request: FastifyRequest, query: string) => Promise<unknown[]>,
 ) {
   validateSchemaName(schema)
   if (process.env.NODE_ENV === 'production') throw new Error('Document rehearsal disabled in production')
@@ -108,6 +111,74 @@ export function registerDocumentRoutes(
       client.release(discard)
     }
   }
+
+  const transaction = workspaceTransaction(store, schema)
+  async function fileOwner(client: PoolClient, actor: AccountSession, id: string) {
+    if (!identifier.test(id)) throw missing()
+    let owner: string | null = null
+    if (isLinkedKnowledgeId(id)) {
+      if (!store.team?.fileDocuments(id).length) throw missing()
+    } else {
+      const doc = await client.query<{ owner_session: string | null }>(
+        `SELECT d.owner_session FROM knowledge_documents d WHERE ${visible} AND d.document_id=$2 FOR SHARE`,
+        [actor.ownerId, id])
+      if (doc.rows[0]) owner = doc.rows[0].owner_session
+      else {
+        const canonical = await client.query(`SELECT id FROM canonical_documents
+          WHERE id=$1 AND active=1 AND withdrawn=0
+          AND NOT EXISTS (SELECT 1 FROM knowledge_documents WHERE document_id=$1) FOR SHARE`, [id])
+        if (!canonical.rowCount) throw missing()
+      }
+    }
+    if (owner === null && actor.user.role !== 'leader') {
+      throw new RequestError(403, 'FORBIDDEN', '仅 Leader 可管理团队资料原件。')
+    }
+    return owner
+  }
+  app.post<{ Params: { id: string } }>('/api/knowledge/documents/:id/retry', async request =>
+    store.personal.retryUpload(await requireOwner(request), request.params.id))
+
+  type FileRequest = { Params: { documentId: string }; Querystring: { fileName?: string } }
+  app.post<FileRequest>('/api/knowledge/documents/:documentId/file', {
+    bodyLimit: knowledgeFileLimit,
+    async onRequest(request) {
+      const actor = await requireAccount(request)
+      await transaction(client => fileOwner(client, actor, request.params.documentId))
+      if (request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/octet-stream') {
+        throw new RequestError(400, 'INVALID_FILE', '请使用 application/octet-stream 上传原件。')
+      }
+    },
+    errorHandler(error) {
+      if (error instanceof Error && 'statusCode' in error && error.statusCode === 413) throw fileTooLarge()
+      throw error
+    },
+  }, async request => {
+    const actor = await requireAccount(request)
+    const { documentId } = request.params
+    const { bytes, ...meta } = validateKnowledgeFile(request.query.fileName, request.body)
+    return transaction(async client => {
+      const owner = await fileOwner(client, actor, documentId)
+      const updatedAt = new Date().toISOString()
+      const result = await client.query(`INSERT INTO knowledge_files
+        (document_id,owner_session,file_name,media_type,size,bytes,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7)
+        ON CONFLICT (document_id) DO UPDATE SET file_name=excluded.file_name, media_type=excluded.media_type,
+          size=excluded.size, bytes=excluded.bytes, updated_at=excluded.updated_at
+        WHERE knowledge_files.owner_session IS NOT DISTINCT FROM excluded.owner_session`,
+      [documentId, owner, meta.fileName, meta.mediaType, meta.size, bytes, updatedAt])
+      if (!result.rowCount) throw missing()
+      return { documentId, attachedFile: { ...meta, updatedAt } }
+    })
+  })
+  app.delete<FileRequest>('/api/knowledge/documents/:documentId/file', async request => {
+    const actor = await requireAccount(request)
+    const { documentId } = request.params
+    return transaction(async client => {
+      const owner = await fileOwner(client, actor, documentId)
+      await client.query('DELETE FROM knowledge_files WHERE document_id=$1 AND owner_session IS NOT DISTINCT FROM $2',
+        [documentId, owner])
+      return { removed: true, documentId }
+    })
+  })
 
   app.get<{ Querystring: { view?: string } }>('/api/knowledge/documents', async request => {
     const owner = await requireOwner(request)
@@ -155,6 +226,15 @@ export function registerDocumentRoutes(
         const markdown = store.team?.downloadMarkdown(id)
         const title = store.team?.detail(id)?.title
         if (markdown === undefined || !title) throw missing()
+        if (!format) {
+          const original = await read(client => client.query(
+            'SELECT file_name,bytes FROM knowledge_files WHERE document_id=$1 AND owner_session IS NULL', [id]))
+          if (original.rows[0]) {
+            const file = validateKnowledgeFile(original.rows[0].file_name, original.rows[0].bytes)
+            return reply.type(file.mediaType).header('X-Content-Type-Options', 'nosniff')
+              .header('Content-Disposition', attachmentDisposition(file.fileName)).send(file.bytes)
+          }
+        }
         return reply.type("text/markdown; charset=utf-8").header("X-Content-Type-Options", "nosniff")
           .header("Content-Disposition", attachmentDisposition(markdownFileName(title))).send(Buffer.from(markdown))
       }
@@ -190,8 +270,12 @@ export function registerDocumentRoutes(
     const owner = await requireOwner(request)
     const { q, scope } = request.query
     if (typeof q !== 'string' || !q.trim() || q.length > 500) throw invalid()
-    if (scope === 'personal') return { matches: await read(client => personalSearch(client, owner, q.trim())) }
-    if (scope === 'canonical' && canonicalSearch) return { matches: await canonicalSearch(request, q.trim()) }
+    if (scope === 'personal') return { matches: await read(client => scopedSearch(client, owner, q.trim(), scope)) }
+    if (scope === 'canonical') {
+      const canonical = await canonicalSearch(request, q.trim())
+      const scripts = await read(client => scopedSearch(client, owner, q.trim(), scope))
+      return { matches: [...canonical, ...scripts] }
+    }
     if (scope !== undefined && scope !== 'all') throw invalid()
     const { passages } = await store.search(owner, q.trim())
     return { matches: passages }

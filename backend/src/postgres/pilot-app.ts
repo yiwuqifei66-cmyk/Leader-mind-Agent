@@ -1,3 +1,4 @@
+import { registerScriptRoutes } from './script-routes.js';
 import Fastify, { type FastifyRequest, type InjectOptions } from 'fastify';
 import cookie from '@fastify/cookie';
 import { registerWorkbenchRoutes, type AppOptions } from '../app.js';
@@ -288,6 +289,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       removeUpload: (owner, id) => personal.removeUpload(owner, id),
     });
     registerAttachments(app, workbench, requireOwner);
+    registerScriptRoutes(app, store, schema, requireAccount, local.resolve().client);
     registerRemainingWorkbenchRoutes(app, store, schema, requireAccount);
     registerRunEvents(app, requireOwner, verifiedRun);
 
@@ -339,7 +341,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       items: await workbench.listFeedback(await requireOwner(request)),
     }));
     const canonicalSearch = registerCanonicalRoutes(app, store.pool, schema, requireAccount);
-    registerDocumentRoutes(app, store.pool, schema, requireOwner, store, canonicalSearch);
+    registerDocumentRoutes(app, store.pool, schema, requireOwner, store, requireAccount, canonicalSearch);
     const wikiEnabled = options.wikiEnabled ?? process.env.WORKBENCH_WIKI_ENABLED === 'true';
     const autoReview = wikiEnabled && (options.autoReview ?? process.env.WORKBENCH_WIKI_AUTO_REVIEW === 'true');
     const reviewers = new Set(options.wikiReviewerIds ?? (process.env.WORKBENCH_WIKI_REVIEWER_IDS ?? '')

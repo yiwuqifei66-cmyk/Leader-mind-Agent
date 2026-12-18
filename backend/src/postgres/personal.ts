@@ -327,27 +327,7 @@ export class PostgresPersonalStore {
         WHERE owner = $1 AND name = $2 AND fingerprint = $3`, [owner, name.trim(), fingerprint])
       if (existing.rows[0]) return describeUpload(existing.rows[0])
       const id = `personal-${randomUUID()}`
-      let text = ''
-      let passages: ReturnType<typeof parseMarkdown>['passages'] = []
-      try {
-        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/\r\n?/gu, '\n')
-        // Supply our own metadata so an uploaded header cannot change ownership or approval.
-        if (!text.includes('\0')) passages = parseMarkdown(
-          `---\nid: ${id}\nversion: 1\ntitle: ${name.trim()}\nsource: 个人上传\nstatus: sample\n---\n${text}`).passages
-      } catch {
-        // Keep rejected bytes under the same owner's failed upload, outside the knowledge index.
-      }
-      if (passages.length) {
-        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [this.schema])
-        await client.query(`INSERT INTO knowledge_documents
-          (document_id, version, title, source, status, markdown, owner_session, active, withdrawn, category)
-          VALUES ($1,'1',$2,'个人上传','sample',$3,$4,1,0,'policy')`, [id, name.trim(), text, owner])
-        for (const p of passages) {
-          await client.query(`INSERT INTO knowledge_passages (document_id,version,passage_id,section,text)
-            VALUES ($1,'1',$2,$3,$4)`, [id, p.passageId, p.section, p.text])
-        }
-        await rebuildSearchIndexes(client)
-      }
+      const passages = await this.indexUpload(client, owner, id, name, bytes)
       const { rows } = await client.query<Upload>(`INSERT INTO personal_knowledge_uploads
         (id, owner, name, bytes, fingerprint, status, updated_at, error, passage_count)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${uploadFields}`,
@@ -357,11 +337,60 @@ export class PostgresPersonalStore {
     })
   }
 
+  private async indexUpload(client: PoolClient, owner: string, id: string, name: string, bytes: Buffer) {
+    let text = ''
+    let passages: ReturnType<typeof parseMarkdown>['passages'] = []
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/\r\n?/gu, '\n')
+      // Supply our own metadata so an uploaded header cannot change ownership or approval.
+      if (!text.includes('\0')) passages = parseMarkdown(
+        `---\nid: ${id}\nversion: 1\ntitle: ${name.trim()}\nsource: 个人上传\nstatus: sample\n---\n${text}`).passages
+    } catch {
+      // Keep rejected bytes under the same owner's failed upload, outside the knowledge index.
+    }
+    if (passages.length) {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [this.schema])
+      await client.query(`INSERT INTO knowledge_documents
+        (document_id, version, title, source, status, markdown, owner_session, active, withdrawn, category)
+        VALUES ($1,'1',$2,'个人上传','sample',$3,$4,1,0,'policy')`, [id, name.trim(), text, owner])
+      for (const p of passages) {
+        await client.query(`INSERT INTO knowledge_passages (document_id,version,passage_id,section,text)
+          VALUES ($1,'1',$2,$3,$4)`, [id, p.passageId, p.section, p.text])
+      }
+      await rebuildSearchIndexes(client)
+    }
+    return passages
+  }
+
+  retryUpload(owner: string, id: string) {
+    return this.withOwner(owner, true, async client => {
+      const { rows } = await client.query<Upload & { bytes: Buffer }>(
+        `SELECT ${uploadFields}, bytes FROM personal_knowledge_uploads WHERE owner=$1 AND id=$2 FOR UPDATE`,
+        [owner, id])
+      const upload = rows[0]
+      if (!upload) throw notFound()
+      if (upload.status === 'ready') return describeUpload(upload)
+      const passages = await this.indexUpload(client, owner, id, upload.name, upload.bytes)
+      const updated = await client.query<Upload>(`UPDATE personal_knowledge_uploads
+        SET status=$3, updated_at=$4, error=$5, passage_count=$6 WHERE owner=$1 AND id=$2 RETURNING ${uploadFields}`,
+      [owner, id, passages.length ? 'ready' : 'failed', new Date().toISOString(),
+        passages.length ? null : '无法导入此文件。请确认它是 UTF-8 编码且含可读取的正文。', passages.length])
+      return describeUpload(updated.rows[0]!)
+    })
+  }
+
   removeUpload(owner: string, id: string) {
     return this.withOwner(owner, true, async client => {
       const deleted = await client.query('DELETE FROM personal_knowledge_uploads WHERE id = $1 AND owner = $2', [id, owner])
-      if (!deleted.rowCount) throw notFound()
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [this.schema])
+      if (!deleted.rowCount) {
+        const script = await client.query(`UPDATE knowledge_documents SET active=0, withdrawn=1
+          WHERE document_id=$1 AND owner_session=$2 AND active=1 AND category='leader_script'`, [id, owner])
+        if (!script.rowCount) throw notFound()
+        await client.query('DELETE FROM knowledge_files WHERE document_id=$1 AND owner_session=$2', [id, owner])
+        await rebuildSearchIndexes(client)
+        return { ok: true }
+      }
       await client.query('DELETE FROM knowledge_files WHERE document_id = $1 AND owner_session = $2', [id, owner])
       await client.query(`DELETE FROM knowledge_passages p USING knowledge_documents d
         WHERE p.document_id = d.document_id AND p.version = d.version AND d.document_id = $1 AND d.owner_session = $2`,

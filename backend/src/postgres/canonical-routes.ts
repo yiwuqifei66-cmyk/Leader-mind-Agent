@@ -7,6 +7,13 @@ import { validateSchemaName } from './migration.js'
 
 type Account = { user: { role: string }; ownerId: string }
 
+async function fileMetadata(client: PoolClient, ids: string[]) {
+  const { rows } = await client.query(`SELECT document_id, file_name AS "fileName", media_type AS "mediaType",
+    size::int AS size, updated_at AS "updatedAt" FROM knowledge_files
+    WHERE owner_session IS NULL AND document_id = ANY($1::text[])`, [ids])
+  return new Map(rows.map(({ document_id, ...file }) => [document_id, file]))
+}
+
 export function registerCanonicalRoutes(app: FastifyInstance, pool: Pool, schema: string,
   requireAccount: (request: FastifyRequest) => Promise<Account>) {
   validateSchemaName(schema)
@@ -50,16 +57,20 @@ export function registerCanonicalRoutes(app: FastifyInstance, pool: Pool, schema
       const { rows } = await client.query(`SELECT document_id AS id,title,version,source,status as "reviewStatus",
           'ready' AS status, 'team' AS visibility, category FROM knowledge_documents
           WHERE owner_session IS NULL AND active=1 AND withdrawn=0 AND category='leader_script' ORDER BY title`)
-      return { topics: canonicalTopicLabels, documents: canonical.list(isKnowledgeTopic(topic) ? topic : undefined).map(doc => ({...doc,downloadable:true})),
-        teamScripts: rows.map(doc => ({...doc,downloadable:true})) }
+      const documents = canonical.list(isKnowledgeTopic(topic) ? topic : undefined)
+      const meta = await fileMetadata(client, [...documents, ...rows].map(doc => doc.id))
+      const withFile = <T extends { id: string }>(doc: T) => ({
+        ...doc, downloadable: true, attachedFile: meta.get(doc.id),
+      })
+      return { topics: canonicalTopicLabels, documents: documents.map(withFile), teamScripts: rows.map(withFile) }
     })
   })
   app.get<{Params:{id:string}}>('/api/knowledge/canonical/:id', async request => {
     await leader(request)
-    return withCanonical(false, async canonical => {
+    return withCanonical(false, async (canonical, client) => {
       const detail = canonical.detail(request.params.id)
       if (!detail) throw new RequestError(404,'NOT_FOUND','找不到资料。')
-      return {...detail,downloadable:true}
+      return { ...detail, downloadable: true, attachedFile: (await fileMetadata(client, [detail.id])).get(detail.id) }
     })
   })
   app.patch<{Params:{id:string}}>('/api/knowledge/canonical/:id', async request => {
@@ -69,7 +80,7 @@ export function registerCanonicalRoutes(app: FastifyInstance, pool: Pool, schema
       const updated = canonical.updateMetadata(request.params.id, request.body as Record<string, unknown>)
       await client.query('UPDATE canonical_documents SET title=$2, topic=$3, summary=$4, sort_order=$5, updated_at=$6 WHERE id=$1',
         [updated.id,updated.title,updated.topic,updated.summary,updated.sortOrder,updated.updatedAt])
-      return {...updated,downloadable:true}
+      return { ...updated, downloadable: true, attachedFile: (await fileMetadata(client, [updated.id])).get(updated.id) }
     })
   })
   return async (request: FastifyRequest, query: string) => {

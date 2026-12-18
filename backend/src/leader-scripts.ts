@@ -9,7 +9,7 @@ import { notFound } from './workbench-store.js'
 type Actor = { user: AccountUser; ownerId: string }
 type Source = { conversationId?: string; messageId?: string }
 type ScriptInput = { rawText: string; scenarioHint?: string } & Source
-type DraftRow = Omit<LeaderScriptFields, 'scope'> & {
+export type DraftRow = Omit<LeaderScriptFields, 'scope'> & {
   id: string; scopeJson: string; status: 'draft' | 'published' | 'discarded'; rawInput: string
   sourceConversationId: string | null; sourceMessageId: string | null; targetVisibility: ScriptVisibility
   publishedDocumentId: string | null; createdAt: string; updatedAt: string
@@ -55,17 +55,17 @@ function draftScope(value: unknown): LeaderScriptFields['scope'] {
   }
 }
 
-function describe({ scopeJson, ...row }: DraftRow) {
+export function describeScriptDraft({ scopeJson, ...row }: DraftRow) {
   return { ...row, scope: decodeScope(scopeJson) }
 }
 
-function requireLeader(actor: Actor) {
+export function requireLeader(actor: Actor) {
   if (actor.user.role !== 'leader') {
     throw new RequestError(403, 'LEADER_ROLE_REQUIRED', '团队话术只能由 Leader 发布或撤回。')
   }
 }
 
-async function extractFields({ rawText, scenarioHint }: ScriptInput, model?: ModelClient): Promise<LeaderScriptFields> {
+export async function extractFields({ rawText, scenarioHint }: ScriptInput, model?: ModelClient): Promise<LeaderScriptFields> {
   if (model) {
     try {
       const output = record(await model.generate({
@@ -93,6 +93,37 @@ async function extractFields({ rawText, scenarioHint }: ScriptInput, model?: Mod
   }
 }
 
+export function editScriptDraft(row: DraftRow, input: unknown) {
+  const draft = { ...row }
+  const patch = record(input)
+  if (!Object.keys(patch).length || Object.keys(patch).some((key) => key !== 'scope' && !textFields.some((field) => field === key))) {
+    throw invalidDraft()
+  }
+  for (const key of textFields) {
+    if (key in patch) draft[key] = draftText(key, patch[key])
+  }
+  if ('scope' in patch) draft.scopeJson = JSON.stringify(draftScope(patch.scope))
+  return draft
+}
+
+export function scriptDocument(draft: DraftRow) {
+  if (!isUsableKnowledgePassage(draft.scriptBody)) throw invalidDraft()
+  const documentId = `leader-script-${draft.id}`
+  const scope = decodeScope(draft.scopeJson)
+  const campus = scope.campus?.kind === 'specific' ? scope.campus.names.join('、')
+    : scope.campus?.kind === 'all' ? '全部校区' : '待确认'
+  const format = { online: '线上', offline: '线下', any: '不限', unknown: '待确认' }[scope.format ?? 'unknown']
+  const sections = [
+    { section: '适用场景与范围', text: `${draft.scenario}\n\n校区：${campus}。试听形式：${format}。` },
+    { section: '核心话术', text: draft.scriptBody },
+    { section: '使用边界与例外', text: draft.boundaries },
+    { section: '来源说明', text: draft.sourceConversationId ? '工作台对话整理，经提交人确认。' : '用户录入原话，经提交人确认。' },
+  ]
+  const markdown = [`# ${draft.title}`, ...sections.map(({ section, text }) =>
+    `## ${section}\n\n${text.replace(/^( {0,3})(?=#{1,6}\s|`{3,}|~{3,})/gmu, '$1\\')}`)].join('\n\n') + '\n'
+  return { documentId, scope, markdown, sections }
+}
+
 export class LeaderScripts {
   constructor(private readonly db: DatabaseSync, private readonly knowledge: KnowledgeStore, private readonly model?: ModelClient) {
     db.exec(`CREATE TABLE IF NOT EXISTS leader_script_drafts (
@@ -116,31 +147,23 @@ export class LeaderScripts {
     ) VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, 'personal', ?, ?)`).run(id, actor.user.id,
       draft.title, draft.scenario, JSON.stringify(draft.scope), draft.scriptBody, draft.boundaries, input.rawText,
       input.conversationId ?? null, input.messageId ?? null, now, now)
-    return describe(this.owned(actor, id))
+    return describeScriptDraft(this.owned(actor, id))
   }
 
   list(actor: Actor) {
     const rows = this.db.prepare(`SELECT ${fields} FROM leader_script_drafts
       WHERE owner_id = ? AND status = 'draft' ORDER BY updated_at DESC, id`).all(actor.user.id) as DraftRow[]
-    return { drafts: rows.map(describe) }
+    return { drafts: rows.map(describeScriptDraft) }
   }
 
   edit(actor: Actor, id: string, input: unknown) {
-    const patch = record(input)
-    if (!Object.keys(patch).length || Object.keys(patch).some((key) => key !== 'scope' && !textFields.some((field) => field === key))) {
-      throw invalidDraft()
-    }
     return writeTransaction(this.db, () => {
-      const draft = this.owned(actor, id)
-      for (const key of textFields) {
-        if (key in patch) draft[key] = draftText(key, patch[key])
-      }
-      if ('scope' in patch) draft.scopeJson = JSON.stringify(draftScope(patch.scope))
+      const draft = editScriptDraft(this.owned(actor, id), input)
       const updatedAt = new Date().toISOString()
       this.db.prepare(`UPDATE leader_script_drafts SET title = ?, scenario = ?, scope_json = ?, script_body = ?,
         boundaries = ?, updated_at = ? WHERE id = ?`).run(draft.title, draft.scenario, draft.scopeJson,
         draft.scriptBody, draft.boundaries, updatedAt, id)
-      return describe({ ...draft, updatedAt })
+      return describeScriptDraft({ ...draft, updatedAt })
     })
   }
 
@@ -156,30 +179,17 @@ export class LeaderScripts {
     return writeTransaction(this.db, () => {
       const draft = this.owned(actor, id, true)
       if (draft.status === 'published') {
-        if (draft.targetVisibility === visibility) return describe(draft)
+        if (draft.targetVisibility === visibility) return describeScriptDraft(draft)
         throw new RequestError(409, 'SCRIPT_ALREADY_PUBLISHED', '这份草稿已发布。')
       }
-      if (!isUsableKnowledgePassage(draft.scriptBody)) throw invalidDraft()
-      const documentId = `leader-script-${id}`
-      const scope = decodeScope(draft.scopeJson)
-      const campus = scope.campus?.kind === 'specific' ? scope.campus.names.join('、')
-        : scope.campus?.kind === 'all' ? '全部校区' : '待确认'
-      const format = { online: '线上', offline: '线下', any: '不限', unknown: '待确认' }[scope.format ?? 'unknown']
-      const sections = [
-        { section: '适用场景与范围', text: `${draft.scenario}\n\n校区：${campus}。试听形式：${format}。` },
-        { section: '核心话术', text: draft.scriptBody },
-        { section: '使用边界与例外', text: draft.boundaries },
-        { section: '来源说明', text: draft.sourceConversationId ? '工作台对话整理，经提交人确认。' : '用户录入原话，经提交人确认。' },
-      ]
-      const markdown = [`# ${draft.title}`, ...sections.map(({ section, text }) =>
-        `## ${section}\n\n${text.replace(/^( {0,3})(?=#{1,6}\s|`{3,}|~{3,})/gmu, '$1\\')}`)].join('\n\n') + '\n'
+      const { documentId, scope, markdown, sections } = scriptDocument(draft)
       this.knowledge.insertLeaderScript({ documentId, title: draft.title, scope, createdBy: actor.user.id,
         sourceConversationId: draft.sourceConversationId, sourceMessageId: draft.sourceMessageId },
       markdown, sections, visibility === 'personal' ? actor.ownerId : null)
       const updatedAt = new Date().toISOString()
       this.db.prepare(`UPDATE leader_script_drafts SET status = 'published', target_visibility = ?,
         published_document_id = ?, updated_at = ? WHERE id = ?`).run(visibility, documentId, updatedAt, id)
-      return describe({ ...draft, status: 'published', targetVisibility: visibility, publishedDocumentId: documentId, updatedAt })
+      return describeScriptDraft({ ...draft, status: 'published', targetVisibility: visibility, publishedDocumentId: documentId, updatedAt })
     })
   }
 

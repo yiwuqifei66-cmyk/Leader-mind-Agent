@@ -8,7 +8,7 @@ import type { AccountSession } from './auth.js'
 import type { PostgresRehearsalHandle } from './connection.js'
 import { validateSchemaName } from './migration.js'
 
-function field(value: unknown, key: string): unknown {
+export function field(value: unknown, key: string): unknown {
   return value && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined
 }
 
@@ -18,7 +18,7 @@ function notFound(): never {
 function badInput(label: string): never {
   throw new RequestError(400, 'INVALID_INPUT', label + '无效或缺失。')
 }
-function uuid(value: unknown, label: string): string {
+export function uuid(value: unknown, label: string): string {
   if (typeof value !== 'string' || !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(value)) badInput(label)
   return value.toLowerCase()
 }
@@ -33,7 +33,7 @@ async function lockConversation(client: PoolClient, owner: string, id: string) {
   if (!row.rowCount) notFound()
 }
 
-async function checkedLinks(client: PoolClient, owner: string, links: Links) {
+export async function checkedLinks(client: PoolClient, owner: string, links: Links) {
   let { conversationId, messageId, answerId } = links
   if (conversationId !== undefined && answerId === undefined && messageId === undefined) await lockConversation(client, owner, conversationId)
   if (answerId !== undefined || messageId !== undefined) {
@@ -89,12 +89,9 @@ async function removeGapContributions(client: PoolClient, id: string) {
   }
 }
 
-export function registerRemainingWorkbenchRoutes(
-  app: FastifyInstance, store: PostgresRehearsalHandle, schema: string,
-  requireAccount: (request: FastifyRequest) => Promise<AccountSession>,
-) {
+export function workspaceTransaction(store: PostgresRehearsalHandle, schema: string) {
   validateSchemaName(schema)
-  async function transaction<T>(action: (client: PoolClient) => Promise<T>) {
+  return async function transaction<T>(action: (client: PoolClient) => Promise<T>) {
     const client = await store.pool.connect()
     let discard = false
     try {
@@ -108,7 +105,14 @@ export function registerRemainingWorkbenchRoutes(
       throw error
     } finally { client.release(discard) }
   }
+}
 
+export function registerRemainingWorkbenchRoutes(
+  app: FastifyInstance, store: PostgresRehearsalHandle, schema: string,
+  requireAccount: (request: FastifyRequest) => Promise<AccountSession>,
+) {
+  validateSchemaName(schema)
+  const transaction = workspaceTransaction(store, schema)
   app.post('/api/auth/register', async (request, reply) => {
     store.auth.limit('register:' + request.ip, 6)
     const claimLegacy = field(request.body, 'claimLegacy')
