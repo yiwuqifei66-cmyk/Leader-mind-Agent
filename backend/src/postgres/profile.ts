@@ -3,7 +3,9 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
-const marker = resolve(root, '.data/pg-local/active.local')
+export const marker = resolve(root, '.data/pg-local/active.local')
+export const liveSchema = /^leader_local_live_[a-f0-9]{32}$/
+const preflightSchema = /^leader_local_pre_[a-f0-9]{32}$/
 const localSchema = /^leader_local_[a-z0-9_]{1,40}$/
 const rehearsalSchema = /^leader_test_[a-z0-9_]{1,40}$/
 
@@ -15,8 +17,26 @@ export function activeLocalSchema(env: NodeJS.ProcessEnv) {
       (env.WORKBENCH_DB_PATH && resolve(root, env.WORKBENCH_DB_PATH) !== resolve(root, '.data/workbench.sqlite')) ||
       !existsSync(marker)) return
   const schema = readFileSync(marker, 'utf8').trim()
-  if (!localSchema.test(schema)) throw new Error('本机 PostgreSQL 工作库标记异常，已停止启动。')
+  if (!liveSchema.test(schema)) throw new Error('本机 PostgreSQL 工作库标记异常，已停止启动。')
   return schema
+}
+
+export function assertLocalServingTarget(schema: string, port: number, active: string | undefined) {
+  if (port === 3001 && schema === active && liveSchema.test(schema)) return
+  if (port === 56550 && preflightSchema.test(schema) && schema !== active) return
+  throw new Error('工作台端口与已核验的架构不匹配。')
+}
+
+export function localWikiSettings(env: NodeJS.ProcessEnv) {
+  const path = resolve(root, '.data/wiki-reviewer.local')
+  const configured = env.WORKBENCH_WIKI_REVIEWER_IDS
+  const reviewer = configured === undefined && existsSync(path) ? readFileSync(path, 'utf8').trim() : undefined
+  if (reviewer !== undefined && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(reviewer)) {
+    throw new Error('原工作台的审核账号配置无效。')
+  }
+  const wikiEnabled = env.WORKBENCH_WIKI_ENABLED === undefined
+    ? Boolean(reviewer || configured?.trim()) : env.WORKBENCH_WIKI_ENABLED === 'true'
+  return { wikiEnabled, ...(reviewer ? { wikiReviewerIds: [reviewer] } : {}) }
 }
 
 export function pgProfile(env: NodeJS.ProcessEnv) {

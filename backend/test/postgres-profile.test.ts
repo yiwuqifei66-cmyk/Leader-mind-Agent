@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { storageTarget } from '../src/database.js'
-import { pgProfile } from '../src/postgres/profile.js'
+import { assertLocalServingTarget, localWikiSettings, pgProfile } from '../src/postgres/profile.js'
 import { localAddress, rehearsalAddress } from '../src/postgres/address.js'
 
 test('local workbench and disposable rehearsals use disjoint targets and ports', () => {
@@ -19,4 +19,18 @@ test('local workbench and disposable rehearsals use disjoint targets and ports',
   assert.throws(() => localAddress({ WORKBENCH_PORT: '56548' }))
   assert.throws(() => rehearsalAddress({ WORKBENCH_PORT: '3001' }))
   assert.throws(() => localAddress({ WORKBENCH_TRUST_PROXY: 'true' }))
+})
+
+
+test('workbench 3001 requires the verified live schema and preview never serves live data', () => {
+  const live = 'leader_local_live_' + 'a'.repeat(32)
+  const preview = 'leader_local_pre_' + 'b'.repeat(32)
+  assertLocalServingTarget(live, 3001, live)
+  assertLocalServingTarget(preview, 56550, undefined)
+  assert.throws(() => assertLocalServingTarget(live, 3001, undefined))
+  assert.throws(() => assertLocalServingTarget(live, 56550, live))
+  assert.throws(() => assertLocalServingTarget(preview, 3001, preview))
+  assert.throws(() => assertLocalServingTarget(live, 3001, live.replace(/a$/, 'b')))
+  assert.deepEqual(localWikiSettings({ WORKBENCH_WIKI_REVIEWER_IDS: 'explicit' }), { wikiEnabled: true })
+  assert.deepEqual(localWikiSettings({ WORKBENCH_WIKI_REVIEWER_IDS: '', WORKBENCH_WIKI_ENABLED: 'false' }), { wikiEnabled: false })
 })

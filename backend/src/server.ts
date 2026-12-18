@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { createConfiguredApp } from './app.js'
 import { storageTarget } from './database.js'
 import { localAddress, rehearsalAddress } from './postgres/address.js'
+import { activeLocalSchema, assertLocalServingTarget, localWikiSettings } from './postgres/profile.js'
 import { loadWorkbenchModels } from './model-config.js'
 import { loadTeamKnowledge } from './team-knowledge.js'
 import { loadWorkbenchWebSearch } from './web-search.js'
@@ -48,6 +49,8 @@ try {
   postgres = target.driver !== 'sqlite'
   const local = target.driver === 'postgres-local'
   const address = local ? localAddress(process.env) : postgres ? rehearsalAddress(process.env) : sqliteAddress()
+  if (local) assertLocalServingTarget(target.schema, address.port, activeLocalSchema(process.env))
+  const wiki = local ? localWikiSettings(process.env) : {}
   const built = resolve(workspaceRoot, 'frontend/dist')
   const staticDir = resolveStaticDir() ?? (postgres && existsSync(resolve(built, 'index.html')) ? built : undefined)
   const models = local && process.env.WORKBENCH_LOCAL_OFFLINE !== 'true' ? loadWorkbenchModels() : undefined
@@ -59,7 +62,7 @@ try {
     reviewModel: models?.choices.find(choice => choice.id === 'deepseek-flash')?.client,
     teamKnowledge,
   } : undefined
-  const service = await createConfiguredApp(target, { staticDir }, async () => {
+  const service = await createConfiguredApp(target, { staticDir, ...wiki }, async () => {
     teamKnowledge = await loadTeamKnowledge()
     return {
       logger: true,
