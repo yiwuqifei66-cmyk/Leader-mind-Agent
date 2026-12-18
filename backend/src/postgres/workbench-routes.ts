@@ -110,6 +110,7 @@ export function workspaceTransaction(store: PostgresRehearsalHandle, schema: str
 export function registerRemainingWorkbenchRoutes(
   app: FastifyInstance, store: PostgresRehearsalHandle, schema: string,
   requireAccount: (request: FastifyRequest) => Promise<AccountSession>,
+  cancelConversation?: (owner: string, id: string) => void,
 ) {
   validateSchemaName(schema)
   const transaction = workspaceTransaction(store, schema)
@@ -142,6 +143,7 @@ export function registerRemainingWorkbenchRoutes(
       await client.query('DELETE FROM attachments WHERE conversation_id=$1', [id])
       await client.query('DELETE FROM conversations WHERE id=$1 AND session_id=$2', [id, ownerId])
     })
+    cancelConversation?.(ownerId, id)
     store.memoryJobs.onConversationDeleted(ownerId, id)
     return { deleted: true, id }
   })

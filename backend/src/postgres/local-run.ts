@@ -56,12 +56,13 @@ async function loadInput(store: PostgresRehearsalHandle, owner: string, job: Sub
 
 // Rehearsals default to local rules. The local workbench supplies its configured catalog.
 export async function executeLocalRun(store: PostgresRehearsalHandle, owner: string, job: SubmitResult, models = new ModelCatalog(),
-  wikiEnabled = false, webSearch?: WebSearchProvider) {
+  wikiEnabled = false, webSearch?: WebSearchProvider, cancellation?: AbortSignal) {
   const { evidence, workbench } = store
   const progress = runProgress(workbench, owner, job)
   let sequence = job.sequence
   try {
     const input = await loadInput(store, owner, job)
+    cancellation?.throwIfAborted()
     const { modelId } = await workbench.ownedRun(owner, job.runId)
     const model = models.resolve(modelId ?? "local-rules").client
     const prior = input.history.at(-1)?.answer?.title
@@ -113,7 +114,9 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
       },
     })
     const chunks: string[] = []
-    const signal = AbortSignal.timeout(input.webSearch && webSearch ? 60000 : 45000)
+    const timeout = AbortSignal.timeout(input.webSearch && webSearch ? 60000 : 45000)
+    const signal = cancellation ? AbortSignal.any([cancellation, timeout]) : timeout
+    signal.throwIfAborted()
     let length = 0
     const result = await agent.generate(input, text => {
       signal.throwIfAborted()

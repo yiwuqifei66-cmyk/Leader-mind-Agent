@@ -90,6 +90,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     const address = profile.local ? localAddress(process.env) : rehearsalAddress(process.env);
     const allowedHosts = workbenchHosts(address.port, process.env);
     const pending = new Set<Promise<void>>();
+    const active = new Map<string, { owner: string; conversationId: string; controller: AbortController }>();
     app.addHook('onClose', async () => {
       await Promise.allSettled([...pending]);
       releaseLease?.();
@@ -326,16 +327,24 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     });
     registerAttachments(app, workbench, requireOwner);
     registerScriptRoutes(app, store, schema, requireAccount, local.resolve().client);
-    registerRemainingWorkbenchRoutes(app, store, schema, requireAccount);
+    registerRemainingWorkbenchRoutes(app, store, schema, requireAccount, (owner, id) => {
+      for (const run of active.values()) {
+        if (run.owner === owner && run.conversationId === id) {
+          run.controller.abort(new RequestError(404, 'CONVERSATION_DELETED', '对话已删除。'));
+        }
+      }
+    });
     registerRunEvents(app, requireOwner, verifiedRun);
 
     function scheduleLocal(owner: string, submission: SubmitResult) {
       const { runId, messageId } = submission;
       if (!submission.deduplicated) {
-        const task = executeLocalRun(store, owner, submission, local, wikiEnabled, options.webSearch);
+        const controller = new AbortController();
+        active.set(runId, { owner, conversationId: submission.conversationId, controller });
+        const task = executeLocalRun(store, owner, submission, local, wikiEnabled, options.webSearch, controller.signal);
         pending.add(task);
         void task.catch(() => console.warn('演练回答状态未能保存，请检查数据库连接。'))
-          .finally(() => pending.delete(task));
+          .finally(() => { pending.delete(task); active.delete(runId); });
       }
       return { runId, messageId };
     }
