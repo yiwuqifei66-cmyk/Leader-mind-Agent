@@ -41,6 +41,11 @@ test('PG documents enforce account visibility, current versions, download owners
           'status: reviewed', '---', '## quartz', 'quartz 仅用于测试团队文档是否覆盖个人结果。',
         ].join('\n'))
       }
+      knowledge.importMarkdown([
+        '---', 'id: handbook-source', 'version: 1', 'title: 合成手册来源',
+        'source: 合成测试资料', 'status: sample', '---', '## quartz', '这是合成手册对应的检索原文，只供预览核对。',
+      ].join('\n'))
+      new CanonicalKnowledgeStore(db).linkRetrieval('handbook-source', 'pg-handbook', 'quartz')
       files.put('shared-0', null, 'public.txt', Buffer.from('public original'))
       files.put('shared-1', owner, 'private.txt', Buffer.from('private original'))
       await client.connect()
@@ -105,9 +110,41 @@ test('PG documents enforce account visibility, current versions, download owners
       assert.equal((await attach('pg-handbook', leader.token)).statusCode, 200)
       assert.equal((await get('canonical/pg-handbook', leader.token)).json().attachedFile.fileName, 'test.pdf')
       assert.equal((await get('pg-handbook/download')).body, '%PDF-original')
+      async function requestFile(question: string) {
+        const id = randomUUID()
+        const cookies = { [accountCookie]: teacher.token }
+        const created = await app!.inject({ method: 'POST', url: '/api/conversations', cookies, payload: { id } })
+        assert.equal(created.statusCode, 200)
+        const sent = await app!.inject({
+          method: 'POST', url: '/api/conversations/' + id + '/messages',
+          cookies, payload: { question, requestId: randomUUID() },
+        })
+        assert.equal(sent.statusCode, 202)
+        const url = '/api/runs/' + sent.json().runId
+        await app!.inject({ method: 'GET', url: url + '/events', cookies })
+        const read = () => app!.inject({ method: 'GET', url, cookies })
+        const answer = (await read()).json().answer
+        assert.equal(answer?.kind, 'answered')
+        const { documentId, version, passageId } = answer.citations[0]
+        const path = documentId + '/preview?' + new URLSearchParams({ version, passageId })
+        assert.equal((await get(path, leader.token)).statusCode, 404)
+        return { read, answer, preview: (await get(path)).json() }
+      }
+      const personalCard = await requestFile('请下载《notes.md》文件')
+      assert.equal(personalCard.answer.files[0].documentId, file.id)
+      assert.equal(personalCard.answer.files[0].visibility, 'personal')
+      assert.equal(personalCard.preview.canonical, undefined)
+      assert.equal(personalCard.preview.scope.format, 'unknown')
+      const handbook = await requestFile('发我《新版手册》文件')
+      assert.equal(handbook.answer.files[0].fileName, 'test.pdf')
+      assert.equal(handbook.answer.citations[0].canonicalTitle, '新版手册')
+      assert.equal(handbook.preview.canonical.attachedFile.fileName, 'test.pdf')
+      assert.equal(handbook.preview.canonical.id, 'pg-handbook')
+      assert.ok(handbook.preview.canonical.sections.length > 0)
       assert.equal((await write('DELETE', 'documents/pg-handbook/file', teacher.token)).statusCode, 403)
       assert.equal((await write('DELETE', 'documents/pg-handbook/file', leader.token)).statusCode, 200)
       assert.match((await get('pg-handbook/download')).body, /合成手册/)
+      assert.equal((await handbook.read()).json().answer.files[0].source, 'markdown')
       assert.equal((await attach(file.id, teacher.token)).statusCode, 200)
       assert.equal((await get(file.id + '/download')).body, '%PDF-original')
       assert.equal((await get(file.id + '/download?format=markdown')).body, text)
@@ -150,6 +187,7 @@ test('PG documents enforce account visibility, current versions, download owners
       assert.equal((await write('DELETE', 'scripts/drafts/' + toDiscard.id, teacher.token)).statusCode, 200)
       assert.deepEqual((await get('scripts/drafts')).json().drafts, [])
       await personal.removeUpload(owner, file.id)
+      assert.ok([404, 409].includes((await personalCard.read()).statusCode))
       assert.equal((await get(file.id + '/download')).statusCode, 404)
       assert.deepEqual((await get('search?q=quartz&scope=personal')).json().matches, [])
     } finally {

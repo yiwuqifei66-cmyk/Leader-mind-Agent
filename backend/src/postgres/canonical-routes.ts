@@ -83,8 +83,19 @@ export function registerCanonicalRoutes(app: FastifyInstance, pool: Pool, schema
       return { ...updated, downloadable: true, attachedFile: (await fileMetadata(client, [updated.id])).get(updated.id) }
     })
   })
-  return async (request: FastifyRequest, query: string) => {
-    await leader(request)
-    return withCanonical(false, async canonical => canonical.search(query).map(hit => ({...hit,passageId:'canonical'})))
+  return {
+    async search(request: FastifyRequest, query: string) {
+      await leader(request)
+      return withCanonical(false, async canonical => canonical.search(query).map(hit => ({ ...hit, passageId: 'canonical' })))
+    },
+    preview(documentId: string, section: string) {
+      return withCanonical(false, async (canonical, client) => {
+        const binding = canonical.resolveCitation(documentId)
+        if (!binding) return
+        const id = binding.canonicalDocumentId
+        const attached = (await fileMetadata(client, [id])).get(id)
+        return canonical.resolvePreview(documentId, section, attached)
+      })
+    },
   }
 }

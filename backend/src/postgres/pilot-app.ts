@@ -353,19 +353,27 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     app.get<{ Params: { id: string } }>('/api/runs/:id', async request => {
       return verifiedRun(await requireOwner(request), request.params.id);
     });
+    const canonical = registerCanonicalRoutes(app, store.pool, schema, requireAccount);
     app.get<{ Params: { id: string } }>('/api/knowledge/:id/preview', async request => {
       const owner = await requireOwner(request);
       const query = isRecord(request.query) ? request.query : {};
       const key = { documentId: inputText(request.params.id, 200), version: inputText(query.version, 200),
         passageId: inputText(query.passageId, 200) };
       const runId = await workbench.latestPublishedRun(owner, key);
-      return { ...await store.evidence.preview(owner, runId, key), isCurrent: true };
+      const preview = await store.evidence.preview(owner, runId, key);
+      const linked = preview.visibility === 'personal' || preview.category === 'leader_script'
+        ? undefined : await canonical.preview(key.documentId, preview.section);
+      return {
+        ...preview,
+        isCurrent: true,
+        scope: preview.scope ?? { campus: { kind: 'unknown' }, format: 'unknown' },
+        ...(linked ? { canonical: linked } : {}),
+      };
     });
     app.get('/api/feedback', async request => ({
       items: await workbench.listFeedback(await requireOwner(request)),
     }));
-    const canonicalSearch = registerCanonicalRoutes(app, store.pool, schema, requireAccount);
-    registerDocumentRoutes(app, store.pool, schema, requireOwner, store, requireAccount, canonicalSearch);
+    registerDocumentRoutes(app, store.pool, schema, requireOwner, store, requireAccount, canonical.search);
     const wikiEnabled = options.wikiEnabled ?? process.env.WORKBENCH_WIKI_ENABLED === 'true';
     const autoReview = wikiEnabled && (options.autoReview ?? process.env.WORKBENCH_WIKI_AUTO_REVIEW === 'true');
     const reviewers = new Set(options.wikiReviewerIds ?? (process.env.WORKBENCH_WIKI_REVIEWER_IDS ?? '')
