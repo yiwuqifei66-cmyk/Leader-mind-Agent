@@ -91,7 +91,10 @@ async function publish(client: Client | PoolClient, policy: ReturnType<typeof pa
   return { ...result, imported: true }
 }
 
-export async function importPolicies(client: Client | PoolClient, schema: string, inputs: string[]) {
+export async function importPolicies(
+  client: Client | PoolClient, schema: string, inputs: string[],
+  syncHandbook?: () => Promise<void>,
+) {
   validateSchemaName(schema)
   if (process.env.NODE_ENV?.trim().toLowerCase() === 'production' || !inputs.length) {
     throw new PolicyImportError('仅允许向非生产演练库导入非空制度批次。')
@@ -108,6 +111,7 @@ export async function importPolicies(client: Client | PoolClient, schema: string
     await client.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [schema])
     const results = []
     for (const policy of policies) results.push(await publish(client, policy))
+    if (syncHandbook) await syncHandbook()
     if (results.some(result => result.imported)) {
       await rebuildSearchIndexes(client)
       await client.query("SELECT pg_notify('leader_wiki_change', $1)", [schema])
