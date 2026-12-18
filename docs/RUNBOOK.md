@@ -2,7 +2,25 @@
 
 ## 启动与停止
 
-从仓库根目录打开 PowerShell，使用 Node.js 24 和 npm 安装锁定的依赖，启动工作台和后端。
+### 已完成本机 PostgreSQL 切换的工作区
+
+日常请打开 [本机工作台](http://127.0.0.1:3001/)。本机切换标记为 `.data/pg-local/active.local`。工作台和运维命令按该标记选择同一个 PostgreSQL 架构。切换记录、凭据、原文件和备份均应留在本机，禁止提交到 Git。不要在这个工作区重新执行 `knowledge:seed`，也不要把旧文件复制回正在使用的目录。
+
+重启电脑后，在仓库根目录打开 PowerShell。已构建的版本直接运行以下启动命令。代码更新后先运行 `npm run build`。在前台运行时按 `Ctrl+C` 停止工作台，数据库仍然运行。
+
+```powershell
+npm run start:pg
+```
+
+该命令使用 [PowerShell 启动脚本](../scripts/start-postgres-local.ps1)，先检查本机 PostgreSQL 17 和数据目录，再启动 3001 的工作台和已构建的页面。无需另开前端。若服务已经运行，请使用现有入口。另开 PowerShell 可执行 `Invoke-RestMethod http://127.0.0.1:3001/api/health` 复核数据库连接。
+
+仅在需要前端热更新时，已运行工作台的同一台机器可单独运行 `npm run dev -w @leader/frontend`。页面为 `http://127.0.0.1:5173/`，通过开发代理连接 3001。自定义前端端口时，前后端使用相同的 `WORKBENCH_UI_PORT`。不要同时启动两套后端。
+
+本机工作库使用 56549。预检工作台限 56550。独立自动化测试数据库使用 56547，测试工作台使用 56548。连接失败、工作库标记无效或目标不符时，先核对本机配置与进程。不要删除标记、重新初始化或改写 SQLite。备份、恢复、只读核对及复测方式见[本机迁移验收](POSTGRESQL_ACCEPTANCE.md)。
+
+### 未启用 PostgreSQL 的新开发工作区
+
+从仓库根目录打开 PowerShell，使用 Node.js 24 和 npm 安装锁定的依赖，启动独立 SQLite 演示工作区。
 
 ```powershell
 npm ci
@@ -35,7 +53,10 @@ npm run dev
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `WORKBENCH_DB_PATH` | 指定 SQLite 文件位置，默认使用仓库根目录的 `.data/workbench.sqlite`。开发与测试可使用不同路径。 |
+| `WORKBENCH_DB_PATH` | 独立 SQLite 开发文件路径。未切换时默认使用 `.data/workbench.sqlite`。使用 PostgreSQL 时保持未设置。 |
+| `WORKBENCH_STORAGE` | 已切换的工作台可保持未设置。维护时显式选择 `postgres-local`。隔离测试用 `postgres-rehearsal`。 |
+| `WORKBENCH_LOCAL_OFFLINE` | 指定 `true` 时，本机 PostgreSQL 服务只使用本地规则，不加载真实模型和联网搜索。 |
+| `WORKBENCH_WIKI_AUTO_REVIEW` | 本机 PostgreSQL 默认关闭自动审核。启用前核对模型、资料外发范围及正式发布授权。 |
 | `WORKBENCH_AGENT_TOKEN` | 供外部 Agent 服务调用内部知识接口。未配置时不开放该接口，同进程 Agent 仍可使用本地检索。 |
 
 环境变量在启动后端前设置。令牌由调用双方保管，避免写入项目文档、浏览器配置或 Git。
@@ -86,6 +107,8 @@ npm run dev
 
 ## 导入教务资料
 
+本机 PostgreSQL 工作台的 `knowledge:import` 和 `knowledge:import-canonical` 只接收已审核且已脱敏、范围明确的共享制度。资料头须包含 `status: reviewed`、`desensitized: true` 和完整校区、授课形式范围。原始样例不得改标后导入。`knowledge:build-canonical` 整理生效共享制度，`wiki:scan` 生成待审内容。共享原件关联、角色配置和反馈导出同样按工作库标记选择数据库。请遵守资料授权，先用隔离测试环境验证。
+
 从仓库根目录初始化样例资料。已存在的文档保留启用版本。开发服务器的启动命令可以独立运行。
 
 ```powershell
@@ -112,7 +135,7 @@ npm test
 - 发生资料查询失败时，核对导入命令结果、数据库路径与当前服务的配置。Agent 内部接口鉴权失败时，核对两边的令牌配置及运行是否仍处于 `running`。
 - 如果终端提示配置文件回退，核对 `.data/model.env` 的内容和编码。若提示 PowerShell 配置不完整，清除残留的模型环境变量或补齐整组。连接错误和服务端鉴权失败会在实际生成时出现，可用脱敏资料复测结构化输出及引用。
 - 如果直连 DeepSeek 时连接被断开，而且本机已经设置 `HTTPS_PROXY`，可在启动后端的 PowerShell 中设置 `$env:NODE_USE_ENV_PROXY = '1'`，让 Node.js 使用现有代理。此设置只影响该 PowerShell 启动的进程。
-- 本地开发库由一个后端实例使用。备份时先停止后端并确认资料导入已经结束，再复制 SQLite 数据文件。恢复时将配置指向恢复副本，再重启并核对原有对话与引用。
+- 以下文件备份仅适用于独立 SQLite 开发库。备份时先停止后端并确认资料导入已经结束，再复制 SQLite 数据文件。恢复时将配置指向恢复副本，再重启并核对原有对话与引用。
 
 ## 放入可下载协议或表格原件
 

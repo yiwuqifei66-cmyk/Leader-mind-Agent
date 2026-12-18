@@ -1,12 +1,14 @@
 # 架构与契约地图（ARCHITECTURE）
 
-## 数据库迁移边界
+## 工作库选择与运行路径
 
-[主应用](../backend/src/app.ts)继续使用 SQLite。[数据库入口](../backend/src/database.ts)默认选择 sqlite，显式指定 postgres-rehearsal 时阻止未适配的默认入口写回 SQLite。[维护命令](../backend/src/maintenance-storage.ts)支持按目标设置角色和导出反馈。
+本机 3001 已切换到 PostgreSQL 17。未做本机切换的新工作区仍可使用 SQLite。[数据库入口](../backend/src/database.ts)读取[本机配置](../backend/src/postgres/profile.ts)，应用和日常维护命令使用同一目标。测试库与工作库使用不同端口、账号、数据库和架构。启动校验失败时停止，禁止双写和连接失败后自动改写原文件。
 
-[启动入口](../backend/src/server.ts)根据显式配置进入[演练接口](../backend/src/postgres/pilot-app.ts)。该模式只监听 127.0.0.1 的 56548 端口，经[连接池](../backend/src/postgres/connection.ts)访问独立的 PostgreSQL 17 数据库。[本地问答](../backend/src/postgres/local-run.ts)复用教务问答规则，按会话读取最近 12 条消息。报价追问重新查证依据，正式回答和引用在同一事务内提交。[事件订阅](../backend/src/postgres/run-events.ts)从库中读取快照和后续变更，预览时重新核对账号、原文版本及适用范围。详见[演练结果和排错入口](POSTGRESQL_REHEARSAL.md)。
+[启动入口](../backend/src/server.ts)在加载模型和团队资料之前确定存储。工作台监听 127.0.0.1 的 3001 端口，通过[连接池](../backend/src/postgres/connection.ts)访问 56549。预检服务限用 56550 和预检架构，离线演练限用 56548 及 56547 测试库。单个工作库只允许一个服务持有会话锁。服务重启后，将中断的回答标成可重试，恢复可继续的记忆任务。
 
-[主服务组装](../backend/src/app.ts)先选择存储，再加载对应依赖。会话、记忆、个人上传和 [Wiki 审核](../backend/src/wiki-routes.ts)共用路由，问答执行器和部分资料路由仍分开实现。[批量导入](../backend/src/postgres/import.ts)提交后通知同一架构的监听器，启动和重连时复核遗漏变化。[审核服务](../backend/src/postgres/wiki-review.ts)在内存中复用原规则，落库前比较共享原文与审核快照。出现并发变化会重新核对。个人文件和私聊不进入审核快照。
+[问答执行](../backend/src/postgres/local-run.ts)复用教务 Agent、模型目录和只读团队适配器，最多取最近 12 条消息。引用在写入和展示时按归属、版本、原文和适用范围复核。报价追问重新查证原文。正式答复和引用在同一事务提交。[事件订阅](../backend/src/postgres/run-events.ts)支持断线重连和独立进度快照。旧版待核样例只允许在历史中标记回看，撤回或不可用的依据不能进入新回答。
+
+[资料导入](../backend/src/postgres/import.ts)提交后通知同一架构的监听器。启用自动审核后会在启动和重连时复核遗漏变化。[审核服务](../backend/src/postgres/wiki-review.ts)在内存中复用原规则，落库前比较共享原文与审核快照。私聊和个人资料不进入审核快照。[维护命令](../backend/src/postgres/knowledge-maintenance.ts)覆盖规范库整理、导入、关联原件和 Wiki 扫描。持久化数据只写 PostgreSQL。备份与恢复详见[本机切换验收](POSTGRESQL_ACCEPTANCE.md)。
 
 ## Wiki 自动审核
 
@@ -32,7 +34,7 @@ W1 把审核员主动选段与批量扫描分开。多份共享原文经分项�
 
 ## 1. 技术栈与运行命令
 - **前端**：React 19 + TypeScript 5.9 + Vite 8 + Tailwind CSS v4 + `lucide-react`（默认端口 `5173`，`/api` 代理到后端 `3001`）
-- **后端**：Node.js 24 + Fastify + TypeScript + 原生 `node:sqlite`（SQLite WAL + FTS5，默认端口 `3001`）
+- **后端**使用 Node.js 24、Fastify 和 TypeScript。本机 `3001` 已使用 `pg` 连接 PostgreSQL 17，独立 SQLite 工作区使用 WAL 和 FTS5。
 - **Agent 与模型**：与后端同进程运行；支持 `local-rules` 确定性规则、DeepSeek Responses API（`deepseek-flash` / `deepseek-v4-pro`）及 OpenAI 兼容接口（配置位于 `.data/model.env`）
 - **常用开发与验收命令**：
   - 启动：`npm run dev`（或先 `npm run knowledge:seed` 导入示例资料）
@@ -51,7 +53,8 @@ W1 把审核员主动选段与批量扫描分开。多份共享原文经分项�
 | `backend/src/server.ts` / `app.ts` / `static-hosting.ts` | 服务启动、环境变量读取（含 `WORKBENCH_HOST` / `WORKBENCH_STATIC_DIR`）、Fastify 路由、生产同源静态资源与 SPA 托管、`/api/health`、Cookie/CSRF 同源校验、SSE 流管理 |
 | `backend/src/account-auth.ts` | 账号注册/登录/登出、scrypt 密码哈希、`leader`/`member` 角色解析（含 `WORKBENCH_DEFAULT_ROLE` 试用开关）、双维度防 DoS 限流 |
 | `backend/src/contracts.ts` | 前后端共享的数据结构、错误码（`RequestError`）与 Agent 输入/输出契约 |
-| `backend/src/database.ts` / `workbench-store.ts` | SQLite 初始化、安全写事务（`writeTransaction`）、会话/消息/运行/附件配额/统一 `feedback` 表与平滑迁移、对话级联删除（保留反馈） |
+| `backend/src/postgres/` | 工作库连接与隔离、会话和任务、检索与证据、Wiki 审核、迁移、全量备份与增量恢复 |
+| `backend/src/database.ts` / `workbench-store.ts` | 存储选择、SQLite 初始化、安全写事务（`writeTransaction`）、会话/消息/运行/附件配额/统一 `feedback` 表与平滑迁移、对话级联删除（保留反馈） |
 | `backend/src/feedback-export.ts` / `export-feedback.ts` | 试用反馈 Markdown / CSV 格式化（含 CSV 公式注入防护）与本机运维全量导出 CLI |
 | `backend/src/web-search.ts` | 统一 `WebSearchProvider` 抽象、URL 公网安全过滤、15 分钟 TTL+single-flight 内存缓存与 12s 超时包装、DeepSeek V4 Pro 原生 `web_search` 适配器（含 `tool_search>=1` 校验）与配置探测 |
 | `backend/src/run-service.ts` | 任务调度、动态超时（纯内库 45s / 启用联网 60s）与中止、流式写库节流缓冲、SSE 事件推送、断线快照恢复与外部 `webSources` 复核 |

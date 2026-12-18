@@ -10,7 +10,7 @@ Leader 智能体是面向公司分区负责人的 AI 工作台，帮助负责人
 
 左侧对话栏底部的头像和昵称可打开个人中心，旁边的齿轮可进入设置。可修改本机昵称、切换白天或黑夜模式，以及设置是否记住两侧栏的开合状态和宽度。这些偏好保存在当前浏览器。
 
-`frontend/` 使用 React、TypeScript 和 Vite。`backend/` 使用 Node.js 24、TypeScript、Fastify 5 和 SQLite，提供会话、对话历史、流式回复、知识检索和纠错反馈。首版 Agent 在后端进程中运行，默认通过真实资料检索和确定性规则生成答复。咨询审核与预约试听是首条试用场景。[项目需求](docs/REQUIREMENTS.md)
+`frontend/` 使用 React、TypeScript 和 Vite。`backend/` 使用 Node.js 24、TypeScript、Fastify 5，支持 PostgreSQL 17 与 SQLite，提供会话、对话历史、流式回复、知识检索和纠错反馈。首版 Agent 在后端进程中运行，默认通过真实资料检索和确定性规则生成答复。咨询审核与预约试听是首条试用场景。[项目需求](docs/REQUIREMENTS.md)
 
 默认启动无需模型服务或凭据。要使用 DeepSeek Flash 或 V4 Pro，可在后端配置一把 DeepSeek Key。其他兼容 Chat Completions 的模型仍可配置服务地址和模型 ID。[可选模型接入](docs/RUNBOOK.md#可选模型接入)
 
@@ -18,7 +18,9 @@ Leader 智能体是面向公司分区负责人的 AI 工作台，帮助负责人
 
 ## 启动教务问答原型
 
-使用 Node.js 24 和 npm。在仓库根目录打开 PowerShell，安装锁定的依赖并启动开发服务器。
+本机已切换到 PostgreSQL 17。可直接打开[本机工作台](http://127.0.0.1:3001/)，重启电脑后在仓库根目录运行 `npm run start:pg`。数据核对、未验收项和恢复方法见[切换验收记录](docs/POSTGRESQL_ACCEPTANCE.md)。
+
+下列命令适用于尚未切换的新 SQLite 演示工作区。使用 Node.js 24 和 npm，在仓库根目录打开 PowerShell。
 
 ```powershell
 npm ci
