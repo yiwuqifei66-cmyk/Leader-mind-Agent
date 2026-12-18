@@ -15,7 +15,7 @@ test('PG run passes cancellation to an in-flight model', async () => {
       started.resolve()
       await new Promise<void>(resolve => { release = resolve; signal.addEventListener('abort', () => resolve(), { once: true }) })
       signal.throwIfAborted()
-      return {}
+      throw new Error('mock released')
     },
   } }])
   const store = {
@@ -51,6 +51,17 @@ import { validatePgTestUrl } from '../src/postgres/migration-cli.js'
 import { createPostgresPilot } from '../src/postgres/pilot-app.js'
 
 const url = process.env.WORKBENCH_PG_TEST_URL
+
+async function waitForModel(started: Promise<AbortSignal>) {
+  const timeout = Promise.withResolvers<never>()
+  const timer = setTimeout(() => timeout.reject(new Error('model did not start')), 5000)
+  try {
+    return await Promise.race([started, timeout.promise])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 test('PG delete commits before aborting the owned conversation model', { skip: !url }, async () => {
   const client = new pg.Client({ connectionString: validatePgTestUrl(url!) })
   const schema = 'leader_test_cancel_' + randomUUID().replaceAll('-', '')
@@ -58,14 +69,17 @@ test('PG delete commits before aborting the owned conversation model', { skip: !
   const fixture = createApp({ db, wikiEnabled: true, wikiMaintenanceEnabled: false })
   let app: Awaited<ReturnType<typeof createPostgresPilot>> | undefined
   let migrated = false
-  let release: (() => void) | undefined
-  const started = Promise.withResolvers<AbortSignal>()
+  const releases: (() => void)[] = []
+  let started = Promise.withResolvers<AbortSignal>()
   const models = new ModelCatalog([{ id: 'mock', label: 'mock', client: {
     async generate(_request, signal) {
       started.resolve(signal)
-      await new Promise<void>(resolve => { release = resolve; signal.addEventListener('abort', () => resolve(), { once: true }) })
+      await new Promise<void>(resolve => {
+        releases.push(resolve)
+        signal.addEventListener('abort', () => resolve(), { once: true })
+      })
       signal.throwIfAborted()
-      return {}
+      throw new Error('mock released')
     },
   } }])
   try {
@@ -74,7 +88,9 @@ test('PG delete commits before aborting the owned conversation model', { skip: !
     const other = await auth.register('cancel_other', 'ExamplePwd123', false, undefined, undefined)
     const owner = auth.current(user.token)!.ownerId
     const id = randomUUID()
+    const sibling = randomUUID()
     new WorkbenchStore(db).createConversation(owner, id)
+    new WorkbenchStore(db).createConversation(owner, sibling)
     await client.connect()
     await migrateSqliteToPostgres(db, client, schema, { apply: true, withSearch: true })
     migrated = true
@@ -82,16 +98,35 @@ test('PG delete commits before aborting the owned conversation model', { skip: !
     const cookies = { [accountCookie]: user.token }
     assert.equal((await app.inject({ method: 'POST', url: `/api/conversations/${id}/messages`, cookies,
       payload: { requestId: randomUUID(), question: '如何提升团队协作效率？', modelId: 'mock' } })).statusCode, 202)
-    const signal = await Promise.race([started.promise, new Promise<never>((_, reject) => {
-      const timer = setTimeout(() => reject(new Error('model did not start')), 5000); timer.unref()
-    })])
+    const signal = await waitForModel(started.promise)
     assert.equal((await app.inject({ method: 'DELETE', url: `/api/conversations/${id}`, cookies: { [accountCookie]: other.token } })).statusCode, 404)
     assert.equal(signal.aborted, false)
+    await client.query(`CREATE FUNCTION "${schema}".block_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic delete failure'; END; $$`)
+    await client.query(`CREATE TRIGGER block_delete BEFORE DELETE ON "${schema}".conversations FOR EACH ROW EXECUTE FUNCTION "${schema}".block_delete()`)
+    assert.equal((await app.inject({ method: 'DELETE', url: `/api/conversations/${id}`, cookies })).statusCode, 500)
+    assert.equal(signal.aborted, false)
+    assert.equal((await client.query(`SELECT count(*) FROM "${schema}".runs WHERE conversation_id=$1`, [id])).rows[0].count, '1')
+    await client.query(`DROP TRIGGER block_delete ON "${schema}".conversations`)
+    started = Promise.withResolvers<AbortSignal>()
+    assert.equal((await app.inject({ method: 'POST', url: `/api/conversations/${sibling}/messages`, cookies,
+      payload: { requestId: randomUUID(), question: '如何提升团队协作效率？', modelId: 'mock' } })).statusCode, 202)
+    const siblingSignal = await waitForModel(started.promise)
     assert.equal((await app.inject({ method: 'DELETE', url: `/api/conversations/${id}`, cookies })).statusCode, 200)
     assert.equal(signal.aborted, true)
+    assert.equal(siblingSignal.aborted, false)
     assert.equal((await app.inject({ method: 'GET', url: `/api/conversations/${id}`, cookies })).statusCode, 404)
+    assert.equal((await app.inject({ method: 'DELETE', url: `/api/conversations/${id}`, cookies })).statusCode, 404)
+    assert.equal(siblingSignal.aborted, false)
+    assert.equal((await app.inject({ method: 'DELETE', url: `/api/conversations/${sibling}`, cookies })).statusCode, 200)
+    assert.equal(siblingSignal.aborted, true)
+    await app.close()
+    app = undefined
+    for (const table of ['runs', 'messages', 'conversations']) {
+      assert.equal((await client.query(`SELECT count(*) FROM "${schema}"."${table}"`)).rows[0].count, '0')
+    }
+    assert.equal((await client.query(`SELECT count(*) FROM "${schema}".run_references`)).rows[0].count, '0')
   } finally {
-    release?.()
+    releases.forEach(release => release())
     await app?.close()
     if (migrated) await client.query(`DROP SCHEMA "${schema}" CASCADE`)
     await client.end()
