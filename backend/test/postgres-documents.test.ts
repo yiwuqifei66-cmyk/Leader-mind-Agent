@@ -128,7 +128,7 @@ test('PG documents enforce account visibility, current versions, download owners
         const { documentId, version, passageId } = answer.citations[0]
         const path = documentId + '/preview?' + new URLSearchParams({ version, passageId })
         assert.equal((await get(path, leader.token)).statusCode, 404)
-        return { read, answer, preview: (await get(path)).json() }
+        return { read, answer, preview: (await get(path)).json(), path, id }
       }
       const personalCard = await requestFile('请下载《notes.md》文件')
       assert.equal(personalCard.answer.files[0].documentId, file.id)
@@ -186,6 +186,20 @@ test('PG documents enforce account visibility, current versions, download owners
       const toDiscard = (await extract(teacher.token)).json()
       assert.equal((await write('DELETE', 'scripts/drafts/' + toDiscard.id, teacher.token)).statusCode, 200)
       assert.deepEqual((await get('scripts/drafts')).json().drafts, [])
+      await client.query("UPDATE knowledge_documents SET active=0 WHERE document_id='handbook-source'")
+      assert.equal((await handbook.read()).statusCode, 409)
+      const old = (await get(handbook.path)).json()
+      assert.equal(old.isCurrent, false)
+      assert.equal(old.canonical, undefined)
+      assert.equal((await get(handbook.path, leader.token)).statusCode, 404)
+      const history = await app.inject({ method: 'GET', url: '/api/conversations/' + handbook.id,
+        cookies: { [accountCookie]: teacher.token } })
+      const archived = history.json().exchanges[0].run.answer
+      assert.match(archived.notices[0], /已换版/)
+      assert.equal(archived.files, undefined)
+      assert.equal(archived.citations[0].downloadable, undefined)
+      await client.query("UPDATE knowledge_documents SET withdrawn=1 WHERE document_id='handbook-source'")
+      assert.equal((await get(handbook.path)).statusCode, 409)
       await personal.removeUpload(owner, file.id)
       assert.ok([404, 409].includes((await personalCard.read()).statusCode))
       assert.equal((await get(file.id + '/download')).statusCode, 404)

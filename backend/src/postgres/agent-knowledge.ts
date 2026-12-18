@@ -121,7 +121,7 @@ export class AgentKnowledge {
     return [...files.values()].filter(file => file.visibility === 'personal' || file.source === 'attachment' || !links.has(file.documentId))
   }
 
-  async visibleRun(owner: string, run: Run): Promise<Run> {
+  async visibleRun(owner: string, run: Run, retired = new Set<string>()): Promise<Run> {
     if (!run.answer?.citations.length) return run
     const { files: wanted, citations, ...body } = run.answer
     const { files, links } = await this.resources(owner, citations.map(c => c.documentId))
@@ -129,6 +129,7 @@ export class AgentKnowledge {
     const current = citations.map((original): Citation => {
       const { documentId, version, passageId, title, section, status, category, visibility, highlights } = original
       const citation: Citation = { documentId, version, passageId, title, section, status, category, visibility, highlights }
+      if (retired.has(documentId)) return citation
       const file = files.get(documentId)
       if (file) {
         allowed.add(documentId)

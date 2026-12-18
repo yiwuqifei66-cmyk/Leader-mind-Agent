@@ -222,11 +222,16 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       };
     });
 
-    async function verifiedRun(owner: string, id: string) {
+    async function verifiedRun(owner: string, id: string, history = false) {
       const run = await workbench.ownedRun(owner, id);
+      const retired = new Set<string>();
       if (run.answer) {
         for (const citation of run.answer.citations) {
-          await store.evidence.preview(owner, run.id, citation);
+          const display = await store.evidence.displayReference(owner, run.id, citation, history);
+          if (!display.isCurrent) retired.add(citation.documentId);
+        }
+        if (retired.size) {
+          run.answer.notices = ['本次历史回答引用了已换版的待核样例，仅供回看。办理前请重新核实。', ...(run.answer.notices ?? [])];
         }
       }
       if (run.answer?.usedMemories) {
@@ -236,7 +241,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
         }
         run.answer.usedMemories = valid.length ? valid : undefined;
       }
-      return store.knowledge.visibleRun(owner, run);
+      return store.knowledge.visibleRun(owner, run, retired);
     }
 
     async function visibleHistory(owner: string, history: ConversationHistory) {
@@ -262,7 +267,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
             ...(attachment ? { attachment } : {}),
             id: item.messageId,
             question: item.question,
-            run: item.latestRun.answer || run.status === 'failed' ? await verifiedRun(owner, run.id) : run,
+            run: item.latestRun.answer || run.status === 'failed' ? await verifiedRun(owner, run.id, true) : run,
           });
         } catch (error) {
           if (!(error instanceof RequestError && [404, 409].includes(error.statusCode))) throw error;
@@ -360,12 +365,12 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       const key = { documentId: inputText(request.params.id, 200), version: inputText(query.version, 200),
         passageId: inputText(query.passageId, 200) };
       const runId = await workbench.latestPublishedRun(owner, key);
-      const preview = await store.evidence.preview(owner, runId, key);
-      const linked = preview.visibility === 'personal' || preview.category === 'leader_script'
+      const { passage: preview, isCurrent } = await store.evidence.displayReference(owner, runId, key, true);
+      const linked = !isCurrent || preview.visibility === 'personal' || preview.category === 'leader_script'
         ? undefined : await canonical.preview(key.documentId, preview.section);
       return {
         ...preview,
-        isCurrent: true,
+        isCurrent,
         scope: preview.scope ?? { campus: { kind: 'unknown' }, format: 'unknown' },
         ...(linked ? { canonical: linked } : {}),
       };

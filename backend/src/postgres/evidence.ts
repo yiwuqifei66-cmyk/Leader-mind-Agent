@@ -233,7 +233,13 @@ export class PostgresEvidenceStore {
     })
   }
 
-  preview(ownerId: string, runId: string, key: PassageKey): Promise<KnowledgePassage> {
+  async preview(ownerId: string, runId: string, key: PassageKey): Promise<KnowledgePassage> {
+    return (await this.displayReference(ownerId, runId, key, false)).passage
+  }
+
+  // Only the history view may read an older non-withdrawn public sample.
+  // Publishing, context loading, quotes and live runs always require the current version.
+  displayReference(ownerId: string, runId: string, key: PassageKey, includeHistory: boolean) {
     return this.withRun(ownerId, runId, 'preview', async (client, run, context) => {
       const published = await client.query(
         `SELECT 1 FROM run_references WHERE run_id = $1 AND document_id = $2
@@ -243,7 +249,25 @@ export class PostgresEvidenceStore {
       if (!published.rowCount) throw notFound()
       const answer: Answer | undefined = run.answer ? JSON.parse(run.answer) : undefined
       const expected = answer?.citations.find(c => c.documentId === key.documentId && c.version === key.version && c.passageId === key.passageId)
-      return this.readReference(client, ownerId, context, key, expected)
+      if (includeHistory && expected?.status === 'sample' && expected.visibility !== 'personal' &&
+          expected.category !== 'leader_script' && !isLinkedKnowledgeId(key.documentId)) {
+        const retired = await client.query(`SELECT d.title,d.source,d.scope_json,p.section,p.text
+          FROM knowledge_documents d JOIN knowledge_passages p USING(document_id,version)
+          WHERE d.document_id=$1 AND d.version=$2 AND p.passage_id=$3
+            AND d.owner_session IS NULL AND d.category='policy' AND d.status='sample'
+            AND d.active=0 AND d.withdrawn=0 FOR SHARE OF d,p`,
+        [key.documentId, key.version, key.passageId])
+        const row = retired.rows[0]
+        if (row && row.title === expected.title && row.section === expected.section && isUsableKnowledgePassage(row.text)) {
+          const passage: KnowledgePassage = {
+            documentId: key.documentId, version: key.version, passageId: key.passageId, title: row.title,
+            section: row.section, text: row.text, source: row.source, status: 'sample', category: 'policy',
+            ...(row.scope_json ? { scope: decodeScope(row.scope_json) } : {}),
+          }
+          return { passage, isCurrent: false }
+        }
+      }
+      return { passage: await this.readReference(client, ownerId, context, key, expected), isCurrent: true }
     })
   }
 
