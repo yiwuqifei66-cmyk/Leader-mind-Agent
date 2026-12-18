@@ -68,4 +68,4 @@ npm run db:pg:archive -- restore $target "$folder/full.json" "$folder/rehearsal-
 
 ### 首次切换的复现条件
 
-[切换脚本](../scripts/cutover-postgres-local.mjs)只用于目标尚未启用、已准备好本机独立 PostgreSQL 17 实例的工作区。当前工作区已切换，无需重跑。`prepare` 生成独立随机架构、一致性副本、全量备份和恢复验证。`activate <批次编号>` 要求旧服务已停、任务清空并再次通过数据核对。已启用的工作区会拒绝这两步。前期演练过程及独立测试库设置见[演练记录](POSTGRESQL_REHEARSAL.md)。
+[切换脚本](../scripts/cutover-postgres-local.mjs)只用于目标尚未启用、已准备好本机独立 PostgreSQL 17 实例的工作区。当前工作区已切换，无需重跑。`prepare` 生成独立随机架构、一致性副本、全量备份和恢复验证。`activate <批次编号>` 要求旧服务已停、任务清空并再次通过数据核对。已启用的工作区会拒绝这两步。前期演练过程及独立测试库设置见[演练记录](archive/POSTGRESQL_REHEARSAL.md)。

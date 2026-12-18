@@ -170,7 +170,7 @@ npm test
 
 ## 生产部署（Docker 单容器 + Nginx HTTPS）
 
-生产环境由后端 Fastify 同源托管构建后的 `frontend/dist`（免生产 Vite 代理与 CORS），使用 `node:24-slim` 多阶段镜像与宿主机持久化目录，零干扰服务器上其他服务。给非开发老师的访问说明见 [老师试用说明](TRIAL_ACCESS.md)。
+生产环境由后端 Fastify 同源托管构建后的 `frontend/dist`（免生产 Vite 代理与 CORS），使用 `node:24-slim` 多阶段镜像与宿主机持久化目录，零干扰服务器上其他服务。给非开发老师的访问说明见 [老师试用说明](ops/TRIAL_ACCESS.md)。
 
 ### 1. 关键环境变量
 
@@ -221,5 +221,5 @@ docker exec leader-workbench node backend/dist/attach-knowledge-file.js <documen
 
 - **更新代码**：同步最新仓库代码到 `/opt/leader-workbench/app` 后执行 `docker compose up -d --build`（宿主机 `/opt/leader-workbench/data` 数据不丢）。
 - **备份数据库**：先停止容器或低峰期复制 `/opt/leader-workbench/data/workbench.sqlite*`；恢复时放回文件并 `docker restart leader-workbench`。
-- **云端数据查询、反馈导出与热备脚本**：详见 [云端数据库访问与导出手册](CLOUD_DATA_ACCESS.md)。
-- **云服务器配置查看、体检与日常运维**：详见 [云服务器配置查看与运维手册](CLOUD_SERVER_MANUAL.md)。
+- **云端数据查询、反馈导出与热备脚本**：详见 [云端数据库访问与导出手册](ops/CLOUD_DATA_ACCESS.md)。
+- **云服务器配置查看、体检与日常运维**：详见 [云服务器配置查看与运维手册](ops/CLOUD_SERVER_MANUAL.md)。

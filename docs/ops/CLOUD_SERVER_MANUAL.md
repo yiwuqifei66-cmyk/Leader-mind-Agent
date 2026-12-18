@@ -140,5 +140,5 @@ systemctl status docker --no-pager   # 查看 Docker 引擎状态
 ## 六、相关手册索引
 
 - 查询/导出线上数据库（试用反馈、对话记录、SQLite 安全热备与预留 PostgreSQL 17）：见 [云端数据库访问与导出手册](CLOUD_DATA_ACCESS.md)
-- 本地开发、模型配置、知识导入与部署流程：见 [运行手册](RUNBOOK.md)
+- 本地开发、模型配置、知识导入与部署流程：见 [运行手册](../RUNBOOK.md)
 - 发给非开发老师的使用说明：见 [老师试用说明](TRIAL_ACCESS.md)

@@ -1,10 +1,10 @@
 # PostgreSQL 本机迁移演练记录
 
-**2026-12-18 更新**　工作台 3001 已使用 PostgreSQL 17。请先看[本机切换验收和恢复说明](POSTGRESQL_ACCEPTANCE.md)。以下是按阶段保留的演练记录，所述旧库状态与待办仅适用于记录当时。
+**2026-12-18 更新**　工作台 3001 已使用 PostgreSQL 17。请先看[本机切换验收和恢复说明](../POSTGRESQL_ACCEPTANCE.md)。以下是按阶段保留的演练记录，所述旧库状态与待办仅适用于记录当时。
 
 2026-12-17 · **本机副本迁移通过。工作台主服务继续使用 SQLite。**
 
-本轮确认可以把当前数据搬到 PostgreSQL 17，保留账号归属、历史数据、原文与 Wiki 的联系。已验证主服务本机启动和部分业务接口。正式切换仍需完成下方三组验收。范围以[六层设计](POSTGRESQL_MIGRATION.md)为准。
+本轮确认可以把当前数据搬到 PostgreSQL 17，保留账号归属、历史数据、原文与 Wiki 的联系。已验证主服务本机启动和部分业务接口。正式切换仍需完成下方三组验收。范围以[六层设计](../POSTGRESQL_MIGRATION.md)为准。
 
 ## 本机副本核对
 
@@ -30,7 +30,7 @@
 
 ## 主服务第二轮验收
 
-- 实际启动 [server.ts](../backend/src/server.ts) 子进程，通过本机 HTTP 验证登录态、账号隔离、接收增量、断线重连、失败重试、登出关闭订阅。流测试用合成写入模拟独立执行器，重试使用项目本地问答规则。每 250 毫秒读取数据库变化，重连先发最新快照。正式制度回答通过校验后整体返回。
+- 实际启动 [server.ts](../../backend/src/server.ts) 子进程，通过本机 HTTP 验证登录态、账号隔离、接收增量、断线重连、失败重试、登出关闭订阅。流测试用合成写入模拟独立执行器，重试使用项目本地问答规则。每 250 毫秒读取数据库变化，重连先发最新快照。正式制度回答通过校验后整体返回。
 - 进程内接口验证线上报价后追问线下价格，原文换版时阻断过期引用。验证文本附件上传、绑定、读取和历史展示，另测过期、配额、跨账号访问及并发重复重试。没有调用外部模型，也没有对真实老师端页面做浏览器验收。
 - Grok CLI 跑通类型检查、构建、后端 408 项及前端 19 项，均无跳过。构建仍有两条 lucide-react 警告。前一轮副本数据核对结果独立保留。
 - 联调时需已准备好带索引的独立架构和合成账号。仅在独立 PowerShell 会话中设置 WORKBENCH_STORAGE 为 postgres-rehearsal、WORKBENCH_PG_SCHEMA 为对应架构，保留下文测试连接配置，使用 `node --import tsx backend/src/server.ts`。只允许 127.0.0.1:56548，禁止代理和生产配置。关闭进程后不再提供演练服务。
@@ -39,10 +39,10 @@
 
 **Grok CLI 已完成类型检查、构建、后端 422/422 和前端 19/19，未跳过测试。** 以下验证使用本机 PostgreSQL 17、合成资料与合成审核模型。没有发布真实 Wiki 页面或调用外部业务模型。没有对老师端做浏览器操作验收。
 
-- [原导入命令](../backend/src/import-knowledge.ts)支持同一事务批量导入已审核、脱敏、适用范围明确的制度。相同版本与内容跳过，版本冲突整批回滚。拒绝将待核样例覆盖为正式制度。提交后重建完成的索引可立即检索，通知仅含目标架构名。
-- [贯通测试](../backend/test/postgres-flow.test.ts)从主应用入口验证导入、通知、自动复核、换版、历史、撤回。普通账号无审批权限。审核员可以查看草稿引用、编辑、批准、驳回，旧修订号和客户端修改引用均不能覆盖现有依据。没有恢复每周整理任务。
-- [审核实现](../backend/src/postgres/wiki-review.ts)使用临时内存 SQLite 复用既有规则，业务结果只写 PostgreSQL。无模型、样例或冲突时不自动发布。自动审核异常问题与人工草稿分别展示，并非每个异常都生成草稿。
-- [个人资料](../backend/src/postgres/document-routes.ts)验证归属、版本、下载和删除。[记忆提炼](../backend/src/postgres/memory-jobs.ts)使用本地规则，测试去重、临时会话隔离、引用验证、失败重试、停止与恢复。进程意外退出后，超时任务可在下一次唤醒时重新领取。
+- [原导入命令](../../backend/src/import-knowledge.ts)支持同一事务批量导入已审核、脱敏、适用范围明确的制度。相同版本与内容跳过，版本冲突整批回滚。拒绝将待核样例覆盖为正式制度。提交后重建完成的索引可立即检索，通知仅含目标架构名。
+- [贯通测试](../../backend/test/postgres-flow.test.ts)从主应用入口验证导入、通知、自动复核、换版、历史、撤回。普通账号无审批权限。审核员可以查看草稿引用、编辑、批准、驳回，旧修订号和客户端修改引用均不能覆盖现有依据。没有恢复每周整理任务。
+- [审核实现](../../backend/src/postgres/wiki-review.ts)使用临时内存 SQLite 复用既有规则，业务结果只写 PostgreSQL。无模型、样例或冲突时不自动发布。自动审核异常问题与人工草稿分别展示，并非每个异常都生成草稿。
+- [个人资料](../../backend/src/postgres/document-routes.ts)验证归属、版本、下载和删除。[记忆提炼](../../backend/src/postgres/memory-jobs.ts)使用本地规则，测试去重、临时会话隔离、引用验证、失败重试、停止与恢复。进程意外退出后，超时任务可在下一次唤醒时重新领取。
 - 本机启动复用已构建的前端。使用独立非生产配置，明确设置 WORKBENCH_WIKI_ENABLED 与 WORKBENCH_WIKI_AUTO_REVIEW 为 true 才启用导入通知复核。WORKBENCH_WIKI_REVIEWER_IDS 使用既有审核员账号 ID。当前 PostgreSQL 启动分支不加载外部模型，只有集成测试注入合成模型。开发者在与服务相同的目标配置下执行 `npm run knowledge:import -- <文件路径>`。不得把真实待核资料当作已审核制度导入。
 
 ## 正式切换前还要做什么
@@ -73,6 +73,6 @@ npm run db:pg:migrate -- --source $copy --schema $schema --verify --with-search
 
 ## 排错入口
 
-- [数据库入口](../backend/src/database.ts)读取 WORKBENCH_STORAGE。默认 sqlite。postgres-rehearsal 配合 WORKBENCH_PG_SCHEMA 接通已适配的维护命令和本机服务。未适配的命令会停止，防止误写原库。
-- [迁移](../backend/src/postgres/migration.ts)和[副本验收](../backend/src/postgres/rehearsal.ts)中，migrationVerified 表示数据与约束通过复核，queuesMatch 表示任务状态计数相同。优先排查缺表、未知表和版本不符。
-- [演练接口](../backend/src/postgres/pilot-app.ts)经[连接池](../backend/src/postgres/connection.ts)调用[检索](../backend/src/postgres/search.ts)或[报价和引用核对](../backend/src/postgres/evidence.ts)。遇到过期引用，先查原文版本、审核状态及适用范围。
+- [数据库入口](../../backend/src/database.ts)读取 WORKBENCH_STORAGE。默认 sqlite。postgres-rehearsal 配合 WORKBENCH_PG_SCHEMA 接通已适配的维护命令和本机服务。未适配的命令会停止，防止误写原库。
+- [迁移](../../backend/src/postgres/migration.ts)和[副本验收](../../backend/src/postgres/rehearsal.ts)中，migrationVerified 表示数据与约束通过复核，queuesMatch 表示任务状态计数相同。优先排查缺表、未知表和版本不符。
+- [演练接口](../../backend/src/postgres/pilot-app.ts)经[连接池](../../backend/src/postgres/connection.ts)调用[检索](../../backend/src/postgres/search.ts)或[报价和引用核对](../../backend/src/postgres/evidence.ts)。遇到过期引用，先查原文版本、审核状态及适用范围。

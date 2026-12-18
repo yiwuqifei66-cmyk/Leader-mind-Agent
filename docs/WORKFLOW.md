@@ -83,7 +83,7 @@ docs/workflows/YYYY-MM-DD-<切片短名>/
 └── 05-test-report.md       # Grok：实测输出与核对结论
 ```
 
-`docs/workflows/` 已加入 `.gitignore`，不污染 Git 提交历史；最终结论沉淀至 `docs/` 黄金四件套。
+`docs/workflows/` 由 Git 忽略。最终结论写入项目概览、架构地图、共识日志与项目进度。已结束的任务可按原目录名保存为本机 ZIP，逐文件核对内容后再回收展开目录。回查时将压缩包解压到 `docs/workflows/`，包内已包含日期目录。
 
 ### 2. 本机 Codex CLI 与模型配置约定
 - 默认使用本机最新 `codex`（当前 PATH 中已验证 `codex-cli 0.177.4` 可正常调用 `gpt-6.3-astra`），日常调用直接沿用 `~/.codex/config.toml` 的默认模型与推理强度，不硬编码旧路径或旧型号；特殊场景再通过 CLI 参数临时覆盖。
