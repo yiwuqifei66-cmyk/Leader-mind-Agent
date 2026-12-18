@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import type { Client } from 'pg';
 
-export const SCHEMA_NAME_PATTERN = /^leader_test_[a-z0-9_]{1,40}$/;
+import { profile } from './profile.js';
+
+export const SCHEMA_NAME_PATTERN = profile.pattern;
 export const IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
-export const REQUIRED_PG_DATABASE = 'leader_pg_test';
+export const REQUIRED_PG_DATABASE = profile.database;
 export const REQUIRED_PG_MAJOR = 17;
 
 export const APPROVED_TABLES: ReadonlySet<string> = new Set([
@@ -261,7 +263,7 @@ export function validateSchemaName(schema: string): string {
   if (!SCHEMA_NAME_PATTERN.test(schema)) {
     throw new MigrationError(
       'INVALID_SCHEMA',
-      'Target schema name must match /^leader_test_[a-z0-9_]{1,40}$/.',
+      'Target schema name must match ' + SCHEMA_NAME_PATTERN.source,
     );
   }
   return schema;

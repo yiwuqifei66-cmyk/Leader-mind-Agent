@@ -3,7 +3,9 @@ import type { Pool, PoolClient } from 'pg';
 import { RequestError, type AttachmentInfo, type AttachmentMediaType } from '../contracts.js';
 import type { ConversationSummary, FeedbackItem, PassageKey, Run } from '../contracts.js';
 
-const SCHEMA_PATTERN = /^leader_test_[a-z0-9_]{1,40}$/;
+import { profile } from './profile.js';
+
+const SCHEMA_PATTERN = profile.pattern;
 
 export type WorkbenchErrorCode =
   | 'INVALID_SCHEMA'

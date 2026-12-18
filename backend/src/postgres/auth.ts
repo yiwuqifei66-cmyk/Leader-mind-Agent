@@ -1,3 +1,4 @@
+import { profile } from './profile.js'
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { accountSessionSeconds, sessionDigest } from '../account-auth.js'
@@ -5,7 +6,7 @@ import { RequestError, type AccountRole, type AccountUser } from '../contracts.j
 
 const tokenPattern = /^[\w-]{43}$/
 const usernamePattern = /^[a-z0-9][a-z0-9._-]{2,31}$/
-const schemaPattern = /^leader_test_[a-z0-9_]{1,40}$/
+const schemaPattern = profile.pattern
 const attemptWindow = 60_000
 const dummySalt = randomBytes(16).toString('hex')
 const dummyHash = Buffer.alloc(64)

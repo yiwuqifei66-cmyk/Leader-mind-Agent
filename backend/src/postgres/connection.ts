@@ -1,3 +1,4 @@
+import { connectionUrl, profile } from './profile.js'
 import pg from 'pg';
 import type { ModelClient } from '../agent/model-client.js';
 import { extractPersonalMemory } from '../agent/memory-extraction.js';
@@ -13,10 +14,10 @@ import { PostgresWorkbench } from './workbench.js';
 import { PostgresPersonalStore } from './personal.js';
 import { PostgresEvidenceStore } from './evidence.js';
 
-const REHEARSAL_SCHEMA_PATTERN = /^leader_test_[a-z0-9_]{1,40}$/;
+const REHEARSAL_SCHEMA_PATTERN = profile.pattern;
 const EXPECTED_HOST = '127.0.0.1';
-const EXPECTED_PORT = '56547';
-const EXPECTED_DATABASE = 'leader_pg_test';
+const EXPECTED_PORT = String(profile.port);
+const EXPECTED_DATABASE = profile.database;
 const EXPECTED_PG_MAJOR = 17;
 const POOL_MAX_CONNECTIONS = 6;
 const POOL_CONNECTION_TIMEOUT_MS = 5_000;
@@ -75,7 +76,7 @@ function resolveRehearsalConnectionString(): string {
     throw new Error('PostgreSQL rehearsal connection is disallowed when NODE_ENV=production.');
   }
 
-  const connectionString = validatePgTestUrl(process.env.WORKBENCH_PG_TEST_URL);
+  const connectionString = validatePgTestUrl(connectionUrl(process.env));
   let parsed: URL;
   try {
     parsed = new URL(connectionString);
@@ -207,7 +208,7 @@ export async function openPostgresRehearsal(schema: string, reviewModel?: ModelC
     const workbench = new PostgresWorkbench(pool, schema);
 
     const memoryJobs = new PostgresMemoryJobs(pool, schema, input => extractPersonalMemory(input));
-    const wiki = new PostgresWikiReview(pool, schema, reviewModel);
+    const wiki = new PostgresWikiReview(pool, schema, reviewModel, { pinned: process.env.WORKBENCH_WIKI_CONFIRMED_SHA256 });
     let listener: pg.Client | undefined;
     let stopping = false;
     let reconnect: NodeJS.Timeout | undefined;

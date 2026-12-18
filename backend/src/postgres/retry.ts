@@ -1,3 +1,4 @@
+import { targetSql } from './profile.js'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { RequestError } from '../contracts.js'
@@ -19,9 +20,7 @@ export async function retryFailed(pool: Pool, schema: string, owner: string, run
     await client.query('BEGIN')
     await client.query(`SET LOCAL search_path TO "${schema}"`)
     const check = await client.query(
-      `SELECT 1 WHERE current_schema() = $1 AND current_database() = 'leader_pg_test'
-        AND host(inet_server_addr()) = '127.0.0.1' AND inet_server_port() = 56547
-        AND current_setting('server_version_num')::int / 10000 = 17`, [schema],
+      `SELECT 1 WHERE current_schema() = $1 AND ${targetSql}`, [schema],
     )
     if (!check.rowCount) throw new Error('Invalid PostgreSQL rehearsal target')
 

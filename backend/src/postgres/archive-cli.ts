@@ -1,3 +1,4 @@
+import { connectionUrl, profile } from './profile.js'
 import { DatabaseSync } from 'node:sqlite'
 import pg from 'pg'
 import { backupChanges, backupWorkbench, restoreWorkbench } from './archive.js'
@@ -5,8 +6,8 @@ import { validatePgTestUrl } from './migration-cli.js'
 
 async function run(args: string[]) {
   const [action, schema, base, extra, delta] = args
-  const connectionString = validatePgTestUrl(process.env.WORKBENCH_PG_TEST_URL)
-  if (new URL(connectionString).host !== '127.0.0.1:56547') throw new Error('Invalid database')
+  const connectionString = validatePgTestUrl(connectionUrl(process.env))
+  if (new URL(connectionString).host !== '127.0.0.1:' + profile.port) throw new Error('Invalid database')
   if (!schema || !base) throw new Error('Expected schema and archive path')
   const client = new pg.Client({ connectionString })
   try {

@@ -1,3 +1,4 @@
+import { connectionUrl, profile } from './profile.js'
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -211,9 +212,9 @@ export async function runMigrationCli(
 ): Promise<number> {
   // Validate everything BEFORE opening SQLite or connecting to PostgreSQL
   const parsedArgs = parseCliArgs(argv);
-  const pgUrl = validatePgTestUrl(env.WORKBENCH_PG_TEST_URL, env.NODE_ENV);
+  const pgUrl = validatePgTestUrl(connectionUrl(env), env.NODE_ENV);
   const target = new URL(pgUrl);
-  if (target.hostname !== '127.0.0.1' || target.port !== '56547') {
+  if (target.hostname !== '127.0.0.1' || target.port !== String(profile.port)) {
     throw new MigrationError('INVALID_PG_URL', 'Use the dedicated local PostgreSQL rehearsal service.');
   }
   const sourcePath = assertReadableSourceFile(parsedArgs.source);

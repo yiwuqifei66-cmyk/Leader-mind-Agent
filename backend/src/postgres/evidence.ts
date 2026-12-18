@@ -1,3 +1,4 @@
+import { targetSql } from './profile.js'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { prepareContext, type AgentContext } from '../agent/context.js'
@@ -42,9 +43,7 @@ export class PostgresEvidenceStore {
       await client.query('BEGIN')
       await client.query(`SET LOCAL search_path TO "${this.schema}"`)
       const check = await client.query(
-        `SELECT 1 WHERE current_schema() = $1 AND current_database() = 'leader_pg_test'
-          AND host(inet_server_addr()) = '127.0.0.1' AND inet_server_port() = 56547
-          AND current_setting('server_version_num')::int / 10000 = 17`, [this.schema],
+        `SELECT 1 WHERE current_schema() = $1 AND ${targetSql}`, [this.schema],
       )
       if (!check.rowCount) throw new Error('Invalid PostgreSQL rehearsal target')
       // A shared lock excludes a concurrent replaceRehearsalPolicy transaction.

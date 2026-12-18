@@ -1,3 +1,4 @@
+import { activeLocalSchema, pgProfile } from './postgres/profile.js'
 import { mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -22,8 +23,13 @@ export function writeTransaction<T>(db: DatabaseSync, write: () => T): T {
 }
 
 export function storageTarget(env: NodeJS.ProcessEnv = process.env) {
-  const driver = env.WORKBENCH_STORAGE ?? 'sqlite'
-  const schema = env.WORKBENCH_PG_SCHEMA
+  const active = activeLocalSchema(env)
+  const driver = env.WORKBENCH_STORAGE ?? (active ? 'postgres-local' : 'sqlite')
+  const schema = env.WORKBENCH_PG_SCHEMA ?? active
+  if (driver === 'postgres-local' && schema && pgProfile(env).local && pgProfile(env).pattern.test(schema)) {
+    if (active && active !== schema) throw new Error('工作库架构与本机切换记录不一致。')
+    return { driver, schema } as const
+  }
   if (driver === 'sqlite' && schema === undefined) return { driver } as const
   if (driver === 'postgres-rehearsal' && env.NODE_ENV !== 'production'
     && schema && /^leader_test_[a-z0-9_]{1,40}$/.test(schema)) {
@@ -35,7 +41,8 @@ export function storageTarget(env: NodeJS.ProcessEnv = process.env) {
 export function openDatabase(path?: string): DatabaseSync {
   // An explicit file is used for isolated fixtures and snapshots only. Never fall back
   // to the default workbench file when a command does not yet support PostgreSQL.
-  if (path === undefined && storageTarget().driver !== 'sqlite') {
+  if ((path === undefined && storageTarget().driver !== 'sqlite') ||
+      (path && resolve(workspaceRoot, path) === resolve(workspaceRoot, '.data/workbench.sqlite') && activeLocalSchema(process.env))) {
     throw new Error('此入口尚未接入 PostgreSQL 演练库，已停止，未写入 SQLite。')
   }
   path ??= process.env.WORKBENCH_DB_PATH || '.data/workbench.sqlite'

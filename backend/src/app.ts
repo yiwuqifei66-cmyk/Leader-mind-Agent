@@ -105,6 +105,7 @@ function authorizedAgent(header: string | undefined, token: string): boolean {
 
 type Result<T> = T | Promise<T>
 type CommonServices = {
+  health?(): Promise<boolean>
   owner(request: FastifyRequest): Result<string>
   models(): WorkbenchModelCatalog
   list(owner: string): Result<ConversationSummary[]>
@@ -122,7 +123,10 @@ type CommonServices = {
 
 export function registerWorkbenchRoutes(app: FastifyInstance, services: CommonServices) {
   const { owner: requireSession, memory, jobs } = services
-  app.get('/api/health', () => ({ ok: true }))
+  app.get('/api/health', async (_request, reply) => {
+    if (services.health && !await services.health()) return reply.code(503).send({ ok: false })
+    return { ok: true }
+  })
   app.get('/api/workbench/models', async request => {
     await requireSession(request)
     return services.models()
@@ -225,7 +229,7 @@ export async function createConfiguredApp(
   sqliteOptions: () => Promise<AppOptions>,
   review?: { autoReview: boolean; reviewModel?: ModelClient; models?: AppOptions['models']; teamKnowledge?: TeamKnowledge },
 ) {
-  if (target.driver === 'postgres-rehearsal') {
+  if (target.driver !== 'sqlite') {
     const { createPostgresPilot } = await import('./postgres/pilot-app.js')
     return createPostgresPilot(target.schema, { ...options, ...review })
   }

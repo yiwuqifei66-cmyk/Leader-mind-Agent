@@ -1,3 +1,4 @@
+import { targetSql } from './profile.js'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import type { Pool, PoolClient } from 'pg'
 import type { ModelClient } from '../agent/model-client.js'
@@ -122,7 +123,7 @@ export class PostgresWikiReview {
   private failure = ''
 
   constructor(private readonly pool: Pool, private readonly schema: string,
-    private readonly model?: ModelClient, private readonly options: { timeout?: number } = {}) {
+    private readonly model?: ModelClient, private readonly options: { timeout?: number; pinned?: string } = {}) {
     validateSchemaName(schema)
   }
 
@@ -134,9 +135,7 @@ export class PostgresWikiReview {
       await client.query(write ? 'BEGIN' : 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
       await client.query(`SET LOCAL search_path TO "${this.schema}"`)
       const check = await client.query(
-        `SELECT 1 WHERE current_schema() = $1 AND current_database() = 'leader_pg_test'
-          AND host(inet_server_addr()) = '127.0.0.1' AND inet_server_port() = 56547
-          AND current_setting('server_version_num')::int / 10000 = 17`, [this.schema],
+        `SELECT 1 WHERE current_schema() = $1 AND ${targetSql}`, [this.schema],
       )
       if (!check.rowCount) throw new Error('Invalid PostgreSQL rehearsal target')
       if (write) {

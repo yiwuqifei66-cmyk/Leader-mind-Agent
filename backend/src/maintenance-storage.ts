@@ -11,7 +11,7 @@ interface MaintenanceStore {
 // Both administrative commands must use the same explicitly selected target.
 export async function withMaintenanceStore<T>(task: (store: MaintenanceStore) => Promise<T>): Promise<T> {
   const target = storageTarget()
-  if (target.driver === 'postgres-rehearsal') {
+  if (target.driver !== 'sqlite') {
     const { openPostgresRehearsal } = await import('./postgres/connection.js')
     const store = await openPostgresRehearsal(target.schema)
     try {

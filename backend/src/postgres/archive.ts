@@ -1,3 +1,4 @@
+import { targetSql } from './profile.js'
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
@@ -49,9 +50,7 @@ async function guard(client: Client, schema: string) {
   if (process.env.NODE_ENV === 'production' || client.getTransactionStatus() !== 'I') {
     throw new Error('Archive requires a dedicated non-production connection')
   }
-  const result = await client.query(`SELECT 1 WHERE current_database()='leader_pg_test'
-    AND host(inet_server_addr())='127.0.0.1' AND inet_server_port()=56547
-    AND current_setting('server_version_num')::int / 10000=17`)
+  const result = await client.query(`SELECT 1 WHERE ${targetSql}`)
   if (!result.rowCount) throw new Error('Invalid archive target')
 }
 

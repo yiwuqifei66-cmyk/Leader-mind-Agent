@@ -1,3 +1,6 @@
+import { profile } from './profile.js';
+import { localAddress, rehearsalAddress } from './address.js';
+import { inspectPostgresJobs } from './jobs.js';
 import { registerScriptRoutes } from './script-routes.js';
 import Fastify, { type FastifyRequest, type InjectOptions } from 'fastify';
 import cookie from '@fastify/cookie';
@@ -67,6 +70,7 @@ export type PostgresAppOptions = Pick<AppOptions, 'wikiEnabled' | 'wikiReviewerI
 export async function createPostgresPilot(schema: string, options: PostgresAppOptions = {}) {
   const store = await openPostgresRehearsal(schema, options.reviewModel, options.teamKnowledge);
   const { auth: accounts, workbench, personal } = store;
+  let releaseLease: (() => void) | undefined;
   async function requireAccount(request: FastifyRequest) {
     const session = await accounts.current(request.cookies[accountCookie]);
     const expected = request.headers['x-workbench-account'];
@@ -82,9 +86,11 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     const app = Fastify({ logger: false });
     await app.register(cookie);
 
+    const address = profile.local ? localAddress(process.env) : rehearsalAddress(process.env);
     const pending = new Set<Promise<void>>();
     app.addHook('onClose', async () => {
       await Promise.allSettled([...pending]);
+      releaseLease?.();
       await store.close();
     });
 
@@ -94,7 +100,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     });
 
     app.addHook('onRequest', async (request) => {
-      if (request.raw.socket.localPort === 56548 && request.headers.host !== '127.0.0.1:56548') {
+      if (request.raw.socket.localPort === address.port && request.headers.host !== '127.0.0.1:' + address.port) {
         throw new RequestError(403, 'ORIGIN_FORBIDDEN', '请通过本机演练地址访问。');
       }
       if (request.method === 'GET' || request.method === 'HEAD') {
@@ -152,6 +158,10 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
             message: 'Invalid request body',
           },
         });
+      }
+      const code = isRecord(error) && typeof error.code === 'string' ? error.code : '';
+      if (/^(?:08|57P0[123]|53300|ECONN|ETIMEDOUT|EPIPE)/.test(code)) {
+        return reply.code(503).send({ error: { code: 'STORAGE_UNAVAILABLE', message: '数据库暂不可用，请稍后重试。' } });
       }
       return reply.code(500).send({
         error: {
@@ -270,6 +280,12 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     });
     const local = options.models ?? new ModelCatalog();
     registerWorkbenchRoutes(app, {
+      health: async () => {
+        try {
+          await store.pool.query(`SELECT 1 FROM "${schema}".sessions LIMIT 1`);
+          return true;
+        } catch { return false; }
+      },
       owner: requireOwner,
       models: () => ({ ...local.describe(), webSearchAvailable: false }),
       list: owner => workbench.listConversations(owner),
@@ -361,13 +377,28 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       if (hosting?.serve(request, reply)) return;
       return reply.code(404).send({ error: { code: 'NOT_FOUND', message: '找不到这条记录。' } });
     });
+    if (profile.local) {
+      // A session-level lock prevents a second server from interrupting a live run.
+      const lease = await store.pool.connect();
+      try {
+        const { rows } = await lease.query('SELECT pg_try_advisory_lock(hashtextextended($1, 1)) AS acquired', [schema]);
+        if (!rows[0]?.acquired) throw new Error('工作库已有服务在运行。');
+        await inspectPostgresJobs(lease, schema, { apply: true, writersPaused: true });
+      } catch (error) {
+        lease.release(true);
+        throw error;
+      }
+      lease.on('error', () => { void app.close(); });
+      releaseLease = () => lease.release(true);
+    }
     app.addHook('onListen', async () => { await store.memoryJobs.recover(); });
     if (autoReview) await store.watchImports();
     await app.ready();
 
     return {
       listen: (address: { host: string; port: number }) => {
-        if (address.host !== '127.0.0.1' || address.port !== 56548 || process.env.NODE_ENV === 'production') {
+        const expected = profile.local ? localAddress(process.env) : rehearsalAddress(process.env);
+        if (address.host !== expected.host || address.port !== expected.port || process.env.NODE_ENV === 'production') {
           throw new Error('Invalid rehearsal address');
         }
         return app.listen({ host: address.host, port: address.port });
@@ -376,6 +407,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       close: () => app.close(),
     };
   } catch (error) {
+    releaseLease?.();
     await store.close().catch(() => {});
     throw error;
   }

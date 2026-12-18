@@ -1,3 +1,4 @@
+import { targetSql } from './profile.js'
 import type { AccountSession } from './auth.js'
 import { workspaceTransaction } from './workbench-routes.js'
 import { createHash } from 'node:crypto'
@@ -96,9 +97,7 @@ export function registerDocumentRoutes(
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
       await client.query(`SET LOCAL search_path TO "${schema}", pg_temp`)
       const target = await client.query(
-        `SELECT 1 WHERE current_schema() = $1 AND current_database() = 'leader_pg_test'
-           AND host(inet_server_addr()) = '127.0.0.1' AND inet_server_port() = 56547
-           AND current_setting('server_version_num')::int / 10000 = 17`, [schema],
+        `SELECT 1 WHERE current_schema() = $1 AND ${targetSql}`, [schema],
       )
       if (!target.rowCount) throw new Error('Invalid document rehearsal target')
       const result = await work(client)

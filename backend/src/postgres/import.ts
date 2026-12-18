@@ -1,3 +1,4 @@
+import { targetSql } from './profile.js'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Client, PoolClient } from 'pg'
@@ -101,9 +102,7 @@ export async function importPolicies(client: Client | PoolClient, schema: string
   try {
     await client.query(`SET LOCAL search_path TO "${schema}", pg_temp`)
     const target = await client.query(
-      `SELECT 1 WHERE current_database() = 'leader_pg_test' AND current_schema() = $1
-       AND inet_server_port() = 56547 AND host(inet_server_addr()) = '127.0.0.1'
-       AND current_setting('server_version_num')::int / 10000 = 17`, [schema],
+      `SELECT 1 WHERE ${targetSql} AND current_schema() = $1`, [schema],
     )
     if (!target.rowCount) throw new PolicyImportError('演练库连接目标或版本不正确。')
     await client.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [schema])

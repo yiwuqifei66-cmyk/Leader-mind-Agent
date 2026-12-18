@@ -1,3 +1,4 @@
+import { profile } from './profile.js'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Client, PoolClient } from 'pg'
 import { REQUIRED_PG_DATABASE, REQUIRED_PG_MAJOR, validateSchemaName } from './migration.js'
@@ -122,7 +123,7 @@ export async function inspectPostgresJobs(client: PgClient, schema: string, opti
     const target = (await client.query(`
       SELECT current_database() AS db, host(inet_server_addr()) AS addr,
              inet_server_port() AS port, current_setting('server_version_num')::int AS version`)).rows[0]
-    if (target?.db !== REQUIRED_PG_DATABASE || target.addr !== '127.0.0.1' || target.port !== 56547
+    if (target?.db !== REQUIRED_PG_DATABASE || target.addr !== '127.0.0.1' || target.port !== profile.port
       || Math.floor(target.version / 10000) !== REQUIRED_PG_MAJOR) {
       throw new Error('Unexpected recovery rehearsal database')
     }

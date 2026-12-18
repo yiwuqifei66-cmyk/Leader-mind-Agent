@@ -1,3 +1,4 @@
+import { connectionUrl, profile } from './postgres/profile.js'
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,8 +23,8 @@ async function importRehearsal(paths: string[], schema: string) {
   const { validatePgTestUrl } = await import("./postgres/migration-cli.js");
   const { importPolicies, PolicyImportError } = await import("./postgres/import.js");
   try {
-    const connectionString = validatePgTestUrl(process.env.WORKBENCH_PG_TEST_URL);
-    if (new URL(connectionString).host !== "127.0.0.1:56547") {
+    const connectionString = validatePgTestUrl(connectionUrl(process.env));
+    if (new URL(connectionString).host !== "127.0.0.1:" + profile.port) {
       throw new PolicyImportError("仅允许连接本机专用 PostgreSQL 演练服务。");
     }
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -33,13 +34,13 @@ async function importRehearsal(paths: string[], schema: string) {
       await client.connect();
       const results = await importPolicies(client, schema, inputs);
       const imported = results.filter(result => result.imported).length;
-      console.log(`演练库已导入 ${imported} 份制度，跳过 ${results.length - imported} 份相同版本。`);
+      console.log(`PostgreSQL 库已导入 ${imported} 份制度，跳过 ${results.length - imported} 份相同版本。`);
     } finally {
       await client.end();
     }
   } catch (error) {
     if (error instanceof PolicyImportError) throw error;
-    throw new Error("演练库导入未能确认完成，请核对文件、连接和目标数据。");
+    throw new Error("PostgreSQL 库导入未能确认完成，请核对文件、连接和目标数据。");
   }
 }
 
@@ -47,8 +48,8 @@ async function main(args: string[]): Promise<void> {
   const paths = resolveInputs(args);
   const seed = args[0] === "--seed";
   const target = storageTarget();
-  if (target.driver === "postgres-rehearsal") {
-    if (seed) throw new Error("演练库禁止导入待核样例。");
+  if (target.driver !== "sqlite") {
+    if (seed) throw new Error("PostgreSQL 库禁止导入待核样例。");
     return importRehearsal(paths, target.schema);
   }
   const db = openDatabase();
