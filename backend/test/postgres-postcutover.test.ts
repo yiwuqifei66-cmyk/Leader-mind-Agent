@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { backupWorkbench, backupChanges, restoreWorkbench } from '../src/postgres/archive.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
@@ -24,6 +28,11 @@ test('post-cutover recovery preserves newly committed messages, attachments, and
     const pool = new pg.Pool({ connectionString, max: 4 })
     const db = openDatabase(':memory:')
     const fixture = createApp({ db, wikiEnabled: true, wikiMaintenanceEnabled: false })
+    const folder = mkdtempSync(join(tmpdir(), 'leader-recovery-'))
+    const full = join(folder, 'baseline.json')
+    const changes = join(folder, 'delta.json')
+    const restored = 'leader_test_ra_' + randomUUID().replaceAll('-', '')
+    let restoredOwned = false
     let sourceOwned = false
     let targetOwned = false
     const owner = randomUUID()
@@ -51,6 +60,12 @@ test('post-cutover recovery preserves newly committed messages, attachments, and
       sourceOwned = true
       const wb = new PostgresWorkbench(pool, source)
       const evidence = new PostgresEvidenceStore(pool, source)
+      const previous = await wb.createConversation(owner, '待修改标题')
+      const removed = await wb.createConversation(owner, '待删除')
+      const baseline = await backupWorkbench(client, source, full)
+      await assert.rejects(backupWorkbench(client, source, full), /EEXIST/)
+      await client.query(`UPDATE "${source}".conversations SET title=$1 WHERE id=$2`, ['修改成功', previous.id])
+      await client.query(`DELETE FROM "${source}".conversations WHERE id=$1`, [removed.id])
       const conversation = await wb.createConversation(owner, '合成恢复演练')
       const bytes = Buffer.from([0, 128, 255])
       const submission = await wb.submit(owner, conversation.id, randomUUID(), '保全附件', {
@@ -76,14 +91,34 @@ test('post-cutover recovery preserves newly committed messages, attachments, and
       await assert.rejects(copyPostgresRecovery(client, source, source), /must differ/)
       await assert.rejects(copyPostgresRecovery(client, target, source), /already exists/)
       await assert.rejects(copyPostgresRecovery(client, source, target), /already exists/)
+      const delta = await backupChanges(client, source, full, changes)
+      assert.ok(delta.inserted > 0 && delta.updated > 0 && delta.deleted > 0)
+      assert.notEqual(delta.sha256, baseline.sha256)
+      await client.query(`DROP SCHEMA "${source}" CASCADE`)
+      sourceOwned = false
+      const check = await restoreWorkbench(client, db, restored, full, changes)
+      restoredOwned = true
+      assert.equal(check.sha256, delta.sha256)
+      assert.ok(check.verified)
+      await assert.rejects(restoreWorkbench(client, db, restored, full, changes), /already exists/)
+      const independent = new PostgresWorkbench(pool, restored)
+      assert.equal((await independent.history(owner, previous.id)).conversation.title, '修改成功')
+      await assert.rejects(independent.history(owner, removed.id))
+      assert.deepEqual(await independent.history(owner, conversation.id), before)
+      assert.deepEqual(Buffer.from((await independent.download(owner, submission.attachmentId!)).bytes), bytes)
+      await assert.rejects(independent.download(other, submission.attachmentId!))
+      writeFileSync(changes, '{"data":{"version":1},"sha256":"broken"}')
+      await assert.rejects(restoreWorkbench(client, db, source, full, changes), /integrity/)
       const next = await recovered.submit(owner, conversation.id, randomUUID(), '恢复后续写')
       await recovered.append(owner, next.runId, next.sequence, '恢复成功')
       assert.equal((await recovered.history(owner, conversation.id)).items.length, before.items.length + 1)
-      assert.deepEqual(await wb.history(owner, conversation.id), before)
+      assert.deepEqual(await independent.history(owner, conversation.id), before)
       assert.equal(db.prepare('SELECT count(*) AS count FROM messages').get()?.count, 0)
     } finally {
       await fixture.close()
       await pool.end()
+      rmSync(folder, { recursive: true, force: true })
+      if (restoredOwned) await client.query(`DROP SCHEMA "${restored}" CASCADE`)
       if (targetOwned) await client.query(`DROP SCHEMA "${target}" CASCADE`)
       if (sourceOwned) await client.query(`DROP SCHEMA "${source}" CASCADE`)
       await client.end()

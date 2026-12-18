@@ -2260,6 +2260,45 @@ async function withSqliteReadSnapshot<T>(
   }
 }
 
+// Recovery uses the same allow-listed DDL as migration. No SQL from the
+// data archive is executed. The new schema stays invisible until verified.
+export async function restoreWorkbenchSchema(
+  template: DatabaseSync,
+  client: Client,
+  schema: string,
+  load: (table: string, identity: string) => Promise<void>,
+  verify: () => Promise<void>,
+) {
+  validateSchemaName(schema);
+  await assertPgGuard(client);
+  if (client.getTransactionStatus() !== 'I') throw new Error('Expected an idle connection');
+  const specs = inspectSqliteSchema(template);
+  await client.query('BEGIN');
+  try {
+    await client.query('SET LOCAL search_path = pg_catalog');
+    await client.query('SET LOCAL standard_conforming_strings = on');
+    await client.query(`CREATE SCHEMA ${quoteIdent(schema)}`);
+    for (const spec of specs) {
+      await client.query(buildCreateTableSql(schema, spec));
+      await load(spec.name, spec.identityColumn);
+    }
+    for (const spec of specs) {
+      for (const index of spec.indexes) await client.query(buildCreateIndexSql(schema, spec.name, index));
+    }
+    for (const spec of specs) {
+      for (const key of spec.foreignKeys) await client.query(buildAddForeignKeySql(schema, spec.name, key));
+    }
+    const { rebuildSearchIndexes } = await import('./search.js');
+    await client.query(`SET LOCAL search_path TO ${quoteIdent(schema)}, pg_temp`);
+    await rebuildSearchIndexes(client);
+    await verify();
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  }
+}
+
 export async function migrateSqliteToPostgres(
   source: DatabaseSync,
   client: Client,
