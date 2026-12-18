@@ -48,7 +48,10 @@ export function registerRunEvents(
           write(next.status === 'completed' ? 'final' : 'failed', next)
           return close()
         }
-        if (next.sequence !== previous.sequence) {
+        if (next.thinkingSequence !== previous.thinkingSequence || next.trace?.length !== previous.trace?.length) {
+          write('snapshot', next)
+          previous = next
+        } else if (next.sequence !== previous.sequence) {
           if (next.sequence === previous.sequence + 1 && next.text.startsWith(previous.text)) {
             write('delta', { sequence: next.sequence, text: next.text.slice(previous.text.length) })
           } else {

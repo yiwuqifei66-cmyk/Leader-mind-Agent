@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { RequestError, type AttachmentInfo, type AttachmentMediaType } from '../contracts.js';
-import type { ConversationSummary, FeedbackItem, PassageKey, Run } from '../contracts.js';
+import type { ConversationSummary, FeedbackItem, PassageKey, Run, RunTraceStep } from '../contracts.js';
 
 import { profile } from './profile.js';
 
@@ -78,6 +78,9 @@ export interface HistoryAttachmentSummary {
 }
 
 export interface HistoryRunRecord {
+  trace?: RunTraceStep[];
+  thinking?: string;
+  thinkingSequence?: number;
   modelId?: string;
   rowid: number;
   id: string;
@@ -155,7 +158,19 @@ interface CompletedRunRow {
   answer: string | null;
 }
 
-interface HistoryRow {
+interface ProgressRow {
+  thinking: string | null;
+  trace: string | null;
+}
+
+function progressFields(row: ProgressRow) {
+  return {
+    ...(row.trace ? { trace: JSON.parse(row.trace) as RunTraceStep[] } : {}),
+    ...(row.thinking ? { thinking: row.thinking, thinkingSequence: row.thinking.length } : {}),
+  };
+}
+
+interface HistoryRow extends ProgressRow {
   web_search: string | null;
   model_id: string | null;
   attachment_size: number | null;
@@ -633,13 +648,26 @@ export class PostgresWorkbench {
     });
   }
 
+  async saveProgress(ownerId: string, runId: string, sequence: number, trace: RunTraceStep[], thinking: string) {
+    return this.withTransaction(async client => {
+      const result = await client.query(
+        `UPDATE runs r SET trace=$4, thinking=$5 FROM conversations c
+         WHERE c.id=r.conversation_id AND c.session_id=$1 AND r.id=$2
+           AND r.sequence=$3 AND r.status='running'`,
+        [ownerId, runId, sequence, JSON.stringify(trace), thinking],
+      );
+      if (result.rowCount !== 1) throw new WorkbenchError('CONFLICT', 'Run no longer active');
+    });
+  }
+
   async ownedRun(ownerId: string, runId: string): Promise<Run> {
     return this.withTransaction(async client => {
-      const { rows } = await client.query<{
+      const { rows } = await client.query<ProgressRow & {
         id: string; conversation_id: string; message_id: string; status: string;
         sequence: string; text: string; answer: string | null; error: string | null; model_id: string | null;
       }>(
-        `SELECT r.id, r.conversation_id, r.message_id, r.status, r.sequence, r.text, r.answer, r.error, to_jsonb(m)->>'model_id' AS model_id
+        `SELECT r.id, r.conversation_id, r.message_id, r.status, r.sequence, r.text, r.answer, r.error,
+                to_jsonb(r)->>'thinking' AS thinking, to_jsonb(r)->>'trace' AS trace, to_jsonb(m)->>'model_id' AS model_id
          FROM runs r JOIN conversations c ON r.conversation_id = c.id JOIN messages m ON m.id = r.message_id
          WHERE c.session_id = $1 AND r.id = $2`, [ownerId, runId],
       );
@@ -648,6 +676,7 @@ export class PostgresWorkbench {
       return {
         id: row.id, conversationId: row.conversation_id, messageId: row.message_id,
         status: parseRunStatus(row.status), sequence: Number(row.sequence), text: row.text,
+        ...progressFields(row),
         ...(row.model_id ? { modelId: row.model_id } : {}),
         ...(row.status === 'completed' && row.answer ? { answer: JSON.parse(row.answer) } : {}),
         ...(row.status === 'failed' && row.error ? { error: JSON.parse(row.error) } : {}),
@@ -854,6 +883,7 @@ export class PostgresWorkbench {
                 r.status AS run_status,
                 r.sequence AS run_sequence,
                 r.text AS run_text,
+                r.thinking, r.trace,
                 r.answer_id AS run_answer_id,
                 r.answer AS run_answer
          FROM messages m
@@ -861,7 +891,8 @@ export class PostgresWorkbench {
            ON a.id = m.attachment_id
           AND a.conversation_id = m.conversation_id
          LEFT JOIN LATERAL (
-           SELECT rowid, id, status, sequence, text, answer_id, answer
+           SELECT rowid, id, status, sequence, text, answer_id, answer,
+                  to_jsonb(runs)->>'thinking' AS thinking, to_jsonb(runs)->>'trace' AS trace
            FROM runs
            WHERE message_id = m.id
              AND conversation_id = m.conversation_id
@@ -902,6 +933,7 @@ export class PostgresWorkbench {
           row.run_text !== null
             ? {
                 rowid: Number(row.run_rowid),
+                ...progressFields(row),
                 ...(row.model_id ? { modelId: row.model_id } : {}),
                 id: row.run_id,
                 status: parseRunStatus(row.run_status),

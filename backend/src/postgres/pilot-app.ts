@@ -268,7 +268,13 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
             ...(attachment ? { attachment } : {}),
             id: item.messageId,
             question: item.question,
-            run: item.latestRun.answer || run.status === 'failed' ? await verifiedRun(owner, run.id, true) : run,
+            run: item.latestRun.answer || run.status === 'failed' ? await verifiedRun(owner, run.id, true) : {
+              ...run,
+              modelId: item.latestRun.modelId,
+              trace: item.latestRun.trace,
+              thinking: item.latestRun.thinking,
+              thinkingSequence: item.latestRun.thinkingSequence,
+            },
           });
         } catch (error) {
           if (!(error instanceof RequestError && [404, 409].includes(error.statusCode))) throw error;

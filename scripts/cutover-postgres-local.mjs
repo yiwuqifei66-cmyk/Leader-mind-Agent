@@ -51,17 +51,21 @@ async function compare(source, client, schema) {
 // are never opened or treated as locally available. No user content enters the log.
 async function history(source, schema) {
   const store = await openPostgresRehearsal(schema)
-  const counts = { completed: 0, citations: 0, current: 0, archived: 0, external: 0, unavailable: 0, lost: 0 }
+  const counts = { completed: 0, traces: 0, progress: 0, citations: 0, current: 0, archived: 0, external: 0, unavailable: 0, lost: 0 }
   const original = source.prepare(`SELECT p.text, d.active FROM knowledge_passages p
     JOIN knowledge_documents d USING (document_id,version)
     WHERE p.document_id=? AND p.version=? AND p.passage_id=? AND d.withdrawn=0
       AND (d.owner_session IS NULL OR d.owner_session=?)`)
   try {
-    const records = source.prepare(`SELECT c.session_id,r.id,r.answer FROM runs r
+    const records = source.prepare(`SELECT c.session_id,r.id,r.answer,r.trace,r.thinking FROM runs r
       JOIN conversations c ON r.conversation_id=c.id WHERE r.status='completed' AND r.answer IS NOT NULL`).all()
-    for (const { session_id: owner, id, answer } of records) {
+    for (const { session_id: owner, id, answer, trace, thinking } of records) {
       const run = await store.workbench.ownedRun(owner, id)
       assert.deepEqual(run.answer, JSON.parse(answer))
+      assert.deepEqual(run.trace ?? null, JSON.parse(trace ?? 'null'))
+      assert.equal(run.thinking ?? '', thinking ?? '')
+      if (trace) counts.traces++
+      if (thinking) counts.progress++
       counts.completed++
       for (const key of run.answer.citations) {
         counts.citations++

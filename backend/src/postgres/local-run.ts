@@ -1,3 +1,4 @@
+import { runProgress } from './run-progress.js'
 import { sanitizeWebUrl, type WebSearchProvider } from '../web-search.js'
 import { prepareContext } from '../agent/context.js'
 import type { WikiGuide } from '../wiki-query.js'
@@ -53,10 +54,11 @@ async function loadInput(store: PostgresRehearsalHandle, owner: string, job: Sub
   return input
 }
 
-// Models may be injected by trusted callers. The server defaults to only the local rule catalog.
+// Rehearsals default to local rules. The local workbench supplies its configured catalog.
 export async function executeLocalRun(store: PostgresRehearsalHandle, owner: string, job: SubmitResult, models = new ModelCatalog(),
   wikiEnabled = false, webSearch?: WebSearchProvider) {
   const { evidence, workbench } = store
+  const progress = runProgress(workbench, owner, job)
   let sequence = job.sequence
   try {
     const input = await loadInput(store, owner, job)
@@ -69,6 +71,9 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
       && !(/分期|特批|连报|退|转课|减免|叠加|延期|例外|活动|过期|能否|能不能|还可以|还能|话术|回复|家长|怎么说|[0-9]/u.test(input.question)
         || (/线上/u.test(input.question) && /线下/u.test(input.question)))
     if (!input.attachment && !isDraftRequest(input.question) && (direct || followUp)) {
+      progress.phase('retrieving')
+      progress.phase('verifying_citations')
+      await progress.finish()
       await evidence.answerQuote(owner, job.runId, sequence)
       return
     }
@@ -108,8 +113,18 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
       },
     })
     const chunks: string[] = []
-    const result = await agent.generate(input, text => chunks.push(text), AbortSignal.timeout(input.webSearch && webSearch ? 60000 : 45000))
+    const signal = AbortSignal.timeout(input.webSearch && webSearch ? 60000 : 45000)
+    let length = 0
+    const result = await agent.generate(input, text => {
+      signal.throwIfAborted()
+      length += text.length
+      if (length > 32_000) throw new Error('Agent response exceeded limit')
+      chunks.push(text)
+    }, signal, progress.phase, progress.append)
+    signal.throwIfAborted()
     validateResult(result)
+    if (result.referenceIds.length) progress.phase('verifying_citations')
+    await progress.finish()
     const { referenceIds, excerpts, usedMemoryIds, files, webSources, ...content } = result
     const attachmentId = (input.attachment ?? input.previousAttachment)?.attachmentId
     if ((content.kind === 'attachment_read' && !content.attachmentEvidence) ||
@@ -141,6 +156,7 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
     }
     await workbench.complete(owner, job.runId, sequence, answer.id, answer)
   } catch (error) {
+    await progress.finish().catch(() => undefined)
     await workbench.failPendingRun(owner, job.runId, sequence, error instanceof RequestError ? error.code : 'LOCAL_RUN_FAILED')
   }
 }

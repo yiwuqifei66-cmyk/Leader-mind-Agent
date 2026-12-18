@@ -10,6 +10,7 @@ import { AccountAuth, accountCookie } from '../src/account-auth.js'
 import { createApp } from '../src/app.js'
 import { openDatabase } from '../src/database.js'
 import { rehearsalAddress } from '../src/postgres/address.js'
+import { runProgress } from '../src/postgres/run-progress.js'
 import { openPostgresRehearsal } from '../src/postgres/connection.js'
 import { validatePgTestUrl } from '../src/postgres/migration-cli.js'
 import { migrateSqliteToPostgres } from '../src/postgres/migration.js'
@@ -93,13 +94,36 @@ test('server.ts serves PG snapshots, deltas, resume, retries and session revocat
       }
       const live = await stream(events)
       assert.match(await live.next(), /id: 0\nevent: snapshot/)
+      const progress = runProgress(wb, owner, first)
+      progress.phase('retrieving')
+      progress.phase('retrieving')
+      progress.append('合成进度')
+      const inProgress = await live.next()
+      assert.match(inProgress, /id: 0\nevent: snapshot/)
+      assert.match(inProgress, /retrieving/)
+      assert.match(inProgress, /合成进度/)
+      progress.phase('composing')
+      progress.append('新'.repeat(7995) + '🙂')
+      progress.append('超过限制')
+      await progress.finish()
+      const snapshot = await live.next()
+      assert.match(snapshot, /composing/)
+      assert.doesNotMatch(snapshot, /超过限制|\ufffd/u)
+      const saved = await wb.ownedRun(owner, first.runId)
+      assert.equal(saved.thinking?.length, 7999)
+      assert.equal(saved.thinkingSequence, 7999)
+      assert.equal(saved.trace?.length, 2)
+      assert.equal((await wb.history(owner, conversation.id)).items[0]?.latestRun?.thinking, saved.thinking)
+      await assert.rejects(wb.saveProgress(randomUUID(), first.runId, 0, [], 'unauthorized'))
       await wb.append(owner, first.runId, 0, '第一段')
       assert.match(await live.next(), /id: 1\nevent: delta[\s\S]+第一段/)
       await live.cancel()
       await wb.append(owner, first.runId, 1, '第二段')
       const resumed = await stream(events)
       assert.match(await resumed.next(), /id: 2\nevent: snapshot[\s\S]+第一段第二段/)
+      await assert.rejects(wb.saveProgress(owner, first.runId, 0, [], 'wrong sequence'))
       await wb.failPendingRun(owner, first.runId, 2)
+      await assert.rejects(wb.saveProgress(owner, first.runId, 2, [], 'finished'))
       assert.match(await resumed.next(), /id: 3\nevent: failed/)
       assert.equal(await resumed.next(), '')
       const retry = 'runs/' + first.runId + '/retry'
