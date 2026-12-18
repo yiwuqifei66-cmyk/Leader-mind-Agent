@@ -2,7 +2,8 @@ import { wikiContext } from '../wiki-query.js'
 import type { AgentContext } from '../agent/context.js'
 import { targetSql } from './profile.js'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import type { Pool, PoolClient } from 'pg'
+import { originColumns, originKeys, originSchema } from '../wiki-trace.js'
+import type { Client, Pool, PoolClient } from 'pg'
 import type { ModelClient } from '../agent/model-client.js'
 import { RequestError } from '../contracts.js'
 import { KnowledgeStore } from '../knowledge.js'
@@ -23,6 +24,20 @@ const tables = [
 type Table = typeof tables[number]
 type Row = Record<string, SQLOutputValue>
 const shared = "d.owner_session IS NULL AND d.category = 'policy' AND d.source_conversation_id IS NULL AND d.source_message_id IS NULL"
+
+export async function loadOriginLinks(client: Client | PoolClient, db: DatabaseSync) {
+  // Workspace snapshots created before trace support have no pins yet.
+  const found = await client.query("SELECT to_regclass('wiki_origin_links') AS links")
+  if (!found.rows[0].links) return digest('[]')
+  const columns = originColumns.join(',')
+  const { rows } = await client.query<Row>('SELECT ' + columns + ' FROM wiki_origin_links ORDER BY ' + originKeys.join(','))
+  const insert = db.prepare('INSERT INTO wiki_origin_links (' + columns + ') VALUES (?,?,?,?,?,?,?,?)')
+  for (const row of rows) insert.run(...originColumns.map(name => {
+    if (typeof row[name] !== 'string') throw new Error('Invalid Wiki origin link')
+    return row[name]
+  }))
+  return digest(JSON.stringify(rows))
+}
 
 async function projection(client: PoolClient) {
   const db = new DatabaseSync(':memory:')
@@ -59,6 +74,7 @@ async function projection(client: PoolClient) {
         }))
       }
     }
+    hashes.push(await loadOriginLinks(client, db))
     return { db, wiki, knowledge, hash: digest(hashes.join(':')) }
   } catch (error) {
     db.close()
@@ -71,6 +87,7 @@ type Projection = Awaited<ReturnType<typeof projection>>
 // The evaluator only creates versions, updates pointers and drafts, and adds
 // logs. Never replace whole tables or regenerate existing IDs in PostgreSQL.
 const managed = {
+  wiki_origin_links: originKeys,
   wiki_pages: ['page_id'],
   wiki_page_versions: ['page_id', 'version'],
   wiki_sources: ['page_id', 'version', 'position'],
@@ -79,7 +96,7 @@ const managed = {
   wiki_auto_reviews: ['page_id'],
   wiki_issues: ['id'],
   wiki_logs: ['id'],
-} satisfies Partial<Record<Table, string[]>>
+} satisfies Partial<Record<Table | 'wiki_origin_links', string[]>>
 
 async function flush(client: PoolClient, current: Projection, next: Projection) {
   let changed = false
@@ -105,7 +122,7 @@ async function flush(client: PoolClient, current: Projection, next: Projection) 
         const params = names.map((_, index) => '$' + (index + 1))
         await client.query('INSERT INTO ' + table + ' (' + names.join(',') + ') VALUES (' + params.join(',') + ')', values)
       }
-      changed = true
+      if (table !== 'wiki_origin_links') changed = true
     }
     for (const old of previous.values()) {
       if (table !== 'wiki_auto_reviews') throw new Error('Unexpected removal from Wiki history')
@@ -143,7 +160,8 @@ export class PostgresWikiReview {
       if (write) {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [this.schema])
         // Also guard direct SQL edits between the final comparison and commit.
-        await client.query('LOCK TABLE ' + tables.join(', ') + ' IN SHARE ROW EXCLUSIVE MODE')
+        await client.query(originSchema)
+        await client.query('LOCK TABLE wiki_origin_links, ' + tables.join(', ') + ' IN SHARE ROW EXCLUSIVE MODE')
       }
       const value = await work(client)
       await client.query('COMMIT')

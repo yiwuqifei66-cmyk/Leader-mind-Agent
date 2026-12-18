@@ -50,6 +50,7 @@ export const APPROVED_TABLES: ReadonlySet<string> = new Set([
   'wiki_maintenance_doc_state',
   'wiki_maintenance_meta',
   'wiki_maintenance_tasks',
+  'wiki_origin_links',
   'wiki_page_versions',
   'wiki_pages',
   'wiki_source_assessments',

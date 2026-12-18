@@ -14,6 +14,11 @@ function createTestDb(): DatabaseSync {
       withdrawn INTEGER NOT NULL DEFAULT 0,
       owner_session TEXT,
       category TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '制度',
+      source TEXT NOT NULL DEFAULT '合成测试',
+      source_conversation_id TEXT,
+      source_message_id TEXT,
+      markdown TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'reviewed',
       PRIMARY KEY (document_id, version)
     );
@@ -72,6 +77,12 @@ function seedPassage(
     opts.section ?? '第1节',
     opts.text ?? '正式制度正文内容',
   );
+  const body = db.prepare('SELECT section,text FROM knowledge_passages WHERE document_id=? AND version=? ORDER BY passage_id')
+    .all(opts.documentId, opts.version).map(row => '## ' + row.section + '\n' + row.text).join('\n\n');
+  const markdown = ['---', 'id: ' + opts.documentId, 'version: ' + opts.version, 'title: 制度',
+    'source: 合成测试', 'status: reviewed', '---', '', body].join('\n');
+  db.prepare('UPDATE knowledge_documents SET markdown=? WHERE document_id=? AND version=?')
+    .run(markdown, opts.documentId, opts.version);
 }
 
 function makePolicyPage(overrides: Partial<WikiPage> = {}): WikiPage {
@@ -280,13 +291,15 @@ describe('WikiStore', () => {
       makePolicyPage({ id: 'empty-strategy', kind: 'strategy', sources: [] }),
       'alice',
     );
-    store.approve(strategyDraft.id, strategyDraft.revision, 'reviewer');
+    assert.throws(() => store.approve(strategyDraft.id, strategyDraft.revision, 'reviewer'),
+      (err: unknown) => err instanceof RequestError && err.code === 'WIKI_TRACE_INVALID');
 
     const scenarioDraft = store.propose(
       makePolicyPage({ id: 'empty-scenario', kind: 'scenario', sources: [] }),
       'alice',
     );
-    store.approve(scenarioDraft.id, scenarioDraft.revision, 'reviewer');
+    assert.throws(() => store.approve(scenarioDraft.id, scenarioDraft.revision, 'reviewer'),
+      (err: unknown) => err instanceof RequestError && err.code === 'WIKI_TRACE_INVALID');
 
     const policyDraft = store.propose(
       makePolicyPage({
@@ -303,7 +316,7 @@ describe('WikiStore', () => {
     db.prepare(`UPDATE knowledge_documents SET active = 0 WHERE document_id = ?`).run('doc-ok');
 
     assert.equal(store.pages().find((p) => p.id === 'valid-policy')?.stale, true);
-    assert.equal(store.pages().find((p) => p.id === 'empty-strategy')?.stale, false);
+    assert.ok(!store.pages().some(p => p.id === 'empty-strategy' || p.id === 'empty-scenario'));
   });
 
   it('validates ids, self links, dangling links, source count cap, and records logs', () => {
@@ -336,7 +349,7 @@ describe('WikiStore', () => {
         id: 'with-dangling',
         kind: 'scenario',
         links: ['future-page-not-created-yet'],
-        sources: [],
+        sources: [{ documentId: 'doc-1', version: 'v1', passageId: 'p1' }],
       }),
       'alice',
     );
@@ -353,6 +366,7 @@ describe('WikiStore', () => {
     const db = createTestDb();
     const store = new WikiStore(db);
 
+    seedPassage(db, makePolicyPage().sources[0]!);
     for (let i = 1; i <= 8; i += 1) {
       const draft = store.propose(
         {
@@ -362,7 +376,7 @@ describe('WikiStore', () => {
           body: `包含共享关键词 onboarding_token 的第 ${i} 篇说明文档。`,
           aliases: [`带教${i}`],
           links: [],
-          sources: [],
+          sources: makePolicyPage().sources,
         },
         'alice',
       );
@@ -377,7 +391,7 @@ describe('WikiStore', () => {
         body: '处理学员申请退费时的沟通步骤。',
         aliases: ['退费规则', '退款流程'],
         links: [],
-        sources: [],
+        sources: makePolicyPage().sources,
       },
       'alice',
     );

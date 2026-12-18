@@ -212,14 +212,17 @@ function parseMetadata(lines: string[]): DocumentMetadata {
   return { documentId, version, title, source, status, ...(scope ? { scope: decodeScope(scope) } : {}) };
 }
 
-function splitPassages(body: string[], title: string): Passage[] {
+function splitPassages(body: string[], title: string, offsets?: number[]): Passage[] {
   const passages: Passage[] = [];
+  let offset = 0;
   let section = title;
   let lines: string[] = [];
   let fence: string | undefined;
 
   function appendPassage() {
-    const text = lines.join("\n").trim();
+    const raw = lines.join("\n");
+    const text = raw.trim();
+    if (text) offsets?.push(offset - raw.length - 1 + raw.indexOf(text));
     if (text) passages.push({ passageId: `p${passages.length + 1}`, section, text });
     lines = [];
   }
@@ -228,6 +231,7 @@ function splitPassages(body: string[], title: string): Passage[] {
     // Keep nearby paragraphs together, and cut long sections on paragraph boundaries.
     if (!fence && !line.trim() && lines.join("\n").length >= 800) {
       appendPassage();
+      offset += line.length + 1;
       continue;
     }
     const fenceMarker = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -236,6 +240,7 @@ function splitPassages(body: string[], title: string): Passage[] {
     if (heading && !marker) {
       appendPassage();
       section = heading.trim();
+      offset += line.length + 1;
       continue;
     }
 
@@ -247,6 +252,7 @@ function splitPassages(body: string[], title: string): Passage[] {
       }
     }
     lines.push(line);
+    offset += line.length + 1;
   }
   appendPassage();
 
@@ -255,6 +261,11 @@ function splitPassages(body: string[], title: string): Passage[] {
 }
 
 export function parseMarkdown(raw: string) {
+  const { metadata, markdown, passages } = parseMarkdownWithOffsets(raw);
+  return { metadata, markdown, passages };
+}
+
+export function parseMarkdownWithOffsets(raw: string) {
   const markdown = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trimEnd();
   const lines = markdown.split("\n");
   const separator = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
@@ -263,7 +274,9 @@ export function parseMarkdown(raw: string) {
   }
 
   const metadata = parseMetadata(lines.slice(1, separator));
-  return { metadata, markdown, passages: splitPassages(lines.slice(separator + 1), metadata.title) };
+  const body = lines.slice(separator + 1);
+  const offsets: number[] = [];
+  return { metadata, markdown, passages: splitPassages(body, metadata.title, offsets), text: body.join("\n"), offsets };
 }
 
 function toPassage(row: Record<string, SQLOutputValue>): KnowledgePassage {

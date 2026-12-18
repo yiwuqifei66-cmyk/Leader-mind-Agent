@@ -1,3 +1,4 @@
+import { verifiedWikiVersions } from './trace-check.js';
 import { createHash } from 'node:crypto';
 import type { Client, PoolClient } from 'pg';
 import {
@@ -556,6 +557,12 @@ export async function searchWiki(
     [campusParam, formatParam],
   );
 
+  let verified: Map<string, number> | undefined;
+  async function current(row: WikiVersionRow) {
+    verified ??= await verifiedWikiVersions(client);
+    return verified.get(row.page_id) === Number(row.version);
+  }
+
   const directMatches: Array<{ row: WikiVersionRow; score: number }> = [];
   for (const row of publishedResult.rows) {
     const titleLower = row.title.trim().toLowerCase();
@@ -594,6 +601,7 @@ export async function searchWiki(
   for (const match of directMatches) {
     if (results.length >= MAX_RESULTS) return results;
     seenIds.add(match.row.page_id);
+    if (!await current(match.row)) continue;
     const hydrated = await hydrateEligibleWikiPage(client, match.row, conditions, match.score === 4 ? exactSources : undefined);
     if (hydrated) results.push(hydrated);
   }
@@ -633,6 +641,7 @@ export async function searchWiki(
       if (results.length >= MAX_RESULTS) break;
       if (seenIds.has(row.page_id)) continue;
       seenIds.add(row.page_id);
+      if (!await current(row)) continue;
       const hydrated = await hydrateEligibleWikiPage(client, row, conditions);
       if (hydrated) results.push(hydrated);
     }

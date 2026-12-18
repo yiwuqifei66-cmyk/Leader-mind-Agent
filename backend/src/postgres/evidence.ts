@@ -1,3 +1,4 @@
+import { verifiedWikiVersions } from './trace-check.js'
 import type { WikiGuide } from '../wiki-query.js'
 import { digest } from '../wiki-auto-sources.js'
 import { noticesForReferences } from '../agent/answer.js'
@@ -117,7 +118,7 @@ export class PostgresEvidenceStore {
        FOR SHARE OF ref, wp, ws`, [previous.run_id, quotePage],
     )
     const reference = references.rows[0]
-    if (references.rows.length !== 1 || !reference) throw stale()
+    if (references.rows.length !== 1 || !reference || !(await verifiedWikiVersions(client)).has(quotePage)) throw stale()
     await this.readPolicy(client, resolved, reference)
     return resolved
   }
@@ -159,7 +160,7 @@ export class PostgresEvidenceStore {
         ON ws.page_id=wp.page_id AND ws.version=wp.current_version JOIN wiki_auto_reviews a ON a.page_id=wp.page_id
         WHERE wp.page_id=$1 AND ws.document_id=$2 AND ws.source_version=$3 AND ws.passage_id=$4
         AND a.state='published' FOR SHARE OF wp, ws, a`, [quotePage, key.documentId, key.version, key.passageId])
-      if (!approved.rowCount) throw stale()
+      if (!approved.rowCount || !(await verifiedWikiVersions(client)).has(quotePage)) throw stale()
     } else if (!scope.campus || scope.campus.kind === 'unknown' || !scope.format || scope.format === 'unknown') {
       throw stale()
     }
@@ -277,7 +278,9 @@ export class PostgresEvidenceStore {
     excerpts: { referenceId: string; quote: string }[] = []) {
     return this.withRun(owner, runId, 'write', async (client, run, context) => {
       if (Number(run.sequence) !== sequence || !ids.length || answer.citations.length) throw stale()
+      const verified = guides.length ? await verifiedWikiVersions(client) : undefined
       for (const guide of guides) {
+        if (verified?.get(guide.id) !== guide.version) throw stale()
         const current = await client.query(`SELECT 1 FROM wiki_pages p
           WHERE p.page_id=$1 AND p.current_version=$2 AND NOT EXISTS (
             SELECT 1 FROM wiki_auto_reviews a WHERE a.page_id=p.page_id AND a.state<>'published'
@@ -331,7 +334,8 @@ export class PostgresEvidenceStore {
          FOR SHARE OF p, v`, [quotePage],
       )
       const current = page.rows[0]
-      if (!current || !Number.isSafeInteger(Number(current.version))) throw stale()
+      if (!current || !Number.isSafeInteger(Number(current.version)) ||
+          (await verifiedWikiVersions(client)).get(quotePage) !== Number(current.version)) throw stale()
       const sources = await client.query<PassageKey>(
         `SELECT document_id AS "documentId", source_version AS version, passage_id AS "passageId"
          FROM wiki_sources WHERE page_id = $1 AND version = $2 ORDER BY position LIMIT 7 FOR SHARE`,

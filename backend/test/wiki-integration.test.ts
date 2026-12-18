@@ -151,7 +151,12 @@ test('only named reviewers can edit and publish, regardless of default leader ro
   const wiki = new WikiStore(db)
   const draft = wiki.drafts().find(d => d.page.id === priceScenarioId)!
   const base = '/drafts/' + draft.id
-  assert.equal((await api(base + '/sources')).json().sources[0].documentId, priceId)
+  const detail = await api(base + '/sources')
+  assert.equal(detail.json().sources[0].documentId, priceId)
+  assert.equal(detail.json().trace.status, 'verified')
+  assert.equal(detail.json().revision, 1)
+  assert.doesNotMatch(detail.body, /绝不复制|personal-test/u)
+  assert.equal((await app.inject({ url: '/api/wiki' + base + '/sources', headers: teacher })).statusCode, 403)
   assert.equal((await api(base + '/suggest', { revision: 1 })).statusCode, 503)
   const edit = await api(base, { ...draft.page, title: '学费沟通', revision: 1, sources: [] }, 'PATCH')
   assert.equal(edit.statusCode, 200, edit.body)
@@ -159,11 +164,16 @@ test('only named reviewers can edit and publish, regardless of default leader ro
   assert.equal((await api(base + '/approve', { revision: 1 })).statusCode, 409)
   assert.equal((await api(base + '/approve', { revision: 2 })).statusCode, 200)
   const page = '/pages/' + priceScenarioId
+  const published = await api(page + '/sources')
+  assert.equal(published.json().version, 1)
+  assert.deepEqual(published.json().trace, detail.json().trace)
+  assert.equal((await app.inject({ url: '/api/wiki' + page + '/sources', headers: teacher })).statusCode, 403)
   const change = await api(page + '/revise', { version: 1 })
   assert.equal(change.statusCode, 200, change.body)
   assert.equal((await api('/drafts/' + change.json().id + '/reject', { revision: 1 })).statusCode, 200)
   assert.equal((await api(page + '/withdraw', { version: 1 })).statusCode, 200)
   assert.equal((await api(page + '/history')).json().versions[0].title, '学费沟通')
+  assert.equal((await api(page + '/sources')).statusCode, 404)
   assert.equal(wiki.current(priceScenarioId), null)
 })
 
@@ -198,10 +208,14 @@ test('published links guide the model, citations bind to original reviewed passa
   knowledge.importMarkdown(quote())
   const wiki = new WikiStore(db)
   scanWiki(db, wiki, 'actor')
-  for (const draft of wiki.drafts()) wiki.approve(draft.id, draft.revision, 'actor')
+  for (const draft of wiki.drafts()) {
+    if (draft.page.sources.length) wiki.approve(draft.id, draft.revision, 'actor')
+    else assert.throws(() => wiki.approve(draft.id, draft.revision, 'actor'), { code: 'WIKI_TRACE_INVALID' })
+  }
   assert.ok(wiki.search('顾虑').some(p => p.id === priceScenarioId))
   const answer = await ask('线下班，' + concern)
-  assert.equal(seen.wikiGuides.length, 4)
+  assert.equal(seen.wikiGuides.length, 3)
+  assert.ok(!seen.wikiGuides.some((guide: { id: string }) => guide.id === 'workflow-consultation'))
   assert.equal(seen.remainingToolCalls, 2)
   assert.equal(seen.observations.length, 1)
   assert.equal(answer.kind, 'answered')

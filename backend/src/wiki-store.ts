@@ -1,3 +1,4 @@
+import { ensureWikiTraceSchema, isWikiTraceVerified, pinWikiTrace } from './wiki-trace.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { RequestError } from './contracts.js';
@@ -318,6 +319,7 @@ export class WikiStore {
   constructor(db: DatabaseSync) {
     this.db = db;
     this.initSchema();
+    ensureWikiTraceSchema(db);
   }
 
   private initSchema(): void {
@@ -568,7 +570,7 @@ export class WikiStore {
       return null;
     }
     const page = this.hydrateVersion(row);
-    return !this.autoBlocked(pageId) && page.sources.every(source => this.isSourceActiveSharedPolicy(source))
+    return !this.autoBlocked(pageId) && isWikiTraceVerified(this.db, page) && page.sources.every(source => this.isSourceActiveSharedPolicy(source))
       ? { ...page, version: row.version } : null;
   }
 
@@ -890,6 +892,7 @@ export class WikiStore {
         validateStructuredScenarioPage(this.db, page);
       }
 
+      pinWikiTrace(this.db, page);
       const pageRow = this.db
         .prepare(
           `SELECT page_id, current_version, latest_version, updated_at FROM wiki_pages WHERE page_id = ?`,
@@ -1125,7 +1128,7 @@ export class WikiStore {
 
     return rows.map((row) => {
       const page = this.hydrateVersion(row);
-      const stale = this.autoBlocked(page.id) || page.sources.some((source) => !this.isSourceActiveSharedPolicy(source));
+      const stale = this.autoBlocked(page.id) || !isWikiTraceVerified(this.db, page) || page.sources.some((source) => !this.isSourceActiveSharedPolicy(source));
       return {
         ...page,
         version: row.version,

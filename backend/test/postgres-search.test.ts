@@ -54,6 +54,8 @@ async function createMinimalTables(client: Client): Promise<void> {
       markdown TEXT NOT NULL,
       scope_json TEXT,
       owner_session TEXT,
+      source_conversation_id TEXT,
+      source_message_id TEXT,
       active BIGINT NOT NULL CHECK (active IN (0, 1)),
       withdrawn BIGINT NOT NULL DEFAULT 0 CHECK (withdrawn IN (0, 1)),
       category TEXT NOT NULL DEFAULT 'policy' CHECK (category IN ('policy', 'leader_script')),
@@ -123,6 +125,9 @@ async function createMinimalTables(client: Client): Promise<void> {
   `);
 
   await client.query(`
+    CREATE TABLE wiki_source_assessments (
+      document_id TEXT, version TEXT, content_sha256 TEXT, disposition TEXT, note TEXT, assessed_at TEXT
+    );
     CREATE TABLE wiki_auto_reviews (
       page_id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
@@ -201,7 +206,8 @@ async function insertDoc(client: Client, doc: DocSeed): Promise<void> {
       doc.title,
       doc.source ?? '教务制度',
       doc.status ?? 'reviewed',
-      `# ${doc.title}`,
+      ['---', 'id: ' + doc.documentId, 'version: ' + doc.version, 'title: ' + doc.title,
+        'source: ' + (doc.source ?? '教务制度'), 'status: ' + (doc.status ?? 'reviewed'), '---'].join('\n'),
       doc.scopeJson ?? null,
       doc.ownerSession ?? null,
       doc.active ?? 1,
@@ -235,6 +241,8 @@ async function insertPassage(client: Client, passage: PassageSeed): Promise<void
       passage.text,
     ],
   );
+  await client.query('UPDATE knowledge_documents SET markdown=markdown || $1 WHERE document_id=$2 AND version=$3',
+    ['\n\n## ' + passage.section + '\n' + passage.text, passage.documentId, passage.version]);
 }
 
 interface WikiSeed {

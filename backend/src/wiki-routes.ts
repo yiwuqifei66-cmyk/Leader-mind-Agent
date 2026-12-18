@@ -1,3 +1,4 @@
+import { getWikiTrace } from './wiki-trace.js'
 import type { DatabaseSync } from 'node:sqlite'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { ModelClient } from './agent/model-client.js'
@@ -75,11 +76,11 @@ export function registerWikiReviewRoutes(app: FastifyInstance, access: WikiAcces
   }
   app.get<{ Params: { id: string } }>('/api/wiki/drafts/:id/sources', async request => {
     await reviewer(request)
-    return access.drafts(false, (wiki, knowledge) => {
+    return access.drafts(false, (wiki, knowledge, db) => {
       const draft = wiki.drafts().find(item => item.id === request.params.id)
       if (!draft) throw new RequestError(404, 'NOT_FOUND', '找不到草稿。')
       const structured = isStructuredScenarioId(draft.page.id)
-      return { sources: draft.page.sources.map((key, index) => {
+      return { revision: draft.revision, trace: getWikiTrace(db, draft.page), sources: draft.page.sources.map((key, index) => {
         const hit = knowledge.preview(key.documentId, key.version, key.passageId)
         const invalid = !hit || hit.category !== 'policy' || hit.visibility === 'personal'
           || !knowledge.isCurrent(key.documentId, key.version) || (structured && hit.status !== 'reviewed')
@@ -145,6 +146,14 @@ export function registerWikiReviewRoutes(app: FastifyInstance, access: WikiAcces
       return { ok: true }
     })
   }
+  app.get<{ Params: { id: string } }>('/api/wiki/pages/:id/sources', async request => {
+    await reviewer(request)
+    return access.drafts(false, (wiki, _knowledge, db) => {
+      const page = wiki.pages().find(item => item.id === request.params.id)
+      if (!page) throw new RequestError(404, 'NOT_FOUND', '找不到已发布的知识页。')
+      return { version: page.version, trace: getWikiTrace(db, page) }
+    })
+  })
   app.get<{ Params: { id: string } }>('/api/wiki/pages/:id/history', async request => {
     await reviewer(request)
     return { versions: await access.history(request.params.id) }

@@ -60,6 +60,11 @@ test('PG Wiki publishes verified changes once, prevents stale approvals and hono
     owned = true
     await client.query(`SET search_path TO "${schema}"`)
 
+    // Exercise both migration and a workspace created before origin links existed.
+    assert.equal((await client.query('SELECT * FROM wiki_origin_links')).rowCount, 0)
+    await client.query('ALTER TABLE wiki_origin_links RENAME TO legacy_empty_links')
+    assert.deepEqual((await review.dashboard()).pages, [])
+    assert.equal((await client.query("SELECT to_regclass('wiki_origin_links') AS target")).rows[0].target, null)
     await unavailable.run()
     const blocked = await unavailable.snapshot()
     assert.equal(blocked.failure, '')
@@ -82,6 +87,17 @@ test('PG Wiki publishes verified changes once, prevents stale approvals and hono
     assert.ok(page.body.includes(message))
     assert.equal((await searchWiki(client, '请假办理'))[0]?.id, page.id)
     assert.equal((await review.history(page.id)).length, 1)
+    const pins = await client.query('SELECT origin_id, origin_passage_id, origin_sha256 FROM wiki_origin_links')
+    assert.deepEqual(pins.rows, [{
+      origin_id: 'leave', origin_passage_id: 'p1',
+      origin_sha256: createHash('sha256').update(policy()).digest('hex'),
+    }])
+    // A changed heading outside the cited passage must invalidate the whole page.
+    await client.query("UPDATE knowledge_documents SET markdown=markdown || chr(10) || '## 新增' WHERE document_id='leave'")
+    assert.equal((await review.dashboard()).pages[0]?.stale, true)
+    assert.equal((await searchWiki(client, '请假办理')).length, 0)
+    await client.query("UPDATE knowledge_documents SET markdown=$1 WHERE document_id='leave'", [policy()])
+    assert.equal((await review.dashboard()).pages[0]?.stale, false)
 
     async function replace(expectedVersion: string, version: string, text: string) {
       const markdown = policy(version, text)
