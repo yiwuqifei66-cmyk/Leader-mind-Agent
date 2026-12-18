@@ -348,6 +348,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       .split(',').map(id => id.trim()).filter(Boolean));
     registerWikiReviewRoutes(app, wikiEnabled ? {
       reviewers,
+      model: options.reviewModel,
       accountId: async request => (await requireAccount(request)).user.id,
       dashboard: () => store.wiki.dashboard(),
       drafts: (write, action) => store.wiki.drafts(write, action),

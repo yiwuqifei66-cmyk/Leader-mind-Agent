@@ -153,6 +153,19 @@ test('shared draft endpoints preserve source keys, require the reviewer and reje
     assert.equal(view.json().pages[0].title, '请假手续')
     assert.equal(view.json().pages[0].sources[0].version, '1')
     assert.equal(view.json().drafts.length, 0)
+    const revise = '/api/wiki/pages/' + view.json().pages[0].id + '/revise'
+    const post = (url: string, session = cookies) =>
+      app!.inject({ method: 'POST', url, cookies: session, payload: { version: 1 } })
+    assert.equal((await post(revise, other)).statusCode, 403)
+    assert.equal((await post(revise)).statusCode, 200)
+    assert.equal((await post('/api/wiki/maintenance/scan')).statusCode, 409)
+    assert.equal((await post('/api/wiki/scan', other)).statusCode, 403)
+    assert.equal((await post('/api/wiki/scan')).statusCode, 200)
+    const after = await app.inject({ method: 'GET', url: '/api/wiki', cookies })
+    assert.ok(after.json().drafts.length > 0)
+    const scenario = '/api/wiki/scenario-sources'
+    assert.equal((await app.inject({ method: 'GET', url: scenario, cookies })).statusCode, 200)
+    assert.equal((await app.inject({ method: 'GET', url: scenario, cookies: other })).statusCode, 403)
   } finally {
     await app?.close()
     if (owned) await client.query(`DROP SCHEMA "${schema}" CASCADE`)

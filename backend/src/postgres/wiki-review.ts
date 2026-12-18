@@ -74,6 +74,7 @@ const managed = {
   wiki_links: ['page_id', 'version', 'position'],
   wiki_change_requests: ['id'],
   wiki_auto_reviews: ['page_id'],
+  wiki_issues: ['id'],
   wiki_logs: ['id'],
 } satisfies Partial<Record<Table, string[]>>
 
@@ -87,10 +88,10 @@ async function flush(client: PoolClient, current: Projection, next: Projection) 
       const old = previous.get(key(row))
       previous.delete(key(row))
       if (old && JSON.stringify(old) === JSON.stringify(row)) continue
-      const names = Object.keys(row).filter(name => !(table === 'wiki_logs' && name === 'id'))
+      const names = Object.keys(row).filter(name => !((table === 'wiki_logs' || (table === 'wiki_issues' && !old)) && name === 'id'))
       const values = names.map(name => row[name])
       if (old) {
-        if (!['wiki_pages', 'wiki_change_requests', 'wiki_auto_reviews'].includes(table)) {
+        if (!['wiki_pages', 'wiki_change_requests', 'wiki_auto_reviews', 'wiki_issues'].includes(table)) {
           throw new Error('Wiki history is immutable')
         }
         const assignments = names.map((name, i) => name + ' = $' + (i + 1))
@@ -189,9 +190,9 @@ export class PostgresWikiReview {
     }))
   }
 
-  async drafts(write: boolean, action: (wiki: WikiStore, knowledge: KnowledgeStore) => unknown) {
+  async drafts(write: boolean, action: (wiki: WikiStore, knowledge: KnowledgeStore, db: DatabaseSync) => unknown) {
     return this.read(async view => {
-      const result = await action(view.wiki, view.knowledge)
+      const result = await action(view.wiki, view.knowledge, view.db)
       if (write && !await this.persist(view)) {
         throw new RequestError(409, 'WIKI_CHANGED', '页面或来源已经变化，请重新核对。')
       }
