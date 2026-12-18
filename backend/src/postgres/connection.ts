@@ -1,4 +1,8 @@
 import pg from 'pg';
+import type { ModelClient } from '../agent/model-client.js';
+import { extractPersonalMemory } from '../agent/memory-extraction.js';
+import { PostgresMemoryJobs } from './memory-jobs.js';
+import { PostgresWikiReview } from './wiki-review.js';
 import type { SearchConditions } from '../contracts.js';
 import { PostgresAccountAuth } from './auth.js';
 import { validatePgTestUrl } from './migration-cli.js';
@@ -39,6 +43,10 @@ export interface PostgresRehearsalSearchResult {
 }
 
 export interface PostgresRehearsalHandle {
+  pool: pg.Pool;
+  memoryJobs: PostgresMemoryJobs;
+  wiki: PostgresWikiReview;
+  watchImports(): Promise<void>;
   auth: PostgresAccountAuth;
   workbench: PostgresWorkbench;
   personal: PostgresPersonalStore;
@@ -169,7 +177,7 @@ async function verifyServerAndSchema(client: pg.PoolClient, schema: string): Pro
   }
 }
 
-export async function openPostgresRehearsal(schema: string): Promise<PostgresRehearsalHandle> {
+export async function openPostgresRehearsal(schema: string, reviewModel?: ModelClient): Promise<PostgresRehearsalHandle> {
   assertValidSchemaName(schema);
   const connectionString = resolveRehearsalConnectionString();
 
@@ -196,7 +204,40 @@ export async function openPostgresRehearsal(schema: string): Promise<PostgresReh
     const auth = await PostgresAccountAuth.create(pool, schema, '', 'member');
     const workbench = new PostgresWorkbench(pool, schema);
 
+    const memoryJobs = new PostgresMemoryJobs(pool, schema, input => extractPersonalMemory(input));
+    const wiki = new PostgresWikiReview(pool, schema, reviewModel);
+    let listener: pg.Client | undefined;
+    let stopping = false;
+    let reconnect: NodeJS.Timeout | undefined;
+    async function watchImports() {
+      if (listener || stopping) return;
+      const client = new pg.Client({ connectionString, connectionTimeoutMillis: POOL_CONNECTION_TIMEOUT_MS });
+      listener = client;
+      client.on('notification', event => {
+        if (!stopping && event.channel === 'leader_wiki_change' && event.payload === schema) void wiki.run();
+      });
+      client.on('error', () => console.warn('Wiki 导入通知连接中断。'));
+      client.once('end', () => {
+        if (listener !== client || stopping) return;
+        listener = undefined;
+        reconnect = setTimeout(() => {
+          void watchImports().catch(() => console.warn('Wiki 导入通知重连失败。'));
+        }, 2000);
+        reconnect.unref();
+      });
+      try {
+        await client.connect();
+        await client.query('LISTEN leader_wiki_change');
+        // Pick up changes committed before LISTEN or during a reconnect.
+        void wiki.run();
+      } catch (error) {
+        await client.end().catch(() => {});
+        throw error;
+      }
+    }
+
     return {
+      pool, wiki, memoryJobs, watchImports,
       auth,
       workbench,
       personal: new PostgresPersonalStore(pool, schema),
@@ -243,7 +284,16 @@ export async function openPostgresRehearsal(schema: string): Promise<PostgresReh
           client.release(discardConnection);
         }
       },
-      close: () => pool.end(),
+      async close() {
+        stopping = true;
+        clearTimeout(reconnect);
+        try {
+          await listener?.end();
+        } finally {
+          await Promise.allSettled([memoryJobs.stop(), wiki.stop()]);
+          await pool.end();
+        }
+      },
     };
   } catch (error) {
     await pool.end().catch(() => undefined);

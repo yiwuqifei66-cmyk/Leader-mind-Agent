@@ -1,5 +1,9 @@
 import Fastify, { type FastifyRequest, type InjectOptions } from 'fastify';
 import cookie from '@fastify/cookie';
+import { registerWorkbenchRoutes, type AppOptions } from '../app.js';
+import { registerWikiReviewRoutes } from '../wiki-routes.js';
+import { createStaticHosting } from '../static-hosting.js';
+import { registerDocumentRoutes } from './document-routes.js';
 import { executeLocalRun } from './local-run.js';
 import { registerRunEvents } from './run-events.js';
 import { registerAttachments } from './attachments.js';
@@ -50,16 +54,24 @@ function toPublicUser(user: { id: string; username: string; role: string }) {
   };
 }
 
-export async function createPostgresPilot(schema: string) {
-  const store = await openPostgresRehearsal(schema);
+export type PostgresAppOptions = Pick<AppOptions, 'wikiEnabled' | 'wikiReviewerIds' | 'staticDir'> & {
+  autoReview?: boolean;
+  reviewModel?: AppOptions['model'];
+};
+
+export async function createPostgresPilot(schema: string, options: PostgresAppOptions = {}) {
+  const store = await openPostgresRehearsal(schema, options.reviewModel);
   const { auth: accounts, workbench, personal } = store;
-  async function requireOwner(request: FastifyRequest) {
+  async function requireAccount(request: FastifyRequest) {
     const session = await accounts.current(request.cookies[accountCookie]);
     const expected = request.headers['x-workbench-account'];
     if (!session || (expected !== undefined && expected !== session.user.id)) {
       throw new RequestError(401, 'AUTH_REQUIRED', '请先登录当前账号。');
     }
-    return session.ownerId;
+    return session;
+  }
+  async function requireOwner(request: FastifyRequest) {
+    return (await requireAccount(request)).ownerId;
   }
   try {
     const app = Fastify({ logger: false });
@@ -251,27 +263,25 @@ export async function createPostgresPilot(schema: string) {
       await requireOwner(request);
       return { ok: true };
     });
-    app.get('/api/conversations', async request => ({
-      conversations: await workbench.listConversations(await requireOwner(request)),
-    }));
-    app.post('/api/conversations', async request => {
-      const owner = await requireOwner(request);
-      const body = isRecord(request.body) ? request.body : {};
-      const id = inputText(body.id, 36).toLowerCase();
-      if (!UUID_RE.test(id)) throw new RequestError(400, 'INVALID_INPUT', '对话编号无效。');
-      await workbench.ensureConversation(owner, id, optionalFlag(body.temporary));
-      return visibleHistory(owner, await workbench.history(owner, id));
-    });
-    app.get<{ Params: { id: string } }>('/api/conversations/:id', async request => {
-      const owner = await requireOwner(request);
-      if (!UUID_RE.test(request.params.id)) throw new RequestError(404, 'NOT_FOUND', '找不到对话。');
-      return visibleHistory(owner, await workbench.history(owner, request.params.id.toLowerCase()));
-    });
-    app.get('/api/health', async () => ({ ok: true }));
     const local = new ModelCatalog();
-    app.get('/api/workbench/models', async request => {
-      await requireOwner(request);
-      return { ...local.describe(), webSearchAvailable: false };
+    registerWorkbenchRoutes(app, {
+      owner: requireOwner,
+      models: () => ({ ...local.describe(), webSearchAvailable: false }),
+      list: owner => workbench.listConversations(owner),
+      create: async (owner, id, temporary) => {
+        await workbench.ensureConversation(owner, id, temporary);
+        const conversation = await visibleHistory(owner, await workbench.history(owner, id));
+        if (!conversation.temporary && !conversation.exchanges.length) await store.memoryJobs.enqueueRecent(owner, id);
+        return conversation;
+      },
+      history: async (owner, id) => visibleHistory(owner, await workbench.history(owner, id)),
+      memory: personal,
+      jobs: store.memoryJobs,
+      upload: (owner, name, bytes) => {
+        if (typeof name !== 'string' || !Buffer.isBuffer(bytes)) throw new RequestError(400, 'INVALID_INPUT', '请选择有效文件。');
+        return personal.upload(owner, name, bytes);
+      },
+      removeUpload: (owner, id) => personal.removeUpload(owner, id),
     });
     registerAttachments(app, workbench, requireOwner);
     registerRunEvents(app, requireOwner, verifiedRun);
@@ -322,48 +332,30 @@ export async function createPostgresPilot(schema: string) {
     app.get('/api/feedback', async request => ({
       items: await workbench.listFeedback(await requireOwner(request)),
     }));
-    app.get('/api/knowledge/search', async request => {
-      const owner = await requireOwner(request);
-      const query = isRecord(request.query) ? request.query : {};
-      if (query.scope !== undefined && query.scope !== 'all') {
-        throw new RequestError(400, 'INVALID_INPUT', '本次演练仅支持综合检索。');
-      }
-      const { passages } = await store.search(owner, inputText(query.q, 500));
-      return { matches: passages };
+    registerDocumentRoutes(app, store.pool, schema, requireOwner, store);
+    const wikiEnabled = options.wikiEnabled ?? process.env.WORKBENCH_WIKI_ENABLED === 'true';
+    const autoReview = wikiEnabled && (options.autoReview ?? process.env.WORKBENCH_WIKI_AUTO_REVIEW === 'true');
+    const reviewers = new Set(options.wikiReviewerIds ?? (process.env.WORKBENCH_WIKI_REVIEWER_IDS ?? '')
+      .split(',').map(id => id.trim()).filter(Boolean));
+    registerWikiReviewRoutes(app, wikiEnabled ? {
+      reviewers,
+      accountId: async request => (await requireAccount(request)).user.id,
+      dashboard: () => store.wiki.dashboard(),
+      history: id => store.wiki.history(id),
+      withdraw: (id, version, actor) => store.wiki.withdraw(id, version, actor),
+      retry: autoReview ? () => store.wiki.run(true) : undefined,
+    } : undefined);
+    const hosting = createStaticHosting(options.staticDir);
+    app.setNotFoundHandler((request, reply) => {
+      if (hosting?.serve(request, reply)) return;
+      return reply.code(404).send({ error: { code: 'NOT_FOUND', message: '找不到这条记录。' } });
     });
-    app.get('/api/memory/settings', async request => personal.settings(await requireOwner(request)));
-    app.patch('/api/memory/settings', async request => {
-      const owner = await requireOwner(request);
-      const body = isRecord(request.body) ? request.body : {};
-      const enabled = optionalFlag(body.enabled);
-      const autoExtract = optionalFlag(body.autoExtract);
-      if (enabled === undefined && autoExtract === undefined) {
-        throw new RequestError(400, 'INVALID_INPUT', '请选择要修改的设置。');
-      }
-      return personal.updateSettings(owner, {
-        ...(enabled !== undefined ? { enabled } : {}),
-        ...(autoExtract !== undefined ? { autoExtract } : {}),
-      });
-    });
-    app.get('/api/memory/items', async request => personal.list(await requireOwner(request)));
-    app.post('/api/memory/items', async (request, reply) => {
-      const owner = await requireOwner(request);
-      const body = isRecord(request.body) ? request.body : {};
-      const kind = body.kind ?? 'preference';
-      if (kind !== 'preference' && kind !== 'fact') throw new RequestError(400, 'INVALID_INPUT', '记忆类型无效。');
-      const item = await personal.remember(owner, {
-        kind, scope: body.scope === undefined ? '通用' : inputText(body.scope, 120),
-        text: inputText(body.text, 600),
-      });
-      return reply.code(201).send(item);
-    });
-    app.delete<{ Params: { id: string } }>('/api/memory/items/:id', async request =>
-      personal.remove(await requireOwner(request), request.params.id));
-
+    app.addHook('onListen', async () => { await store.memoryJobs.recover(); });
+    if (autoReview) await store.watchImports();
     await app.ready();
 
     return {
-      listen: (address: { host: '127.0.0.1'; port: 56548 }) => {
+      listen: (address: { host: string; port: number }) => {
         if (address.host !== '127.0.0.1' || address.port !== 56548 || process.env.NODE_ENV === 'production') {
           throw new Error('Invalid rehearsal address');
         }

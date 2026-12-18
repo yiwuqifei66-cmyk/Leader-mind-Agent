@@ -42,9 +42,76 @@ function numberField(body: unknown, key: string) {
   return value
 }
 
+type WikiAccess = {
+  accountId(request: FastifyRequest): string | Promise<string>
+  reviewers: ReadonlySet<string>
+  dashboard(): unknown
+  history(pageId: string): unknown
+  withdraw(pageId: string, version: number, actor: string): void | Promise<void>
+  retry?: () => Promise<void>
+}
+
+export function registerWikiReviewRoutes(app: FastifyInstance, access: WikiAccess | undefined) {
+  app.get('/api/wiki/access', async request => ({
+    canReview: !!access && access.reviewers.has(await access.accountId(request)),
+  }))
+  if (!access) return
+  const reviewer = async (request: FastifyRequest) => {
+    const actor = await access.accountId(request)
+    if (!access.reviewers.has(actor)) throw new RequestError(403, 'FORBIDDEN', '仅指定的知识审核员可以操作。')
+    return actor
+  }
+  app.get('/api/wiki', async request => {
+    await reviewer(request)
+    return access.dashboard()
+  })
+  if (access.retry) {
+    app.post('/api/wiki/auto-review/retry', async request => {
+      await reviewer(request)
+      void access.retry!().catch(() => app.log.warn('自动复核未完成'))
+      return { ok: true }
+    })
+  }
+  app.get<{ Params: { id: string } }>('/api/wiki/pages/:id/history', async request => {
+    await reviewer(request)
+    return { versions: await access.history(request.params.id) }
+  })
+  app.post<{ Params: { id: string } }>('/api/wiki/pages/:id/withdraw', async request => {
+    const actor = await reviewer(request)
+    await access.withdraw(request.params.id, numberField(request.body, 'version'), actor)
+    return { ok: true }
+  })
+}
+
 export function registerWikiRoutes(app: FastifyInstance, options: Options) {
   const { wiki, maintenance, catalog, gaps, organizationEnabled, db, accountId, reviewers, knowledge, model } = options
-  app.get('/api/wiki/access', request => ({ canReview: !!wiki && reviewers.has(accountId(request)) }))
+  registerWikiReviewRoutes(app, wiki ? {
+    accountId, reviewers,
+    history: id => wiki.history(id),
+    withdraw: (id, version, actor) => { wiki.withdraw(id, version, actor) },
+    retry: options.autoReview ? () => options.autoReview!.run(true) : undefined,
+    dashboard() {
+      const maintenanceSnapshot: MaintenanceSnapshot = maintenance
+        ? maintenance.snapshot()
+        : {
+            enabled: false,
+            running: false,
+            activeTaskId: null,
+            counts: { pending: 0, running: 0, done: 0, failed: 0, manualRequired: 0 },
+            tasks: [],
+          }
+      return {
+        ...(options.autoReview ? { autoReview: options.autoReview.snapshot() } : {}),
+        pages: wiki.pages(),
+        drafts: wiki.drafts(),
+        issues: wikiIssues(db, wiki),
+        logs: wiki.logs().slice(0, 50),
+        modelAvailable: !!model,
+        maintenance: maintenanceSnapshot,
+        ...(organizationEnabled ? { organizationEnabled: true as const } : {}),
+      }
+    },
+  } : undefined)
   if (!wiki) return
 
   function reviewer(request: FastifyRequest) {
@@ -62,48 +129,12 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
     return draft
   }
 
-  app.get('/api/wiki', request => {
-    reviewer(request)
-    const maintenanceSnapshot: MaintenanceSnapshot = maintenance
-      ? maintenance.snapshot()
-      : {
-          enabled: false,
-          running: false,
-          activeTaskId: null,
-          counts: { pending: 0, running: 0, done: 0, failed: 0, manualRequired: 0 },
-          tasks: [],
-        }
-    return {
-      ...(options.autoReview ? { autoReview: options.autoReview.snapshot() } : {}),
-      pages: wiki.pages(),
-      drafts: wiki.drafts(),
-      issues: wikiIssues(db, wiki),
-      logs: wiki.logs().slice(0, 50),
-      modelAvailable: !!model,
-      maintenance: maintenanceSnapshot,
-      ...(organizationEnabled ? { organizationEnabled: true as const } : {}),
-    }
-  })
-
-  if (options.autoReview) {
-    app.post('/api/wiki/auto-review/retry', request => {
-      reviewer(request)
-      void options.autoReview!.run(true)
-      return { ok: true }
-    })
-  }
-
   app.post('/api/wiki/maintenance/scan', request => {
     reviewer(request)
     if (!maintenance || !maintenance.enabled) {
       throw new RequestError(409, 'WIKI_MAINTENANCE_DISABLED', 'Wiki 自动维护未启用。')
     }
     return maintenance.scan()
-  })
-
-  app.get<{ Params: { id: string } }>('/api/wiki/pages/:id/history', request => {
-    reviewer(request)
-    return { versions: wiki.history(request.params.id) }
   })
 
   app.post('/api/wiki/scan', request => scanWiki(db, wiki, reviewer(request)))
@@ -196,11 +227,6 @@ export function registerWikiRoutes(app: FastifyInstance, options: Options) {
       )
     }
     return wiki.propose(content, actor)
-  })
-
-  app.post<{ Params: { id: string } }>('/api/wiki/pages/:id/withdraw', request => {
-    wiki.withdraw(request.params.id, numberField(request.body, 'version'), reviewer(request))
-    return { ok: true }
   })
 
   app.post('/api/wiki/drafts/:id/suggest', async request => {

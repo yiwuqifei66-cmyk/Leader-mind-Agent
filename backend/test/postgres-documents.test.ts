@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import test from 'node:test'
+import pg from 'pg'
+import { createApp } from '../src/app.js'
+import { AccountAuth, accountCookie } from '../src/account-auth.js'
+import { openDatabase } from '../src/database.js'
+import { KnowledgeStore } from '../src/knowledge.js'
+import { KnowledgeFileStore } from '../src/knowledge-files.js'
+import { validatePgTestUrl } from '../src/postgres/migration-cli.js'
+import { migrateSqliteToPostgres } from '../src/postgres/migration.js'
+import { PostgresPersonalStore } from '../src/postgres/personal.js'
+import { createPostgresPilot } from '../src/postgres/pilot-app.js'
+
+const url = process.env.WORKBENCH_PG_TEST_URL
+
+test('PG documents enforce account visibility, current versions, download ownership and personal ranking',
+  { skip: !url }, async () => {
+    const connectionString = validatePgTestUrl(url)
+    assert.equal(new URL(connectionString).host, '127.0.0.1:56547')
+    const schema = 'leader_test_d_' + randomUUID().replaceAll('-', '')
+    const db = openDatabase(':memory:')
+    const fixture = createApp({ db, wikiEnabled: true, wikiMaintenanceEnabled: false })
+    const client = new pg.Client({ connectionString })
+    const pool = new pg.Pool({ connectionString })
+    let owned = false
+    let app: Awaited<ReturnType<typeof createPostgresPilot>> | undefined
+    try {
+      const auth = new AccountAuth(db, '', 'member')
+      const teacher = await auth.register('pg_documents', 'DemoPass123!', false, undefined, undefined)
+      const leader = await auth.register('pg_manager', 'DemoPass456!', false, undefined, undefined)
+      auth.setRole(leader.user.username, 'leader')
+      const owner = auth.current(teacher.token)!.ownerId
+      const knowledge = new KnowledgeStore(db)
+      const files = new KnowledgeFileStore(db)
+      for (let i = 0; i < 7; i++) {
+        knowledge.importMarkdown([
+          '---', 'id: shared-' + i, 'version: 1', 'title: quartz', 'source: 合成测试资料',
+          'status: reviewed', '---', '## quartz', 'quartz 仅用于测试团队文档是否覆盖个人结果。',
+        ].join('\n'))
+      }
+      files.put('shared-0', null, 'public.txt', Buffer.from('public original'))
+      files.put('shared-1', owner, 'private.txt', Buffer.from('private original'))
+      await client.connect()
+      await migrateSqliteToPostgres(db, client, schema, { apply: true, withSearch: true })
+      owned = true
+      await client.query(`SET search_path TO "${schema}"`)
+      const personal = new PostgresPersonalStore(pool, schema)
+      const text = '私人记录 quartz 只供本人阅读，用于核对个人检索和下载权限。'
+      const file = await personal.upload(owner, 'notes.md', Buffer.from(text))
+      const failed = await personal.upload(owner, 'invalid.txt', Buffer.from([255]))
+      app = await createPostgresPilot(schema)
+      const get = (path: string, token = teacher.token) => app!.inject({
+        method: 'GET', url: '/api/knowledge/' + path, cookies: { [accountCookie]: token },
+      })
+      assert.equal((await get('documents', 'bad')).statusCode, 401)
+      assert.equal((await get('documents?view=invalid')).statusCode, 400)
+      const personalList = (await get('documents?view=personal')).json().documents
+      assert.equal(personalList.length, 2)
+      assert.ok(personalList.every((item: { visibility: string }) => item.visibility === 'personal'))
+      assert.equal((await get('documents?view=personal', leader.token)).json().documents.length, 0)
+      const detail = (await get('documents/' + file.id)).json()
+      assert.equal(detail.passages[0].text, text)
+      assert.equal(detail.downloadable, true)
+      assert.equal((await get('documents/' + file.id + '?version=99')).statusCode, 404)
+      assert.equal((await get(file.id + '/download')).body, text)
+      assert.equal((await get(failed.id + '/download')).statusCode, 404)
+      assert.equal((await get('documents/' + failed.id)).json().downloadable, undefined)
+      for (const path of ['documents/' + file.id, file.id + '/download', file.id + '/download?format=markdown']) {
+        assert.equal((await get(path, leader.token)).statusCode, 404)
+      }
+      assert.equal((await get('search?q=quartz&scope=personal')).json().matches[0].documentId, file.id)
+      assert.deepEqual((await get('search?q=quartz&scope=personal', leader.token)).json().matches, [])
+      assert.doesNotMatch((await get('search?q=quartz&scope=all', leader.token)).body, /私人记录/)
+      assert.equal((await get('search?q=quartz&scope=invalid')).statusCode, 400)
+      const shared = (await get('documents/shared-0')).json()
+      assert.equal(shared.attachedFile.fileName, 'public.txt')
+      const download = await get('shared-0/download')
+      assert.equal(download.body, 'public original')
+      assert.equal(download.headers['x-content-type-options'], 'nosniff')
+      assert.match((await get('shared-0/download?format=markdown')).body, /团队文档/)
+      assert.doesNotMatch((await get('shared-1/download', leader.token)).body, /private original/)
+      assert.equal((await get('documents/shared-1', leader.token)).json().attachedFile, undefined)
+      await client.query("UPDATE knowledge_documents SET withdrawn=1, active=0 WHERE document_id='shared-0'")
+      assert.equal((await get('documents/shared-0')).statusCode, 404)
+      assert.equal((await get('shared-0/download')).statusCode, 404)
+      assert.doesNotMatch((await get('documents')).body, /shared-0/)
+      await personal.removeUpload(owner, file.id)
+      assert.equal((await get(file.id + '/download')).statusCode, 404)
+      assert.deepEqual((await get('search?q=quartz&scope=personal')).json().matches, [])
+    } finally {
+      try {
+        await app?.close()
+        if (owned) await client.query(`DROP SCHEMA "${schema}" CASCADE`)
+      } finally {
+        await fixture.close()
+        db.close()
+        await Promise.all([pool.end(), client.end()])
+      }
+    }
+  })

@@ -2,7 +2,9 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import cookie from '@fastify/cookie'
 import Fastify, { LogController } from 'fastify'
-import type { FastifyReply, FastifyRequest } from 'fastify'
+import type { PostgresPersonalStore } from './postgres/personal.js'
+import type { Conversation, ConversationSummary } from './contracts.js'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { AccountAuth, accountCookie, accountSessionSeconds, legacyCookie, sessionDigest } from './account-auth.js'
 import type { ModelClient } from './agent/model-client.js'
 import { extractPersonalMemory } from './agent/memory-extraction.js'
@@ -10,7 +12,7 @@ import { imageLimit, validateAttachment } from './attachment.js'
 import { CanonicalKnowledgeStore, canonicalTopicLabels, isKnowledgeTopic } from './canonical-knowledge.js'
 import type { AccountRole, AgentAdapter, FeedbackCategory, KnowledgeTopic, MemoryKind, Run, SearchConditions } from './contracts.js'
 import { RequestError } from './contracts.js'
-import { openDatabase, writeTransaction } from './database.js'
+import { openDatabase, storageTarget, writeTransaction } from './database.js'
 import { feedbackCategoryLabels, formatFeedbackCsv, formatFeedbackMarkdown } from './feedback-export.js'
 import { attachmentDisposition, describeDownload, fileTooLarge, knowledgeFileLimit, KnowledgeFileStore, markdownFileName } from './knowledge-files.js'
 import { capKnowledgeCatalog, KnowledgeStore } from './knowledge.js'
@@ -101,6 +103,97 @@ function authorizedAgent(header: string | undefined, token: string): boolean {
   return actual.length === expected.length && timingSafeEqual(actual, expected)
 }
 
+type Result<T> = T | Promise<T>
+type CommonServices = {
+  owner(request: FastifyRequest): Result<string>
+  models(): WorkbenchModelCatalog
+  list(owner: string): Result<ConversationSummary[]>
+  create(owner: string, id: string, temporary?: boolean): Result<Conversation>
+  history(owner: string, id: string): Result<Conversation>
+  memory: Pick<PersonalMemory | PostgresPersonalStore, 'settings' | 'updateSettings' | 'list' | 'remember' | 'update' | 'remove'>
+  jobs: {
+    jobs(owner: string): Result<unknown>
+    enqueue(owner: string, source: { conversationId: string } | { text: string }): Result<unknown>
+    retry(owner: string, id: string): Result<unknown>
+  }
+  upload(owner: string, fileName: unknown, bytes: unknown): Result<unknown>
+  removeUpload(owner: string, id: string): Result<unknown>
+}
+
+export function registerWorkbenchRoutes(app: FastifyInstance, services: CommonServices) {
+  const { owner: requireSession, memory, jobs } = services
+  app.get('/api/health', () => ({ ok: true }))
+  app.get('/api/workbench/models', async request => {
+    await requireSession(request)
+    return services.models()
+  })
+  app.get('/api/conversations', async request => ({ conversations: await services.list(await requireSession(request)) }))
+  app.post('/api/conversations', async request => {
+    const owner = await requireSession(request)
+    const id = uuid(objectField(request.body, 'id'), '对话编号')
+    const temporary = optionalBoolean(objectField(request.body, 'temporary'), '临时对话标记')
+    return services.create(owner, id, temporary)
+  })
+  app.get('/api/conversations/:id', async request => services.history(await requireSession(request), routeId(request)))
+  app.post('/api/knowledge/documents', { bodyLimit: documentLimit }, async (request, reply) => {
+    const owner = await requireSession(request)
+    return reply.code(201).send(await services.upload(owner, objectField(request.query, 'fileName'), request.body))
+  })
+  app.delete('/api/knowledge/documents/:id', async request =>
+    services.removeUpload(await requireSession(request), identifier(objectField(request.params, 'id'), '文档编号')))
+
+  app.get('/api/memory/settings', async (request) => memory.settings(await requireSession(request)))
+  app.patch('/api/memory/settings', async (request) => {
+    const owner = await requireSession(request)
+    const enabled = optionalBoolean(objectField(request.body, 'enabled'), '记忆使用设置')
+    const autoExtract = optionalBoolean(objectField(request.body, 'autoExtract'), '自动提炼设置')
+    return memory.updateSettings(owner, { ...(enabled !== undefined ? { enabled } : {}),
+      ...(autoExtract !== undefined ? { autoExtract } : {}) })
+  })
+  app.get('/api/memory/items', async (request) => memory.list(await requireSession(request)))
+  app.post('/api/memory/items', async (request, reply) => {
+    const owner = await requireSession(request)
+    const text = objectField(request.body, 'text')
+    const messageId = objectField(request.body, 'messageId')
+    const scope = objectField(request.body, 'scope')
+    return reply.code(201).send(await memory.remember(owner, {
+      ...(text !== undefined ? { text: requiredText(text, '记忆内容', 600) } : {}),
+      ...(messageId !== undefined ? { messageId: uuid(messageId, '来源消息') } : {}),
+      kind: memoryKind(objectField(request.body, 'kind') ?? 'preference'),
+      scope: scope === undefined ? '通用' : requiredText(scope, '记忆范围', 120),
+    }))
+  })
+  app.patch('/api/memory/items/:id', async (request) => {
+    const owner = await requireSession(request)
+    const id = routeId(request)
+    const text = objectField(request.body, 'text')
+    const kind = objectField(request.body, 'kind')
+    const scope = objectField(request.body, 'scope')
+    const action = objectField(request.body, 'action')
+    if (action !== undefined && action !== 'confirm') throw badInput('记忆操作')
+    if ([text, kind, scope, action].every((value) => value === undefined)) throw badInput('记忆修改')
+    return memory.update(owner, id, {
+      ...(text !== undefined ? { text: requiredText(text, '记忆内容', 600) } : {}),
+      ...(kind !== undefined ? { kind: memoryKind(kind) } : {}),
+      ...(scope !== undefined ? { scope: requiredText(scope, '记忆范围', 120) } : {}),
+      ...(action ? { action } : {}),
+    })
+  })
+  app.delete('/api/memory/items/:id', async (request) => memory.remove(await requireSession(request), routeId(request)))
+  app.get('/api/memory/jobs', async (request) => ({ jobs: await jobs.jobs(await requireSession(request)) }))
+  app.post('/api/memory/jobs', async (request, reply) => {
+    const owner = await requireSession(request)
+    const conversationId = objectField(request.body, 'conversationId')
+    const text = objectField(request.body, 'text')
+    if ((text === undefined) === (conversationId === undefined)) throw badInput('提炼来源')
+    const job = await jobs.enqueue(owner, conversationId !== undefined
+      ? { conversationId: uuid(conversationId, '来源对话') } : { text: requiredText(text, '本人发言', 6000) })
+    return reply.code(202).send(job)
+  })
+  app.post('/api/memory/jobs/:id/retry', async (request, reply) => reply.code(202)
+    .send(await jobs.retry(await requireSession(request), routeId(request))))
+}
+
 export interface AppOptions {
   wikiEnabled?: boolean
   wikiMaintenanceEnabled?: boolean
@@ -123,6 +216,20 @@ export interface AppOptions {
   defaultRole?: AccountRole
   staticDir?: string
   trustProxy?: boolean
+}
+
+// Select one database before loading any model or team-knowledge configuration.
+export async function createConfiguredApp(
+  target: ReturnType<typeof storageTarget>,
+  options: Pick<AppOptions, 'staticDir' | 'wikiEnabled' | 'wikiReviewerIds'>,
+  sqliteOptions: () => Promise<AppOptions>,
+  review?: { autoReview: boolean; reviewModel?: ModelClient },
+) {
+  if (target.driver === 'postgres-rehearsal') {
+    const { createPostgresPilot } = await import('./postgres/pilot-app.js')
+    return createPostgresPilot(target.schema, { ...options, ...review })
+  }
+  return createApp({ ...await sqliteOptions(), ...options })
 }
 
 export function createApp(options: AppOptions = {}) {
@@ -417,7 +524,6 @@ export function createApp(options: AppOptions = {}) {
     })
   })
 
-  app.get('/api/health', () => ({ ok: true }))
   registerWikiRoutes(app, {
     db, wiki, autoReview, maintenance: wikiMaintenance, catalog: wikiCatalog, gaps: wikiGaps,
     organizationEnabled: wikiOrganizationEnabled,
@@ -478,28 +584,27 @@ export function createApp(options: AppOptions = {}) {
     }).send({ ok: true })
   })
 
-  app.get('/api/workbench/models', (request): WorkbenchModelCatalog => {
-    requireSession(request)
-    return { ...models.describe(), webSearchAvailable: Boolean(options.webSearch) }
-  })
-
-  app.get('/api/conversations', (request) => ({ conversations: store.listConversations(requireSession(request)) }))
-  app.post('/api/conversations', (request) => {
-    const owner = requireSession(request)
-    const id = uuid(objectField(request.body, 'id'), '对话编号')
-    const temporary = optionalBoolean(objectField(request.body, 'temporary'), '临时对话标记')
-    const conversation = store.createConversation(owner, id, temporary)
-    if (!conversation.temporary && !conversation.exchanges.length) memory.enqueueRecent(owner, id)
-    return { ...conversation, exchanges: conversation.exchanges.map((exchange) => ({
-      ...exchange, run: runs.withPendingText(exchange.run),
-    })) }
-  })
-  app.get('/api/conversations/:id', (request) => {
-    const owner = requireSession(request)
-    const conversation = store.conversation(owner, routeId(request))
-    return { ...conversation, exchanges: conversation.exchanges.map((exchange) => ({
-      ...exchange, run: runs.visibleRun(exchange.run, owner),
-    })) }
+  registerWorkbenchRoutes(app, {
+    owner: requireSession,
+    models: () => ({ ...models.describe(), webSearchAvailable: Boolean(options.webSearch) }),
+    list: owner => store.listConversations(owner),
+    create: (owner, id, temporary) => {
+      const conversation = store.createConversation(owner, id, temporary)
+      if (!conversation.temporary && !conversation.exchanges.length) memory.enqueueRecent(owner, id)
+      return { ...conversation, exchanges: conversation.exchanges.map(exchange => ({
+        ...exchange, run: runs.withPendingText(exchange.run),
+      })) }
+    },
+    history: (owner, id) => {
+      const conversation = store.conversation(owner, id)
+      return { ...conversation, exchanges: conversation.exchanges.map(exchange => ({
+        ...exchange, run: runs.visibleRun(exchange.run, owner),
+      })) }
+    },
+    memory,
+    jobs: memory,
+    upload: (owner, name, bytes) => personalKnowledge.upload(owner, name, bytes),
+    removeUpload: (owner, id) => personalKnowledge.remove(owner, id),
   })
   app.delete('/api/conversations/:id', (request) => {
     const owner = requireSession(request)
@@ -694,10 +799,6 @@ export function createApp(options: AppOptions = {}) {
       return { ...document, ...(document.status === 'ready' ? { downloadable: true } : {}), ...(attachedFile ? { attachedFile } : {}) }
     }) }
   })
-  app.post('/api/knowledge/documents', { bodyLimit: documentLimit }, (request, reply) => {
-    const owner = requireSession(request)
-    return reply.code(201).send(personalKnowledge.upload(owner, objectField(request.query, 'fileName'), request.body))
-  })
   app.get('/api/knowledge/documents/:id', (request) => {
     const owner = requireSession(request)
     const id = identifier(objectField(request.params, 'id'), '文档编号')
@@ -711,8 +812,6 @@ export function createApp(options: AppOptions = {}) {
     return { ...document, downloadable: true, ...(attachedFile ? { attachedFile } : {}) }
   })
   app.post('/api/knowledge/documents/:id/retry', (request) => personalKnowledge.retry(requireSession(request),
-    identifier(objectField(request.params, 'id'), '文档编号')))
-  app.delete('/api/knowledge/documents/:id', (request) => personalKnowledge.remove(requireSession(request),
     identifier(objectField(request.params, 'id'), '文档编号')))
   app.get('/api/knowledge/:documentId/download', (request, reply) => {
     const { ownerId, document: { documentId, title } } = fileTarget(request)
@@ -792,57 +891,6 @@ export function createApp(options: AppOptions = {}) {
   })
   app.delete('/api/knowledge/scripts/team/:documentId', (request) => scripts.withdraw(requireAccount(request),
     identifier(objectField(request.params, 'documentId'), '文档编号')))
-
-  app.get('/api/memory/settings', (request) => memory.settings(requireSession(request)))
-  app.patch('/api/memory/settings', (request) => {
-    const owner = requireSession(request)
-    const enabled = optionalBoolean(objectField(request.body, 'enabled'), '记忆使用设置')
-    const autoExtract = optionalBoolean(objectField(request.body, 'autoExtract'), '自动提炼设置')
-    return memory.updateSettings(owner, { ...(enabled !== undefined ? { enabled } : {}),
-      ...(autoExtract !== undefined ? { autoExtract } : {}) })
-  })
-  app.get('/api/memory/items', (request) => memory.list(requireSession(request)))
-  app.post('/api/memory/items', (request, reply) => {
-    const owner = requireSession(request)
-    const text = objectField(request.body, 'text')
-    const messageId = objectField(request.body, 'messageId')
-    const scope = objectField(request.body, 'scope')
-    return reply.code(201).send(memory.remember(owner, {
-      ...(text !== undefined ? { text: requiredText(text, '记忆内容', 600) } : {}),
-      ...(messageId !== undefined ? { messageId: uuid(messageId, '来源消息') } : {}),
-      kind: memoryKind(objectField(request.body, 'kind') ?? 'preference'),
-      scope: scope === undefined ? '通用' : requiredText(scope, '记忆范围', 120),
-    }))
-  })
-  app.patch('/api/memory/items/:id', (request) => {
-    const owner = requireSession(request)
-    const id = routeId(request)
-    const text = objectField(request.body, 'text')
-    const kind = objectField(request.body, 'kind')
-    const scope = objectField(request.body, 'scope')
-    const action = objectField(request.body, 'action')
-    if (action !== undefined && action !== 'confirm') throw badInput('记忆操作')
-    if ([text, kind, scope, action].every((value) => value === undefined)) throw badInput('记忆修改')
-    return memory.update(owner, id, {
-      ...(text !== undefined ? { text: requiredText(text, '记忆内容', 600) } : {}),
-      ...(kind !== undefined ? { kind: memoryKind(kind) } : {}),
-      ...(scope !== undefined ? { scope: requiredText(scope, '记忆范围', 120) } : {}),
-      ...(action ? { action } : {}),
-    })
-  })
-  app.delete('/api/memory/items/:id', (request) => memory.remove(requireSession(request), routeId(request)))
-  app.get('/api/memory/jobs', (request) => ({ jobs: memory.jobs(requireSession(request)) }))
-  app.post('/api/memory/jobs', (request, reply) => {
-    const owner = requireSession(request)
-    const conversationId = objectField(request.body, 'conversationId')
-    const text = objectField(request.body, 'text')
-    if ((text === undefined) === (conversationId === undefined)) throw badInput('提炼来源')
-    const job = memory.enqueue(owner, conversationId !== undefined
-      ? { conversationId: uuid(conversationId, '来源对话') } : { text: requiredText(text, '本人发言', 6000) })
-    return reply.code(202).send(job)
-  })
-  app.post('/api/memory/jobs/:id/retry', (request, reply) => reply.code(202)
-    .send(memory.retry(requireSession(request), routeId(request))))
 
   app.post('/api/messages/:id/feedback', (request) => {
     const { sessionId, ...actor } = feedbackActor(request, true)

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createApp } from './app.js'
+import { createConfiguredApp } from './app.js'
 import { storageTarget } from './database.js'
 import { rehearsalAddress } from './postgres/address.js'
 import { loadWorkbenchModels } from './model-config.js'
@@ -33,40 +33,36 @@ async function shutdown() {
   }
 }
 
-async function startSqlite() {
+function sqliteAddress() {
   const host = (process.env.WORKBENCH_HOST || '127.0.0.1').trim()
   if (!host) throw new Error('WORKBENCH_HOST must not be empty')
   const port = Number(process.env.WORKBENCH_PORT || 3001)
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('WORKBENCH_PORT must be an integer from 1 to 65535')
   }
-  teamKnowledge = await loadTeamKnowledge()
-  const sqlite = createApp({
-    logger: true,
-    models: loadWorkbenchModels(),
-    webSearch: loadWorkbenchWebSearch(),
-    teamKnowledge,
-    accountLogin: true,
-    staticDir: resolveStaticDir(),
-    trustProxy: process.env.WORKBENCH_TRUST_PROXY === 'true',
-  })
-  app = sqlite
-  await sqlite.listen({ host, port })
+  return { host, port }
 }
 
 try {
   const target = storageTarget()
-  if (target.driver === 'postgres-rehearsal') {
-    rehearsal = true
-    const address = rehearsalAddress(process.env)
-    const { createPostgresPilot } = await import('./postgres/pilot-app.js')
-    const service = await createPostgresPilot(target.schema)
-    app = service
-    await service.listen(address)
-    console.info('PostgreSQL 本机演练已启动，仅使用本地规则。')
-  } else {
-    await startSqlite()
-  }
+  rehearsal = target.driver === 'postgres-rehearsal'
+  const address = rehearsal ? rehearsalAddress(process.env) : sqliteAddress()
+  const built = resolve(workspaceRoot, 'frontend/dist')
+  const staticDir = resolveStaticDir() ?? (rehearsal && existsSync(resolve(built, 'index.html')) ? built : undefined)
+  const service = await createConfiguredApp(target, { staticDir }, async () => {
+    teamKnowledge = await loadTeamKnowledge()
+    return {
+      logger: true,
+      models: loadWorkbenchModels(),
+      webSearch: loadWorkbenchWebSearch(),
+      teamKnowledge,
+      accountLogin: true,
+      trustProxy: process.env.WORKBENCH_TRUST_PROXY === 'true',
+    }
+  })
+  app = service
+  await service.listen(address)
+  if (rehearsal) console.info('PostgreSQL 本机演练已启动，仅使用本地规则。')
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
 } catch (error) {

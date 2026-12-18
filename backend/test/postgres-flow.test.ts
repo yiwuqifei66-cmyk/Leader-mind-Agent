@@ -1,0 +1,104 @@
+import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { AccountAuth, accountCookie } from '../src/account-auth.js'
+import { createConfiguredApp } from '../src/app.js'
+import { importPolicies } from '../src/postgres/import.js'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import pg from 'pg'
+import type { ModelClient } from '../src/agent/model-client.js'
+import { createApp } from '../src/app.js'
+import { openDatabase } from '../src/database.js'
+import { validatePgTestUrl } from '../src/postgres/migration-cli.js'
+import { migrateSqliteToPostgres } from '../src/postgres/migration.js'
+
+const url = process.env.WORKBENCH_PG_TEST_URL
+const message = '请假须提前一天联系带班老师。'
+const replacement = '请假须提前两天联系带班老师。'
+function policy(version = '1', content = message, id = 'leave') {
+  return ['---', 'id: ' + id, 'version: ' + version, 'title: 请假办理', 'source: 合成制度',
+    'status: reviewed', 'desensitized: true', 'scope: {"campus":{"kind":"all"},"format":"any"}',
+    '---', '## 请假条件', content].join('\n')
+}
+
+
+test('shared workbench routes receive committed imports and enforce Wiki reviewer isolation', { skip: !url }, async () => {
+  const connectionString = validatePgTestUrl(url)
+  assert.equal(new URL(connectionString).host, '127.0.0.1:56547')
+  const schema = 'leader_test_flow_' + randomUUID().replaceAll('-', '')
+  const db = openDatabase(':memory:')
+  const fixture = createApp({ db, wikiEnabled: true, wikiMaintenanceEnabled: false })
+  const client = new pg.Client({ connectionString })
+  let owned = false
+  let app: Awaited<ReturnType<typeof createConfiguredApp>> | undefined
+  let calls = 0
+  const reviewModel: ModelClient = { async generate(request) {
+    calls++
+    const input = JSON.parse(request.input)
+    if (input.claims) return { supported: [1], complete: true, scopeMatches: true, conflict: false, question: '' }
+    const text = input.sources[0].text
+    return { claims: [{ source: 1, statement: text, quote: text }], question: '' }
+  } }
+  try {
+    const auth = new AccountAuth(db, '', 'member')
+    const teacher = await auth.register('teacher_flow', 'ExamplePwd123', false, undefined, undefined)
+    const member = await auth.register('member_flow', 'ExamplePwd987', false, undefined, undefined)
+    const cookies = { [accountCookie]: teacher.token }
+    const other = { [accountCookie]: member.token }
+    await client.connect()
+    await migrateSqliteToPostgres(db, client, schema, { apply: true, withSearch: true })
+    owned = true
+    app = await createConfiguredApp({ driver: 'postgres-rehearsal', schema },
+      { wikiEnabled: true, wikiReviewerIds: [teacher.user.id] },
+      async () => { throw new Error('SQLite services must not load') }, { autoReview: true, reviewModel })
+    const get = (path: string, actor = cookies) => app!.inject({ method: 'GET', url: '/api/' + path, cookies: actor })
+    assert.deepEqual((await get('wiki/access')).json(), { canReview: true })
+    assert.deepEqual((await get('wiki/access', other)).json(), { canReview: false })
+    assert.equal((await get('wiki', other)).statusCode, 403)
+    assert.equal((await app.inject({ method: 'POST', url: '/api/wiki/auto-review/retry', cookies: other })).statusCode, 403)
+    async function waitForPage(version: number) {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const dashboard = await get('wiki')
+        assert.equal(dashboard.statusCode, 200)
+        const { pages, autoReview } = dashboard.json()
+        assert.equal(autoReview.failure, '')
+        if (!autoReview.running && pages[0]?.version === version) return pages[0]
+        await delay(60)
+      }
+      throw new Error('Missing post-commit review')
+    }
+    await importPolicies(client, schema, [policy()])
+    const first = await waitForPage(1)
+    assert.ok(first.body.includes(message))
+    const before = calls
+    assert.equal((await importPolicies(client, schema, [policy()]))[0]!.imported, false)
+    await delay(120)
+    assert.equal(calls, before)
+    await importPolicies(client, schema, [policy('2', replacement)])
+    const second = await waitForPage(2)
+    assert.equal(second.id, first.id)
+    assert.ok(second.body.includes(replacement))
+    const path = 'wiki/pages/' + first.id
+    assert.equal((await get(path + '/history')).json().versions.length, 2)
+    const withdraw = (actor: typeof cookies) => app!.inject({
+      method: 'POST', url: '/api/' + path + '/withdraw', cookies: actor, payload: { version: 2 },
+    })
+    assert.equal((await withdraw(other)).statusCode, 403)
+    assert.equal((await withdraw(cookies)).statusCode, 200)
+    assert.deepEqual((await get('wiki')).json().pages, [])
+    const file = await app.inject({ method: 'POST', url: '/api/knowledge/documents?fileName=personal.txt',
+      cookies, headers: { 'content-type': 'application/octet-stream' }, payload: Buffer.from('个人测试的资料，只能由本人阅读。') })
+    assert.equal(file.statusCode, 201)
+    const document = 'knowledge/documents/' + file.json().id
+    assert.equal((await get(document, other)).statusCode, 404)
+    assert.equal((await get(document)).statusCode, 200)
+    assert.equal((await app.inject({ method: 'DELETE', url: '/api/' + document, cookies })).statusCode, 200)
+    assert.equal((await get(document)).statusCode, 404)
+  } finally {
+    await app?.close()
+    if (owned) await client.query(`DROP SCHEMA "${schema}" CASCADE`)
+    await client.end()
+    await fixture.close()
+    db.close()
+  }
+})
