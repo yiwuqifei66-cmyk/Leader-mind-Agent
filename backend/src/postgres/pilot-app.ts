@@ -1,5 +1,5 @@
 import { profile } from './profile.js';
-import { localAddress, rehearsalAddress } from './address.js';
+import { localAddress, rehearsalAddress, workbenchHosts } from './address.js';
 import { inspectPostgresJobs } from './jobs.js';
 import { registerScriptRoutes } from './script-routes.js';
 import Fastify, { type FastifyRequest, type InjectOptions } from 'fastify';
@@ -88,6 +88,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     await app.register(cookie);
 
     const address = profile.local ? localAddress(process.env) : rehearsalAddress(process.env);
+    const allowedHosts = workbenchHosts(address.port, process.env);
     const pending = new Set<Promise<void>>();
     app.addHook('onClose', async () => {
       await Promise.allSettled([...pending]);
@@ -101,8 +102,8 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     });
 
     app.addHook('onRequest', async (request) => {
-      if (request.raw.socket.localPort === address.port && request.headers.host !== '127.0.0.1:' + address.port) {
-        throw new RequestError(403, 'ORIGIN_FORBIDDEN', '请通过本机演练地址访问。');
+      if (request.raw.socket.localPort === address.port && !allowedHosts.has(request.headers.host ?? '')) {
+        throw new RequestError(403, 'ORIGIN_FORBIDDEN', '请通过本机工作台地址访问。');
       }
       if (request.method === 'GET' || request.method === 'HEAD') {
         return;

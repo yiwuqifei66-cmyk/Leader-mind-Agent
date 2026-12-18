@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { storageTarget } from '../src/database.js'
 import { assertLocalServingTarget, localWikiSettings, pgProfile } from '../src/postgres/profile.js'
-import { localAddress, rehearsalAddress } from '../src/postgres/address.js'
+import { localAddress, rehearsalAddress, workbenchHosts } from '../src/postgres/address.js'
 
 test('local workbench and disposable rehearsals use disjoint targets and ports', () => {
   const env = { WORKBENCH_STORAGE: 'postgres-local', WORKBENCH_PG_SCHEMA: 'leader_local_ready' }
@@ -33,4 +33,17 @@ test('workbench 3001 requires the verified live schema and preview never serves 
   assert.throws(() => assertLocalServingTarget(live, 3001, live.replace(/a$/, 'b')))
   assert.deepEqual(localWikiSettings({ WORKBENCH_WIKI_REVIEWER_IDS: 'explicit' }), { wikiEnabled: true })
   assert.deepEqual(localWikiSettings({ WORKBENCH_WIKI_REVIEWER_IDS: '', WORKBENCH_WIKI_ENABLED: 'false' }), { wikiEnabled: false })
+})
+
+
+test('the local UI proxy preserves its Host while rehearsal and unrelated hosts stay isolated', () => {
+  const defaults = workbenchHosts(3001, {})
+  assert.ok(defaults.has('127.0.0.1:3001'))
+  assert.ok(defaults.has('127.0.0.1:5173'))
+  assert.equal(defaults.has('outside.invalid:5173'), false)
+  assert.equal(defaults.has('127.0.0.1:56550'), false)
+  assert.deepEqual([...workbenchHosts(56548, {})], ['127.0.0.1:56548'])
+  assert.deepEqual([...workbenchHosts(56550, {})], ['127.0.0.1:56550'])
+  assert.deepEqual([...workbenchHosts(3001, { WORKBENCH_UI_PORT: '5179' })], ['127.0.0.1:3001', '127.0.0.1:5179'])
+  assert.throws(() => workbenchHosts(3001, { WORKBENCH_UI_PORT: '70000' }))
 })

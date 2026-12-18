@@ -17,3 +17,16 @@ export function localAddress(env: NodeJS.ProcessEnv) {
   }
   return { host, port: Number(port) }
 }
+
+
+// Vite keeps the browser's original Host. Restrict the exception to the
+// loopback UI that proxies the local workbench, never the rehearsal ports.
+export function workbenchHosts(port: number, env: NodeJS.ProcessEnv) {
+  const allowed = new Set(['127.0.0.1:' + port])
+  if (port === 3001) {
+    const ui = Number(env.WORKBENCH_UI_PORT || 5173)
+    if (!Number.isInteger(ui) || ui < 1 || ui > 65535) throw new Error('本机前端端口无效。')
+    allowed.add('127.0.0.1:' + ui)
+  }
+  return allowed
+}
