@@ -6,6 +6,8 @@
 
 [启动入口](../backend/src/server.ts)根据显式配置进入[演练接口](../backend/src/postgres/pilot-app.ts)。该模式只监听 127.0.0.1 的 56548 端口，经[连接池](../backend/src/postgres/connection.ts)访问独立的 PostgreSQL 17 数据库。[本地问答](../backend/src/postgres/local-run.ts)复用教务问答规则，按会话读取最近 12 条消息。报价追问重新查证依据，正式回答和引用在同一事务内提交。[事件订阅](../backend/src/postgres/run-events.ts)从库中读取快照和后续变更，预览时重新核对账号、原文版本及适用范围。详见[演练结果和排错入口](POSTGRESQL_REHEARSAL.md)。
 
+[主服务组装](../backend/src/app.ts)先选择存储，再加载对应依赖。会话、记忆、个人上传和 [Wiki 审核](../backend/src/wiki-routes.ts)共用路由，问答执行器和部分资料路由仍分开实现。[批量导入](../backend/src/postgres/import.ts)提交后通知同一架构的监听器，启动和重连时复核遗漏变化。[审核服务](../backend/src/postgres/wiki-review.ts)在内存中复用原规则，落库前比较共享原文与审核快照。出现并发变化会重新核对。个人文件和私聊不进入审核快照。
+
 ## Wiki 自动审核
 
 样例内容核查记录写入 wiki_source_assessments，按文档、版本和内容摘要匹配。参考稿仅退出重复提醒，未解决事项展示具体问题。正式摘录独立版本化，逐条检查的来源号与结论序号分开。见[复核记录](w3-review/content-review.md)。

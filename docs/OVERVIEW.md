@@ -1,6 +1,6 @@
 # 项目概览（OVERVIEW）
 
-工作台日常使用 SQLite。[PostgreSQL 本机演练](POSTGRESQL_REHEARSAL.md)覆盖副本迁移、知识检索、主服务本地问答、流式续传与附件。生产切换仍需补齐后台业务、模型链路和恢复验收。
+工作台日常使用 SQLite。[PostgreSQL 本机验收](POSTGRESQL_REHEARSAL.md)覆盖主服务本地问答、流式续传、附件、批量导入、Wiki 审核、个人资料和记忆提炼。正式切换仍需完成模型与团队资料联调、剩余接口核对和恢复验收。
 
 教务 Wiki 的[已发布范围](w3-review/content-review.md)和[精简确认单](w3-review/questions-for-confirmation.md)按条款区分已核事实与未决问题。
 

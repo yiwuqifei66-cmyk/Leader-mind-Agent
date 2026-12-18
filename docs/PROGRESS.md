@@ -4,7 +4,7 @@
 
 ## 当前状态与切片
 
-- **2026-12-17 · 主服务已接入 PostgreSQL 本机演练模式，日常仍用 SQLite。** [验收记录](POSTGRESQL_REHEARSAL.md)覆盖 36 张表、5,116 行、11 页 Wiki、12 条引用。合成数据已验证报价追问、文本附件读取、断线续传、重试与注销。下一步补齐后台任务、Wiki 审核和资料导入，核对正式问答链路及写入后恢复。
+- **2026-12-18 · PostgreSQL 已接入主服务的资料导入、Wiki 审核、个人资料与记忆提炼，日常仍用 SQLite。** [验收记录](POSTGRESQL_REHEARSAL.md)含副本对账和最新回归结果。后端 422 项、前端 19 项全部通过。审核使用合成模型，未切换工作库。下一步核对模型与团队资料、剩余接口和开放写入后的恢复。
 
 - **仓库**为 `Leader-mind-Agent`，当前本机分支为 `docs/initial-project-planning`。
 - **远程**为个人仓库 `yiwuqifei66-cmyk/Leader-mind-Agent`，当前开发分支跟踪远程默认分支 `origin/main`。
