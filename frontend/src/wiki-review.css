@@ -179,3 +179,71 @@
   .wiki-queues button { flex: 1; }
   .wiki-review .personal-action { white-space: normal; max-width: 100%; }
 }
+
+.wiki-admin { font-size: 13px; color: var(--subtle); }
+.wiki-admin > div { color: var(--ink); }
+.wiki-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.wiki-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.wiki-columns .wiki-pane { height: clamp(430px, 59vh, 740px); }
+.wiki-pane-title, .wiki-find {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.wiki-pane-title { min-height: 35px; }
+.wiki-pane-title small, .wiki-find span { color: var(--subtle); font-size: 12px; }
+.wiki-pane select, .wiki-find {
+  background: var(--wash);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding: 6px 8px;
+  border-radius: 6px;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+.wiki-find input { width: 0; flex: 1; background: transparent; border: none; }
+.wiki-find button { padding: 3px; border: none; background: transparent; }
+.wiki-find button:hover { background: var(--accent-wash); }
+.wiki-scroll {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  position: relative;
+  line-height: 1.9;
+  padding-right: 6px;
+}
+.wiki-original { white-space: pre-wrap; padding-top: 6px; border-top: 1px solid var(--line); }
+.wiki-original mark { color: var(--accent-strong); background: var(--accent-wash); }
+.wiki-original mark[aria-current=true] { color: #153b26; background: #b6e6bf; border-bottom: 2px solid #21864c; }
+.wiki-reading h3 { font-size: 20px; line-height: 1.45; margin: 0 0 16px; }
+.wiki-reading h4 { margin: 18px 0 6px; font-size: 16px; }
+.wiki-reading p { margin: 0 0 8px; white-space: pre-wrap; }
+.wiki-single .wiki-reading { max-width: 45em; margin: 6px auto; font-size: 15px; }
+.wiki-note, .wiki-reading mark {
+  background: #fff2ce;
+  color: #744314;
+}
+.wiki-note { border-left: 3px solid #d39a35; padding: 8px 10px; font-size: 13px; margin: 0; }
+@container (max-width: 1030px) {
+  .wiki-review-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .wiki-list { max-height: 114px; }
+}
+@container (max-width: 680px) {
+  .wiki-decisions { position: static; }
+  .wiki-columns { grid-template-columns: minmax(0, 1fr); }
+  .wiki-pane { padding: 10px; }
+  .wiki-columns .wiki-pane { height: clamp(350px, 53vh, 580px); }
+}
