@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openDatabase } from "./database.js";
+import { openDatabase, storageTarget } from "./database.js";
 import { KnowledgeStore } from "./knowledge.js";
 
 function resolveInputs(args: string[]): string[] {
@@ -17,9 +17,40 @@ function resolveInputs(args: string[]): string[] {
   return args.map((path) => resolve(workingDirectory, path));
 }
 
-function main(args: string[]): void {
+async function importRehearsal(paths: string[], schema: string) {
+  const { default: pg } = await import("pg");
+  const { validatePgTestUrl } = await import("./postgres/migration-cli.js");
+  const { importPolicies, PolicyImportError } = await import("./postgres/import.js");
+  try {
+    const connectionString = validatePgTestUrl(process.env.WORKBENCH_PG_TEST_URL);
+    if (new URL(connectionString).host !== "127.0.0.1:56547") {
+      throw new PolicyImportError("仅允许连接本机专用 PostgreSQL 演练服务。");
+    }
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    const inputs = paths.map(path => decoder.decode(readFileSync(path)));
+    const client = new pg.Client({ connectionString });
+    try {
+      await client.connect();
+      const results = await importPolicies(client, schema, inputs);
+      const imported = results.filter(result => result.imported).length;
+      console.log(`演练库已导入 ${imported} 份制度，跳过 ${results.length - imported} 份相同版本。`);
+    } finally {
+      await client.end();
+    }
+  } catch (error) {
+    if (error instanceof PolicyImportError) throw error;
+    throw new Error("演练库导入未能确认完成，请核对文件、连接和目标数据。");
+  }
+}
+
+async function main(args: string[]): Promise<void> {
   const paths = resolveInputs(args);
   const seed = args[0] === "--seed";
+  const target = storageTarget();
+  if (target.driver === "postgres-rehearsal") {
+    if (seed) throw new Error("演练库禁止导入待核样例。");
+    return importRehearsal(paths, target.schema);
+  }
   const db = openDatabase();
   try {
     const store = new KnowledgeStore(db);
@@ -41,7 +72,7 @@ function main(args: string[]): void {
 }
 
 try {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;
