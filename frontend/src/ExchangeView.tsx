@@ -1,6 +1,7 @@
 import { ArrowUpRight, BookmarkPlus, ChevronRight, CircleAlert, Download, FileText, Globe } from 'lucide-react'
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { ActionDraftBar } from './ActionDraftBar'
+import { AnswerLoading, AnswerLoadingClock } from './AnswerLoading'
 import { BrandMark } from './BrandMark'
 import { MissingInfoCard } from './MissingInfoCard'
 import { RunTracePanel } from './RunTracePanel'
@@ -102,6 +103,8 @@ export function ExchangeView({
   const thinking = running ? snapshot?.thinking ?? exchange.thinking : exchange.thinking
   const openThinking = active && !bodyText
   const latestPhase = trace?.at(-1)?.phase
+  const waiting = (running || finishing) && !failed && !visibleText
+  const streaming = (running || finishing) && !failed && Boolean(visibleText)
   const assistantMessageId = answer?.id
   const candidate = answer && createExperienceCandidate(answer, question, conversationId, runId)
   const kind = answer?.kind
@@ -120,8 +123,8 @@ export function ExchangeView({
     effective?.format && effective.format !== fields?.format && `形式：${effective.format === 'online' ? '线上' : '线下'}`].filter(Boolean)
 
   let progress = '正在准备回答'
-  if (latestPhase === 'verifying_citations') progress = `正在${traceLabels[latestPhase]}`
-  else if (snapshot?.text || text) progress = '正在生成回答'
+  if (running && latestPhase === 'verifying_citations') progress = `正在${traceLabels[latestPhase]}`
+  else if (snapshot?.text || text || finishing) progress = '正在生成回答'
   else if (latestPhase) progress = `正在${traceLabels[latestPhase]}`
   else if (!runId) progress = uploadingFile && !attachment ? '正在上传附件' : '正在发送问题'
 
@@ -141,13 +144,29 @@ export function ExchangeView({
         <div className={card ? 'answer-shell answer-card' : 'answer-shell'}>
           {card && (
             <header className="answer-card-header">
-              <div className="answer-identity"><BrandMark /><span>Leader Agent</span></div>
-              {active && (
+              <div className="answer-identity">
+                {streaming ? (
+                  <img
+                    className="answer-identity-mascot"
+                    src="/leader-assistant.png"
+                    alt=""
+                    width={24}
+                    height={24}
+                    decoding="async"
+                  />
+                ) : (
+                  <BrandMark />
+                )}
+                <span>Leader Agent</span>
+              </div>
+              {waiting ? (
+                <AnswerLoadingClock key={exchange.id} paused={interrupted} />
+              ) : (active || finishing) && streaming ? (
                 <p className="answer-progress" role="status">
                   <span className="answer-progress-dots" aria-hidden="true"><span /><span /><span /></span>
                   {progress}
                 </p>
-              )}
+              ) : null}
               {structuredAnswer && !failed && !finishing && (
                 <>
                   {unresolved && <span className="answer-card-status">{webOnly ? '仅网络参考' : draftOnly ? '沟通参考' : unresolved}</span>}
@@ -165,7 +184,7 @@ export function ExchangeView({
           {thinking && <ThinkingPanel
             key={`${runId ?? exchange.id}:${openThinking}`} text={thinking} open={openThinking} />}
           <section className="answer-content" aria-busy={active || finishing}>
-            {isStreaming && !failed && <div className="answer-playback-actions">
+            {isStreaming && !failed && Boolean(visibleText) && <div className="answer-playback-actions">
               <button type="button" className="answer-skip" onClick={skipToEnd}>立即显示全部</button>
             </div>}
             {failed ? (
@@ -187,7 +206,14 @@ export function ExchangeView({
               </div>
             ) : running || finishing ? (
               visibleText ? <p className="streaming-answer">{visibleText}</p>
-                : <div className="answer-placeholder" aria-hidden="true"><span /><span /></div>
+                : <AnswerLoading
+                    trace={trace}
+                    runId={runId}
+                    uploadingFile={uploadingFile}
+                    hasAttachment={Boolean(attachment)}
+                    hasBodyText={Boolean(bodyText)}
+                    interrupted={interrupted}
+                  />
             ) : answer ? (
               answer.kind === 'conversation' ? (
                 <div className="space-y-2">

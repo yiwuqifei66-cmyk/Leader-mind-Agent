@@ -1,0 +1,446 @@
+/* ───────── 回答等待态与流式头衔小助手（B1+B3 融合） ───────── */
+
+.answer-identity-mascot {
+  display: block;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin: -2px 0;
+  object-fit: contain;
+  user-select: none;
+}
+
+.answer-loading-clock {
+  margin-left: auto;
+  color: var(--subtle);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.answer-loading-clock.is-paused {
+  color: var(--warning);
+}
+
+.answer-loading {
+  margin: -14px calc(var(--reply-padding) * -1);
+  overflow: hidden;
+}
+
+.answer-loading-lead {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-height: 118px;
+  padding: 18px var(--reply-padding) 16px;
+  background: linear-gradient(
+    110deg,
+    color-mix(in srgb, var(--accent-wash) 58%, transparent),
+    transparent 68%
+  );
+}
+
+.answer-loading-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.answer-loading-msg {
+  display: block;
+  margin: 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+.answer-loading-ref {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  color: var(--subtle);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.answer-loading-ref svg {
+  flex: none;
+  color: var(--accent);
+}
+
+/* 小助手主体与眨眼/星星/道具动效 */
+.answer-loading-mascot {
+  position: relative;
+  flex: none;
+  width: 82px;
+  height: 83px;
+}
+
+.answer-loading-head {
+  position: absolute;
+  top: -9%;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 72%;
+  animation: al-float 3s ease-in-out infinite;
+}
+
+.answer-loading[data-stage="ready"] .answer-loading-head {
+  top: 0;
+}
+
+.answer-loading-head img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+
+.answer-loading-head::after {
+  content: "";
+  position: absolute;
+  top: 8%;
+  left: 74%;
+  width: 15%;
+  height: 15%;
+  background: #fff8c4;
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+  animation: al-star 2.5s ease-in-out infinite;
+}
+
+.answer-loading-eye {
+  position: absolute;
+  left: 31.8%;
+  top: 52%;
+  width: 8.5%;
+  height: 13%;
+  border-radius: 45%;
+  background: linear-gradient(#fcfdff, #ffffff);
+  font-style: normal;
+}
+
+.answer-loading-eye + .answer-loading-eye {
+  left: 58.7%;
+}
+
+.answer-loading-eye::after {
+  content: "";
+  display: block;
+  width: 78%;
+  height: 92%;
+  margin: auto;
+  border-radius: 50% / 28%;
+  background: #0d2148;
+  animation: al-blink 4.2s infinite;
+}
+
+.answer-loading[data-stage="check"] .answer-loading-head {
+  animation: al-nod 2.6s ease-in-out infinite;
+}
+
+.answer-loading[data-stage="check"] .answer-loading-eye::after {
+  animation: al-read 2.5s infinite;
+}
+
+.answer-loading-prop {
+  display: none;
+  position: absolute;
+  bottom: 1%;
+  left: 0;
+  right: 0;
+  margin: auto;
+  perspective: 90px;
+  filter: drop-shadow(0 3px 3px rgba(20, 82, 133, 0.16));
+}
+
+:root[data-theme="dark"] .answer-loading-prop {
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.42));
+}
+
+.answer-loading[data-stage="check"] .answer-loading-book,
+.answer-loading[data-stage="search"] .answer-loading-glass {
+  display: block;
+}
+
+/* 翻书与小手（核对资料适用范围 / 核验原文引用） */
+.answer-loading-book {
+  width: 58%;
+  height: 28%;
+}
+
+.answer-loading-book i {
+  position: absolute;
+  inset: 0 50% 0 0;
+  border: 1.5px solid #216b9c;
+  border-radius: 4px 3px 1px 3px;
+  background: #fffef5;
+  box-shadow: 0 2px 0 #164778;
+  transform: skewY(10deg);
+  font-style: normal;
+}
+
+.answer-loading-book i + i {
+  inset: 0 0 0 50%;
+  transform: skewY(-10deg);
+}
+
+.answer-loading-book i::after {
+  content: "";
+  position: absolute;
+  inset: 5px 3px;
+  background: repeating-linear-gradient(#97c5db 0 1px, transparent 1px 4px);
+}
+
+.answer-loading-book i:last-of-type {
+  transform-origin: left;
+  background: #e7f6ff;
+  box-shadow: none;
+  animation: al-flip 1.8s ease-in-out infinite;
+}
+
+.answer-loading-hands::before,
+.answer-loading-hands::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: 23%;
+  height: 54%;
+  border: 1px solid #198ac2;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #64dbff, #118bca);
+}
+
+.answer-loading-hands::before {
+  left: -13%;
+}
+
+.answer-loading-hands::after {
+  right: -13%;
+}
+
+/* 放大镜（检索资料 / 网络参考） */
+.answer-loading-glass {
+  width: 43%;
+  left: 57%;
+  animation: al-look 2s ease-in-out infinite;
+}
+
+/* 四段式进度指示 */
+.answer-loading-steps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 14px var(--reply-padding) 18px;
+  list-style: none;
+  color: var(--subtle);
+  font-size: 13px;
+}
+
+.answer-loading-step-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.answer-loading-step-item:not(:first-child) {
+  flex: 1;
+}
+
+.answer-loading-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  white-space: nowrap;
+}
+
+.answer-loading-step-dot {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.answer-loading-step[data-state="now"] {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.answer-loading-step[data-state="now"] .answer-loading-step-dot {
+  border: 2px solid var(--accent-border);
+  border-top-color: var(--accent);
+  animation: al-spin 1s linear infinite;
+}
+
+.answer-loading-step[data-state="done"] .answer-loading-step-dot {
+  border-color: transparent;
+  background: var(--success-wash);
+  color: var(--success);
+}
+
+.answer-loading-track {
+  flex: 1;
+  min-width: 10px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--line);
+}
+
+.answer-loading-track[data-state="past"] {
+  background: var(--accent-border);
+}
+
+.answer-loading-track[data-state="flow"] {
+  background: linear-gradient(
+    100deg,
+    var(--accent-border) 30%,
+    var(--accent) 50%,
+    var(--accent-border) 70%
+  );
+  background-size: 220% auto;
+  animation: al-run 2s linear infinite;
+}
+
+/* 暂停态（连接中断） */
+.answer-loading[data-paused="true"] *,
+.answer-loading[data-paused="true"] *::before,
+.answer-loading[data-paused="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+/* 关键帧 */
+@keyframes al-float {
+  0%, 100% { transform: translateY(1px) rotate(-3deg); }
+  50% { transform: translateY(-3px) rotate(3deg); }
+}
+
+@keyframes al-star {
+  0%, 100% { opacity: 0; transform: scale(.1); }
+  45% { opacity: 1; transform: scale(1) rotate(90deg); }
+}
+
+@keyframes al-blink {
+  0%, 43%, 50%, 100% { transform: scaleY(1); }
+  46% { transform: scaleY(.12); }
+}
+
+@keyframes al-read {
+  0%, 100% { transform: translate(-10%, 9%); }
+  65% { transform: translate(12%, 9%); }
+  80% { transform: scaleY(.1); }
+  86% { transform: scaleY(1); }
+}
+
+@keyframes al-nod {
+  0%, 55%, 100% { transform: translateY(-2px); }
+  66%, 85% { transform: translateY(2px) rotate(2deg); }
+  75% { transform: translateY(-1px); }
+}
+
+@keyframes al-flip {
+  0%, 15% { transform: rotateY(0) skewY(-10deg); }
+  85%, 100% { transform: rotateY(-180deg) skewY(-10deg); }
+}
+
+@keyframes al-look {
+  0%, 100% { transform: translate(-5px, -1px) rotate(4deg); }
+  50% { transform: translate(4px, -7px) rotate(-6deg); }
+}
+
+@keyframes al-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes al-run {
+  to { background-position: -220%; }
+}
+
+/* 响应式：中小屏与 320px 极窄视口 */
+@media (max-width: 650px) {
+  .answer-loading-lead {
+    gap: 12px;
+    min-height: 96px;
+    padding: 14px 12px;
+  }
+  .answer-loading-mascot {
+    width: 63px;
+    height: 63px;
+  }
+  .answer-loading-msg {
+    font-size: 14px;
+  }
+  .answer-loading-ref {
+    font-size: 12px;
+  }
+  .answer-loading-steps {
+    gap: 5px;
+    padding: 12px 12px 14px;
+    font-size: 12px;
+  }
+  .answer-loading-step-item {
+    gap: 5px;
+  }
+  .answer-loading-step {
+    gap: 4px;
+  }
+  .answer-loading-step-dot {
+    width: 13px;
+    height: 13px;
+    font-size: 10px;
+  }
+}
+
+@container answer-stack (max-width: 310px) {
+  .answer-loading-lead {
+    gap: 10px;
+    min-height: 84px;
+    padding: 12px;
+  }
+  .answer-loading-mascot {
+    width: 54px;
+    height: 55px;
+  }
+  .answer-loading-steps {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 10px;
+    padding: 10px 12px 14px;
+  }
+  .answer-loading-step-item:not(:first-child) {
+    flex: initial;
+  }
+  .answer-loading-track {
+    display: none;
+  }
+}
+
+/* 减少动态效果 */
+@media (prefers-reduced-motion: reduce) {
+  .answer-loading-head,
+  .answer-loading-head::after,
+  .answer-loading-eye::after,
+  .answer-loading-book i:last-of-type,
+  .answer-loading-glass,
+  .answer-loading-step[data-state="now"] .answer-loading-step-dot,
+  .answer-loading-track[data-state="flow"] {
+    animation: none !important;
+  }
+  .answer-loading-step[data-state="now"] .answer-loading-step-dot {
+    border-color: var(--accent);
+    background: var(--accent-wash);
+  }
+  .answer-loading-track[data-state="flow"] {
+    background: var(--accent);
+  }
+}
