@@ -166,9 +166,62 @@ npm test
   npm run knowledge:import-canonical -- "C:\approved\refund-policy.md" --topic finance --summary "公司正式退费处理时限规范"
   ```
 
-  会同时更新权威人读手册与后台 FTS5 检索索引，改一次人机同步。生产容器更新代码后，在容器内运行 `node backend/dist/build-canonical-knowledge.js` 即可为线上持久化库生成权威手册映射。
+  会同时更新权威人读手册与后台 FTS5 检索索引，改一次人机同步。该段为 SQLite 流程，生产 PostgreSQL 的应用更新不执行此命令。
 
-## 生产部署（Docker 单容器 + Nginx HTTPS）
+## 生产 PostgreSQL 17
+
+### 已发布范围
+
+按[项目进度](PROGRESS.md)记录，2026-12-18 完成生产库切换，12 月 19 日发布 `edu-20261219-152130`。这份记录描述当次发布，排查时先核对在跑镜像，不能用本地 HEAD 推断线上版本。
+
+- 产品名称为“教务智能体”。应用镜像同时交付前端和后端，包含问答、知识库、我的记忆三页改版，小助手加载态及自适应回答卡片。思考区和行动草稿已移除。普通回答、重点话术、短答和预约核对表按内容呈现。
+- 当次已备份旧版与生产库，仅重建应用。HTTPS 登录页、静态资源、健康检查和容器内隔离自称检查通过。账号、会话、消息、运行、Wiki 页及来源计数与备份时一致。当时 11 页有效，3 名审核员匹配，Wiki 已开启。这些数字是当次快照。未用真实账号新增对话，业务验收仍待完成。
+
+### 下一次发布前
+
+**12 月 20 日整改候选尚未放行。** 先核对工作区的 `docs/RELEASE_RECORD.md` 和 `docs/REMEDIATION_20261219.md`。部署材料缺失时先补齐受控版本。不要直接从混有未提交改动的开发目录打包。
+
+1. 核对发布提交、锁文件、Dockerfile、生产编排、迁移与复制工具、镜像摘要及前端资源清单。编排与复制工具须实际包含在发布材料中。按候选记录在干净环境完成发布检查。
+2. 对照候选代码与容器实际收到的配置。当前工作区的 `compose.production-pg.yml` 设置了 `WORKBENCH_TRUST_PROXY`，尚未显式传入 `WORKBENCH_TRUSTED_PROXY_IPS` 和 `WORKBENCH_REGISTRATION`。仅在 Compose 的项目 .env 中增加变量不能保证应用收到。候选生产注册缺省为 invite，代理缺省仅信任回环。按真实直连地址核对代理名单、HTTPS 转发、邀请或关闭注册、默认 member、管理员接管及独立审核名单。先在隔离环境走通登录与权限检查。示例 IP 和 Wiki 开关不得覆盖生产实值。
+3. 涉及数据库结构、账号口令、停用状态或文件格式变化时，先验证旧数据迁移、恢复与回退兼容性。按整改台账完成受控补列和全量基线更新。未满足条件时停止，不能靠重建应用代替迁移。
+
+### 生产定位与只读检查
+
+以下命令在服务器 Bash 运行。进入 `/opt/leader-workbench/app`，核对服务器 .env 选择 `COMPOSE_FILE=compose.production-pg.yml` 和 `COMPOSE_PROJECT_NAME=leader-prod`。保留 .env、上级 pg-secrets、只读数据目录、Wiki 名单与报价校验配置以及 `leader-prod_pgdata` 卷。只输出必要的元数据。
+
+```bash
+cd /opt/leader-workbench/app || exit 1
+docker compose config --services
+docker compose ps
+docker compose images
+docker compose exec -T postgres pg_isready -U postgres -d leader_production
+curl -fsS -H 'Host: jiaowu.luisclaw.cloud' http://127.0.0.1:13001/api/health
+curl -fsS https://jiaowu.luisclaw.cloud/api/health
+```
+
+应看到 postgres 和 leader-workbench 两个服务。它们共享网络命名空间，宿主机回环 13001 转到应用 3001，端口映射显示在 postgres 服务下。数据库只监听共享命名空间内的回环 5432。直接用宿主机端口作为 Host 可能被拒绝。部署前按[数据库手册](ops/CLOUD_DATA_ACCESS.md)确认库和架构。
+
+### 备份、更新与恢复
+
+1. 记录现有应用镜像 ID、可恢复的镜像副本与对应配置、数据库容器 ID、备份位置及业务计数。按[数据库手册](ops/CLOUD_DATA_ACCESS.md)备份并核实可恢复性。保留旧版本及持久化文件。
+2. **仅适用于已获发布授权、数据库健康且无需变更数据库服务的应用更新。** 将批准的构建内容同步至应用目录，保留服务器配置。核对构建产物与批准清单。仅重建应用，避免影响同机其他服务。
+
+```bash
+docker compose up -d --no-deps --build --wait leader-workbench
+```
+
+3. 重跑上述只读检查，核对数据库容器 ID、应用镜像、HTTPS 首页标题、实际引用的 JS、CSS 和小助手图片与发布清单。对照更新前后业务计数，正常写入导致的变化单独解释。通过授权的验收账号检查登录、逐轮依据、资料预览、记忆及审核权限，记录已完成项和未测项。健康接口成功不能替代登录与业务验收。
+4. 若登录、权限、原文或数据检查失败，暂停放行。仅在结构、账号和文件格式兼容时，恢复留存的应用镜像和配套配置并重新核验。有数据风险时先冻结写入、保全增量，在独立目标恢复并核验后再决定切换。禁止删除卷或直接切回旧 SQLite。
+
+### 迁移历史
+
+2026-12-18 切换时的旧快照位于 `/opt/leader-workbench/pg-backups/live.sqlite` 和 `live.sqlite.dump`，旧代码在同目录 sqlite-app。这些文件不含切换后写入的数据。
+
+首次导入使用 scripts/production-pg-copy.mjs，限离线迁移容器，NODE_ENV=migration、WORKBENCH_STORAGE=postgres-offline-copy、WORKBENCH_PG_SCHEMA=leader_live，挂载只读 /snapshot.sqlite 和 /run/secrets/workbench_pg，连接专用空库。参数 copy 仅新建架构，无参数只核验。生产应用使用 postgres-production，禁止复用测试连接。
+
+
+<details>
+<summary>历史 SQLite 单容器部署（已停用，不适用于现网）</summary>
 
 生产环境由后端 Fastify 同源托管构建后的 `frontend/dist`（免生产 Vite 代理与 CORS），使用 `node:24-slim` 多阶段镜像与宿主机持久化目录，零干扰服务器上其他服务。给非开发老师的访问说明见 [老师试用说明](ops/TRIAL_ACCESS.md)。
 
@@ -223,3 +276,5 @@ docker exec leader-workbench node backend/dist/attach-knowledge-file.js <documen
 - **备份数据库**：先停止容器或低峰期复制 `/opt/leader-workbench/data/workbench.sqlite*`；恢复时放回文件并 `docker restart leader-workbench`。
 - **云端数据查询、反馈导出与热备脚本**：详见 [云端数据库访问与导出手册](ops/CLOUD_DATA_ACCESS.md)。
 - **云服务器配置查看、体检与日常运维**：详见 [云服务器配置查看与运维手册](ops/CLOUD_SERVER_MANUAL.md)。
+
+</details>

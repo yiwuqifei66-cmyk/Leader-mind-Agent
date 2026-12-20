@@ -14,9 +14,9 @@
 | 教务智能体公网网址 | `https://jiaowu.luisclaw.cloud`（DNS 托管在腾讯云 DNSPod） |
 | 宿主机反代 | Nginx（监听公网 `80` / IPv4 `443`；配置位于 `/etc/nginx/sites-available/jiaowu.luisclaw.cloud`） |
 | HTTPS 证书 | Let's Encrypt（Certbot 自动续期，证书位于 `/etc/letsencrypt/live/jiaowu.luisclaw.cloud/`） |
-| 应用容器 | Docker 容器 `leader-workbench`（内存限额 `512m`，仅映射宿主机回环 `127.0.0.1:13001 -> 3001`） |
-| 应用代码目录 | `/opt/leader-workbench/app`（含 `Dockerfile`、`docker-compose.yml`） |
-| 持久化数据目录 | `/opt/leader-workbench/data`（挂载为容器 `/app/.data`，含 `workbench.sqlite` 与 `model.env`） |
+| 应用与数据库 | Compose 项目 `leader-prod`，服务 `leader-workbench` 和 `postgres` 共享网络命名空间。应用限额 512 MiB，宿主机回环 13001 映射到应用 3001 |
+| 应用代码目录 | `/opt/leader-workbench/app`，服务器 .env 选用 `compose.production-pg.yml` |
+| 数据与配置 | 生产 PostgreSQL 17 使用 `leader-prod_pgdata`。data 目录只读挂载，保留 model.env、上级 pg-secrets 和服务器 .env |
 | 同机其他核心服务 | `leader-rag-dev-postgres`（预留 PostgreSQL 17 + pgvector，仅监听 `127.0.0.1:15432`）、`wb.luisclaw.cloud`、`xinghe-*`、`mailu-*` 等（**严禁误操作**） |
 
 ---
@@ -48,9 +48,10 @@ echo "=== 3. Docker 容器状态 ==="
 docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
 echo "=== 4. 容器实时资源占用 ==="
 docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}"
-echo "=== 5. 教务智能体健康与数据目录 ==="
+echo "=== 5. 教务智能体健康与服务状态 ==="
 curl -sS -m 5 https://jiaowu.luisclaw.cloud/api/health; echo ""
-ls -lh /opt/leader-workbench/data
+cd /opt/leader-workbench/app || exit 1
+docker compose ps
 echo "=== 6. 证书状态 ==="
 certbot certificates --cert-name jiaowu.luisclaw.cloud 2>&1 | grep -E "Certificate Name|Domains|Expiry Date"
 '@
@@ -82,10 +83,12 @@ docker inspect leader-workbench --format '{{json .HostConfig.Memory}}'  # 核对
 
 ### 3. 教务智能体配置与运行日志
 ```bash
-cat /opt/leader-workbench/app/docker-compose.yml   # 看环境变量（如 WORKBENCH_DEFAULT_ROLE）、端口、挂载
-ls -lh /opt/leader-workbench/data                  # 看 workbench.sqlite 体积与 model.env 权限（应为 -rw-------）
-docker logs --tail 50 leader-workbench             # 看最近 50 行日志
-docker logs --tail 50 -f leader-workbench          # 实时滚动跟踪日志（Ctrl+C 退出）
+cd /opt/leader-workbench/app || exit 1
+docker compose config --services
+docker compose ps
+docker compose images
+docker compose logs --tail 50 leader-workbench
+curl -fsS -H "Host: jiaowu.luisclaw.cloud" http://127.0.0.1:13001/api/health
 ```
 
 ### 4. Nginx 网站配置与报错日志
@@ -117,10 +120,9 @@ systemctl status docker --no-pager   # 查看 Docker 引擎状态
 
 | 场景 | 服务器执行命令 | 说明 |
 | --- | --- | --- |
-| **重启教务智能体容器** | `docker restart leader-workbench` | 约 3 秒恢复；持久化数据在 `/opt/leader-workbench/data`，不丢账号与记录 |
-| **更新线上代码并重建容器** | `cd /opt/leader-workbench/app && DOCKER_BUILDKIT=0 docker compose build && docker compose up -d` | 先把新代码同步到 `/opt/leader-workbench/app`；因本机未装 `buildx`，需带 `DOCKER_BUILDKIT=0` |
-| **试用结束：关闭全员 Leader 开关** | 编辑 `/opt/leader-workbench/app/docker-compose.yml` 删除 `WORKBENCH_DEFAULT_ROLE: leader` 后执行 `docker compose up -d` | 底层数据库原存 `member`，关开关后普通老师自动恢复成员权限，免手工改库 |
-| **指定某个正式 Leader 账号** | `docker exec leader-workbench node backend/dist/set-account-role.js <username> leader` | 仅对目标账号生效 |
+| 重启应用 | 在应用目录执行 `docker compose restart leader-workbench` | 仅重启现有应用，配置变更须重新创建容器 |
+| 更新应用 | 按[生产部署与恢复](../RUNBOOK.md#生产-postgresql-17)执行 | 先完成备份与兼容性核对，保留 PostgreSQL 服务和卷 |
+| 注册与授权 | 核对已部署版本及其账号工具 | 角色和审核名单分别核实，禁止套用历史全员 Leader 开关 |
 | **安全重载 Nginx** | `nginx -t && systemctl reload nginx` | **必须先 `nginx -t` 通过再 reload**；注意本机 IPv6 443 被 Tailscale 占用，站点仅写 `listen 443 ssl;` 勿写 `listen [::]:443` |
 
 ---
@@ -139,6 +141,6 @@ systemctl status docker --no-pager   # 查看 Docker 引擎状态
 
 ## 六、相关手册索引
 
-- 查询/导出线上数据库（试用反馈、对话记录、SQLite 安全热备与预留 PostgreSQL 17）：见 [云端数据库访问与导出手册](CLOUD_DATA_ACCESS.md)
+- 生产 PostgreSQL 只读检查、备份恢复、反馈导出和开发库区别：见 [云端数据库访问与导出手册](CLOUD_DATA_ACCESS.md)
 - 本地开发、模型配置、知识导入与部署流程：见 [运行手册](../RUNBOOK.md)
 - 发给非开发老师的使用说明：见 [老师试用说明](TRIAL_ACCESS.md)
