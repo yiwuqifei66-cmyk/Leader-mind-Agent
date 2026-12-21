@@ -61,6 +61,7 @@ export function capKnowledgeCatalog(entries: readonly KnowledgeCatalogEntry[]): 
 export function isUsableKnowledgePassage(text: string): boolean {
   const boilerplate = /^(?:(?:内容|详情|具体内容)?(?:详?见|参见)(?:如下|下文|下节|下表|下一节|附件|原文)|如下(?:所示)?|待(?:补充|完善|填写))$/u;
   const content = text.replace(/<!--[\s\S]*?-->/gu, '').split('\n')
+    .map(line => line.replace(/^\s*【适用范围\s*[:：][^】]*】/u, ''))
     .filter((line) => !/^\s{0,3}(?:#{1,6}[ \t]|(?:`{3,}|~{3,}))/u.test(line))
     .map((line) => line.replace(/[^\p{L}\p{N}]/gu, ''))
     .filter((line) => !boilerplate.test(line))

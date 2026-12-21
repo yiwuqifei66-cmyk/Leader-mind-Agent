@@ -7,13 +7,46 @@ import type { ModelClient, ModelRequest } from '../src/agent/model-client.js'
 import { createApp } from '../src/app.js'
 import type { Run, Submission } from '../src/contracts.js'
 import { openDatabase } from '../src/database.js'
-import { KnowledgeStore } from '../src/knowledge.js'
+import { isUsableKnowledgePassage, KnowledgeStore } from '../src/knowledge.js'
 import { wikiContext } from '../src/wiki-query.js'
 import { formatStructuredScenarioBody, scenarioPageIdFor } from '../src/wiki-scenario.js'
 import { WikiStore, type WikiDraft } from '../src/wiki-store.js'
 import { WorkbenchStore } from '../src/workbench-store.js'
 
 const ONLINE_SCOPE = '{"campus":{"kind":"all"},"format":"online"}'
+
+test('适用范围标签不算正文，保留同行或下一行的办理内容', () => {
+  const label = '【适用范围：缴费与异常处理】'
+  assert.equal(isUsableKnowledgePassage(label), false)
+  assert.equal(isUsableKnowledgePassage('  【适用范围: 缴费与异常处理】\n如下。'), false)
+  assert.equal(isUsableKnowledgePassage(label + '开票前请核对付款账户。'), true)
+  assert.equal(isUsableKnowledgePassage(label + '\n开票前请核对付款账户。'), true)
+})
+
+test('收据页覆盖对公发票和重转问法，普通转账不触发', t => {
+  const db = openDatabase(':memory:')
+  t.after(() => db.close())
+  const knowledge = new KnowledgeStore(db)
+  const wiki = new WikiStore(db)
+  const documentId = 'test-receipts-policy'
+  const body = '申请公司发票的前提是公对公转账。'
+  knowledge.importMarkdown(policyDoc({ id: documentId, title: '票据办理', section: '开票', text: body }))
+  const draft = wiki.propose({
+    id: 'edu-review-receipts', title: '收据核对与开票申请', kind: 'policy', body,
+    aliases: ['收据抬头', '对公收据', '发票材料', '开票材料', '公司发票', '个人发票'],
+    links: [], sources: [{ documentId, version: '1', passageId: 'p1' }],
+  }, 'reviewer')
+  wiki.approve(draft.id, draft.revision, 'reviewer')
+  function lookup(question: string) {
+    return wikiContext(wiki, knowledge, prepareContext({ question, runId: 'receipt', history: [] }))
+  }
+  for (const question of ['对公发票', '公司对公司转账', '公对公转账', '对公开票', '需要再转一次对公怎么沟通', '公司发票']) {
+    const found = lookup(question)
+    assert.equal(found.guides[0]?.id, 'edu-review-receipts', question)
+    assert.equal(found.passages[0]?.documentId, documentId)
+  }
+  assert.equal(lookup('转账到账了吗').mode, 'none')
+})
 
 function policyDoc(opts: {
   id: string

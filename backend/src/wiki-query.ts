@@ -4,6 +4,7 @@ import { fitsKnownScope } from './agent/evidence.js'
 import type { SearchMatch } from './agent/retrieval.js'
 import { isUsableKnowledgePassage, tokenize, type KnowledgePassage, type KnowledgeStore } from './knowledge.js'
 import { priceScenarioId } from './wiki-ingest.js'
+import { wikiSearchAliases } from './wiki-aliases.js'
 import {
   canonicalScopeKey,
   formatScopeLabel,
@@ -124,7 +125,7 @@ function scoreCandidatePage(
   }
   const allowFuzzy = isStructuredScenarioId(page.id) && page.kind === 'scenario'
 
-  for (const rawTerm of [page.title, ...page.aliases]) {
+  for (const rawTerm of [page.title, ...wikiSearchAliases(page.id, page.aliases)]) {
     const normTerm = rawTerm.normalize('NFKC').trim().toLowerCase()
     if (!normTerm) continue
 
