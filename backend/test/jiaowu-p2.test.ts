@@ -1,3 +1,5 @@
+import { protectQuery } from '../src/agent/query.js'
+import { evaluateRetrieval } from '../src/agent/retrieval-evaluation.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createAcademicAgent } from '../src/agent/index.js'
@@ -200,13 +202,16 @@ test('ADV-01/02/03 reject unsupported statements in every field and before any d
 
 test('ADV-04 scope, order, independent evidence and stale references', async () => {
   assert.equal(independentQuestions('试听后退款要什么材料'), undefined)
+  assert.equal(independentQuestions('线上试听能否退费如何申请？'), undefined)
+  assert.equal(independentQuestions('“线上试听能否直接约退费如何申请？”'), undefined)
   assert.equal(independentQuestions('“线上试听能直接安排吗，退费怎么申请？”'), undefined)
   const direct: SearchMatch = { ...evidence, title: '试听审批', section: '试听审批', referenceId: 'direct',
     scope: { campus: { kind: 'all' }, format: 'online' }, text: '线上试听可直接安排。' }
   const application = { ...evidence, title: '退费申请', section: '退费申请', referenceId: 'application',
     text: '退费申请由经办教务核对原合同与付款凭证。' }
   for (const delimiter of ['，', '？另外', '；', '\n', '']) {
-    for (const order of [[trial.slice(0, -1), refund], [refund.slice(0, -1), trial]]) {
+    for (const order of [[trial.slice(0, -1), refund], [refund.slice(0, -1), trial],
+      ['线上试听能否直接约', '退费如何申请？'], ['退费如何申请', '线上试听能否直接约？']]) {
       const question = order.join(delimiter)
       for (const sources of [[], [direct], [application], [direct, application]]) {
         const agent = createAcademicAgent({ chunkDelay: 0, search: (_, query) =>
@@ -264,10 +269,29 @@ test('ten independent rollbacks and paired stage rollbacks restore in process', 
     try {
       for (const key of group) process.env['JIAOWU_' + key] = '0'
       assert.equal(Object.values(features()).filter(value => !value).length, group.length)
-      const agent = createAcademicAgent({ chunkDelay: 0, search: () => [] })
+      const flags = features()
+      const context = prepareContext({ ...input('审核标准都一样'), history })
+      assert.equal(evaluateRetrieval([], []).length, flags.evaluation ? 5 : 0)
+      const booking = prepareContext(input(trial))
+      assert.equal(protectQuery(booking, '报名') === '报名', !flags.rewrite)
+      if (flags.output) assert.equal(check('退款时，必须先开票才能退。').kind === 'answered', !flags.claims)
+      const reminder = { kind: 'insufficient' as const, title: '线上试听',
+        steps: ['线上试听需要补充审核依据。退费请另行核实。'], referenceIds: [] }
+      assert.equal(guardPolicyClaims(booking, reminder, new Map()) === reminder, flags.output)
+      if (!flags.dialogue) assert.notEqual(context.intent, 'trial_rule')
+      let called = false
+      let status: unknown
+      const agent = createAcademicAgent({ chunkDelay: 0, search: () => [],
+        suggestTask: async () => { called = true },
+        diagnose(event, data) { if (event === 'output') status = data.status },
+      })
+      await agent.generate(input(trial), () => {}, signal)
+      assert.equal(called, flags.shadow)
+      assert.equal(Boolean(status), flags.diagnostics)
       for (const question of ['审核标准都一样', '线上试听能直接安排吗，退费怎么申请？', invoice]) {
         const result = await agent.generate({ ...input(question), history }, () => {}, signal)
         assert.ok(result.title)
+        if (question.includes('退费怎么申请')) assert.equal(result.steps[0]?.startsWith('试听：'), flags.tasks)
       }
     } finally {
       group.forEach((key, index) => {
@@ -299,6 +323,9 @@ test('trial reminder and separate refund verification survive together', () => {
 test('EVAL-01 real agent refuses an invented free trial before streaming', async () => {
   for (const [text, supported] of [
     ['线上试听预约前必须通过审核，再安排试听。', false],
+    ['仅首次线上试听预约免费。', false], ['线上试听预约仅首次免费。', false],
+    ['线上试听预约免费。线上试听预约收费50元。', false], ['线上试听预约不免费。', false],
+    ['线上试听预约前核对支付记录。', false],
     ['线下试听预约免费。', false], ['线上试听预约收费50元。', false], ['线上试听预约免费。', true],
   ] as const) {
     const source = { ...evidence, referenceId: 't1', title: '试听预约', section: '试听', text }
@@ -310,10 +337,75 @@ test('EVAL-01 real agent refuses an invented free trial before streaming', async
           paragraphs: ['线上试听预约免费。'], referenceIds: ['t1'] }
       } },
     })
-    let stream = ''
-    const result = await agent.generate(input('线上试听预约是否收费'), delta => { stream += delta }, signal)
-    assert.equal(result.kind, supported ? 'answered' : 'insufficient', text)
-    assert.deepEqual(result.referenceIds, supported ? ['t1'] : [])
-    assert.equal(stream.includes('免费'), supported)
+    for (const question of ['线上试听预约是否收费', '线上试听预约要掏钱吗？', '线上试听预约流程是什么？']) {
+      let stream = ''
+      const result = await agent.generate(input(question), delta => { stream += delta }, signal)
+      assert.equal(result.kind, supported ? 'answered' : 'insufficient', question + text)
+      assert.deepEqual(result.referenceIds, supported ? ['t1'] : [])
+      assert.equal(stream.includes('免费'), supported)
+    }
+  }
+})
+
+test('R2-01 approval and settlement are never authenticated by a policy', async () => {
+  const question = '学费返款怎么回复家长？'
+  const promise = '学费返款那笔，主任已经拍板放行啦。'
+  for (const text of [promise, '主任批准了。', '已经放行啦。', '明天到账。', '已经通过审批。']) {
+    const source = { ...evidence, text: evidence.text + text }
+    for (const field of [{ title: text }, { conclusion: text }, { steps: [flow, text] }, { notices: [text] },
+      { followUp: text }, { deliverable: { kind: 'parent_message' as const, text } }]) {
+      const result = guardPolicyClaims(prepareContext(input('如何回复家长？')), {
+        kind: 'answered', title: '沟通', steps: [flow], referenceIds: [source.referenceId], ...field,
+      }, new Map([[source.referenceId, source]]))
+      assert.equal(result.kind, 'insufficient')
+      assert.deepEqual(result.referenceIds, [])
+      assert.ok(!JSON.stringify(result).includes(text))
+    }
+    for (const prefix of ['', flow]) {
+      const agent = createAcademicAgent({
+        chunkDelay: 0, search: () => [source], catalog: () => [],
+        model: { async generate({ input }) {
+          if (!JSON.parse(input).observations.length) return { action: 'search_knowledge', query: '学费返款' }
+          return { action: 'answer', title: '回复家长', kind: 'answered', deliverableKind: 'parent_message',
+            paragraphs: [prefix + text], referenceIds: [source.referenceId] }
+        } },
+      })
+      const chunks: string[] = []
+      const result = await agent.generate(input(question), delta => chunks.push(delta), signal)
+      assert.equal(result.kind, 'insufficient')
+      assert.deepEqual(result.referenceIds, [])
+      assert.ok(chunks.length && !chunks.join('').includes(text) && !JSON.stringify(result).includes(text))
+      assert.ok(!chunks.join('').includes('公对公'))
+    }
+  }
+})
+
+test('R2-01 seven supported invoice forms preserve the receipt citation', () => {
+  assert.equal(check('再申请原个人款项退款。').kind, 'insufficient')
+  for (const text of [flow, '公司发票必须走公对公转账。再申请原个人款项退款。',
+    '公司发票必须走公对公转账，再申请原个人款项退款。', '申请公司发票的前提是公对公转账。',
+    '先转对公，再申请原个人款项退款。开票需要提供的材料请向财务核实。',
+    '开票需要转对公，再申请原个人款项退款。', evidence.text]) {
+    const result = check(text)
+    assert.equal(result.kind, 'answered', text)
+    assert.deepEqual(result.referenceIds, [evidence.referenceId])
+    assert.equal(result.deliverable?.text, text)
+  }
+})
+
+test('R2-02 channel, price, polarity and restriction must all agree', () => {
+  const source = { ...evidence, title: '线上试听', text: '仅首次线上试听预约收费50元。' }
+  const conflict = { ...source, referenceId: 'other', documentId: 'other', text: '线上试听预约免费。' }
+  const disputed = guardPolicyClaims(prepareContext(input('线上试听要掏钱吗？')), {
+    kind: 'answered', title: '试听', steps: [source.text], referenceIds: [source.referenceId],
+  }, new Map([[source.referenceId, source], [conflict.referenceId, conflict]]))
+  assert.equal(disputed.kind, 'insufficient')
+  assert.deepEqual(disputed.referenceIds, [])
+  for (const line of [source.text, '线上试听预约收费50元。', '仅首次线下试听收费50元。',
+    '仅首次线上试听收费5元。', '仅首次线上试听免费。']) {
+    const result = guardPolicyClaims(prepareContext(input('线上试听要掏钱吗？')), {
+      kind: 'answered', title: '试听', steps: [line], referenceIds: [source.referenceId],
+    }, new Map([[source.referenceId, source]]))
+    assert.equal(result.kind, line === source.text ? 'answered' : 'insufficient')
   }
 })

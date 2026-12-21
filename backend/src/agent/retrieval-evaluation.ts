@@ -1,4 +1,4 @@
-import { feeFact, feeQuestion, has, words } from './terms.js'
+import { trialSubject, channel as scope, feeLines, priceKey, feeFact, feeQuestion, has, words } from './terms.js'
 // Offline only. No access to the application database, model or search provider.
 import { features } from './features.js'
 import { protectQuery } from './query.js'
@@ -107,7 +107,7 @@ function buildIndex(snapshot: EvaluationPassage[]) {
 // Ranking concepts never establish coverage. Derive requirements from the user alone.
 const businesses = {
   handover: words('交接', '移交'), refund: words('退款', '退费', '退钱', '退还'),
-  invoice: words('发票', '开票'), trial: words('试听', '体验课', '试课'),
+  invoice: words('发票', '开票'), trial: trialSubject,
   payment: words('付款', '收款', '支付', '缴费'), class: words('转班', '调班', '换班'),
   attendance: words('缺勤', '没来上课', '缺课'), level: words('级别测试', '测评'),
 }
@@ -125,11 +125,6 @@ const facets = {
   booking: [words('预约测试', '测试怎么预约'), words('预约测试时段')],
 } as const
 
-function scope(text: string) {
-  if (has(text, '线上', '远程', '在线') && has(text, '线下', '到店', '面授')) return 'mixed'
-  return has(text, '线上', '远程', '在线') ? 'online' : has(text, '线下', '到店', '面授') ? 'offline' : undefined
-}
-
 function requirements(text: string) {
   const business = Object.entries(businesses).find(([, terms]) => terms.test(text))?.[0]
   const requiredFacets = Object.entries(facets).filter(([, [request]]) => request.test(text))
@@ -141,8 +136,20 @@ function extract(query: string, results: EvaluationPassage[]) {
   const request = requirements(query)
   if (!request.business || request.unknown || request.scope === 'mixed' || !request.requiredFacets.length) return
   const subject = businesses[request.business as keyof typeof businesses]
-  return results.find(doc => doc.business === request.business && doc.text.split(/[。！？；\n]/u).some(line =>
+  if (request.requiredFacets.some(([name]) => name === 'fee')) {
+    const prices = new Set<string>()
+    for (const doc of results) {
+      if (doc.business !== request.business) continue
+      for (const line of feeLines(doc.text)) {
+        const fact = feeFact(line)
+        if (subject.test(line) && fact && fact.format === request.scope) prices.add(priceKey(fact))
+      }
+    }
+    if (prices.size !== 1) return
+  }
+  return results.find(doc => doc.business === request.business && feeLines(doc.text).some(line =>
     subject.test(line) && (!request.scope || scope(line) === request.scope)
+    && (!feeFact(line) || scope(line) === request.scope)
     && !has(line, '待核', '待确认', '是否', '尚未', '不确定', '另行确认', '待定', '需核实', '未明确', '另行核实', '请咨询', '未知', '不清楚')
     && request.requiredFacets.every(([, [, evidence]]) => evidence.test(line))))
 }

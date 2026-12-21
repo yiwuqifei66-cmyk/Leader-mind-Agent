@@ -324,7 +324,7 @@ function conditionTrail(history: AgentInput['history'], question: string): strin
   return [question]
 }
 
-const bookingQuestion = words(...phrases(['能不能', '能否', '能', '可不可以', '可以', '可否', '可', '是否能', '是否可以'], ['直接', '先', ''], ['排', '安排', '预约', '办', '占一个位', '占一个名额', '占个位', '占个名额', '占位', '占名额', '留一个位', '留一个名额', '留个位', '留个名额', '留位', '留名额']), ...phrases('直接', ['排', '安排', '预约'], ['吗', '行吗', '可以吗']))
+const bookingQuestion = words('直接约', '直约', ...phrases(['能不能', '能否', '能', '可不可以', '可以', '可否', '可', '是否能', '是否可以'], ['直接', '先', ''], ['排', '安排', '预约', '办', '占一个位', '占一个名额', '占个位', '占个名额', '占位', '占名额', '留一个位', '留一个名额', '留个位', '留个名额', '留位', '留名额']), ...phrases('直接', ['排', '安排', '预约'], ['吗', '行吗', '可以吗']))
 
 function asksTrialRule(question: string, campus?: string): boolean {
   if (bookingQuestion.test(question) || words(...phrases(['要不要', '需不需要', '是否需要', '是否要', '要', '需要', '用不用'], ['先', ''], ['审批', '审核']), '走什么审批', '审批后才能', ...phrases('审批', ['的', ''], ['空白', ''], ['核对表', '检查表', '模板'])).test(question)) return true

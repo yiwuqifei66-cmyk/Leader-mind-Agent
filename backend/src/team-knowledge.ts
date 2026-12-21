@@ -1,3 +1,4 @@
+import { trialSubject, words } from './agent/terms.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -30,11 +31,20 @@ type LinkedPackage = {
   KnowledgeStore: new (db: DatabaseSync) => LinkedStore
 }
 
+const scenarios = {
+  refund: words('退费', '退款', '返款'),
+  trial: trialSubject,
+}
+const trialTasks = {
+  reschedule: words('改约', '改期', '调期', '时间冲突', '冲突了'),
+  booking: words('预约', '安排', '排课', '留位', '名额', '能直接排', '直接约'),
+}
+
 function rankHint(query: string): RankHint {
-  if (/退费|退款/.test(query)) return { query, scenario: 'refund' }
-  if (/试听|体验课|试课/.test(query)) {
-    if (/改约|改期|调期|时间冲突|冲突了/.test(query)) return { query, scenario: 'trial', task: 'reschedule' }
-    if (/预约|安排|排课|留位|名额|能直接排/.test(query)) return { query, scenario: 'trial', task: 'booking' }
+  if (scenarios.refund.test(query)) return { query, scenario: 'refund' }
+  if (scenarios.trial.test(query)) {
+    if (trialTasks.reschedule.test(query)) return { query, scenario: 'trial', task: 'reschedule' }
+    if (trialTasks.booking.test(query)) return { query, scenario: 'trial', task: 'booking' }
   }
   return { query }
 }

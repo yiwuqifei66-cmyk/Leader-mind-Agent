@@ -61,14 +61,45 @@ export function stripTokens(text: string, tokens: string[], fromEnd = false) {
   return rest
 }
 
-export const feeQuestion = words('收费', '免费', '收钱', '费用', '付费')
+export const feeQuestion = words('收费', '免费', '收钱', '费用', '付费', '掏钱', '花钱', '要钱', '交钱', '多少钱', '价格', '免单', '付钱', '多少元', '交费', '多少块', '收不收钱')
+export const trialSubject = words('试听', '试课', '体验课')
+export const priceAssertion = words('免费', '收费', '付费', '收钱', '掏钱', '花钱', '要钱', '交钱', '付钱', '免单', '元', '块钱', '不花一分钱', '¥', '免收费用', '交费', '白听', '不收取费用')
 
-// Approval and payment records say nothing about the price of a trial.
+export function channel(text: string) {
+  const online = has(text, '线上', '远程', '在线')
+  const offline = has(text, '线下', '到店', '面授')
+  if (online && offline) return 'mixed'
+  return online ? 'online' : offline ? 'offline' : undefined
+}
+
+// Keep question marks attached so a price question cannot become evidence.
+export function feeLines(text: string) {
+  return Array.from(text.normalize('NFKC'), char => '。!;'.includes(char) ? '\n' : char).join('').split('\n')
+}
+
+// Consume only known subject tokens. Keep restrictions and polarity in the
+// comparison key. Unparsed tails (including payment records) cannot prove price.
 export function feeFact(line: string) {
-  if (has(line, '待核', '待确认', '是否', '尚未', '不确定', '另行确认', '待定', '需核实', '未明确', '另行核实',
-    '请咨询', '未知', '不清楚', '未确认', '不一定', '可能', '吗', '？', '?')) return
-  if (has(line, '不免费', '不是免费', '并非免费')) return 'paid'
-  if (has(line, '免费', '不收费', '无需付费', '免收费', '免收费用')) return 'free'
-  if (has(line, '需收费', '要收费', '需付费', '要付费') || line.endsWith('收费')
-    || (has(line, '收费', '收取', '费用') && line.includes('元'))) return 'paid'
+  const format = channel(line)
+  if (format === 'mixed') return
+  const body = Array.from(line.normalize('NFKC')).filter(char => char.trim() && !'*_`'.includes(char)).join('')
+  const subject = ['线上', '远程', '在线', '线下', '到店', '面授', '试听', '试课', '体验课', '预约']
+  const rest = stripTokens(body, subject)
+  const condition = ['仅限首次', '仅首次', '首次', '第一次', '仅第一次', '仅限新生', '新生', '首节'].find(term => rest.startsWith(term)) ?? ''
+  const price = stripTokens(rest.slice(condition.length), subject)
+  const free = ['免费', '不收费', '无需付费', '免收费', '免收费用', '不收钱', '不用掏钱', '免单']
+  const paid = ['收费', '需收费', '要收费', '需付费', '要付费']
+  if (['不免费', '不是免费', '并非免费'].includes(price)) return { format, condition, amount: 'not-free' }
+  if (free.includes(price)) return { format, condition, amount: 'free' }
+  if (paid.includes(price)) return { format, condition, amount: 'paid' }
+  const prefix = ['收费', '收取', '费用为', '价格为', '需支付', '需付费', '费用', ''].find(term => price.startsWith(term))
+  if (!price.endsWith('元')) return
+  const value = price.slice(prefix?.length, -1)
+  if (value && Array.from(value).every(char => '0123456789.'.includes(char)) && Number.isFinite(Number(value))) {
+    return { format, condition, amount: value + '元' }
+  }
+}
+
+export function priceKey(fact: NonNullable<ReturnType<typeof feeFact>>) {
+  return JSON.stringify([fact.format, fact.condition, fact.amount])
 }

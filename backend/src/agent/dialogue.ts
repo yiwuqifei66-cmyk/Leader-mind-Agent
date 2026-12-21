@@ -268,21 +268,30 @@ export function independentQuestions(question: string) {
   const connectors = ['另外', '还有', '同时', '以及']
   const parts = question.split(/[？?；;。，,\n]+/u).map(part => part.trim()).filter(Boolean)
     .filter(part => !connectors.includes(part))
-  if (parts.length === 1) {
-    const text = parts[0]!
-    const boundary = ['退费', '退款', '线上试听', '线下试听', '试听'].map(term => text.indexOf(term, 1))
-      .filter(at => at > 0 && has(text.slice(0, at), '吗', '如何', '怎么')).sort((a, b) => a - b)[0]
-    if (boundary) parts.splice(0, 1, text.slice(0, boundary), text.slice(boundary))
-  }
-  if (parts.length !== 2) return
-  const tasks = parts.map(part => {
+  function task(part: string) {
     const prefix = connectors.find(word => part.startsWith(word))
     const text = part.slice(prefix?.length ?? 0).trim()
     const trial = has(text, '试听', '试课', '体验课', '公开课')
     const refund = has(text, '退费', '退款')
-    if (trial === refund || !has(text, '吗', '如何', '怎么', '能否', '是否', '可不可以', '哪些', '什么', '多少', '多久')) return
+    if (trial === refund) return
+    const complete = text.endsWith('吗') || ['如何', '怎么', '能否', '是否', '可不可以', '能不能', '可否',
+      '哪些', '什么', '多少', '多久'].some(word => text.includes(word) && !text.endsWith(word))
+    if (!complete) return
     return { question: text + '？', label: trial ? '试听' : '退费' }
-  })
-  const [first, second] = tasks
-  if (first && second && first.label !== second.label) return [first, second]
+  }
+  function pair(left: string, right: string) {
+    const first = task(left)
+    const second = task(right)
+    if (first && second && first.label !== second.label) return [first, second]
+  }
+  if (parts.length === 2) return pair(parts[0]!, parts[1]!)
+  if (parts.length !== 1) return
+  const text = parts[0]!
+  for (const term of ['退费', '退款', '线上试听', '线下试听', '试听', '试课', '体验课']) {
+    const at = text.indexOf(term, 1)
+    if (at < 1) continue
+    if (text.slice(0, at).endsWith('后')) continue
+    const tasks = pair(text.slice(0, at), text.slice(at))
+    if (tasks) return tasks
+  }
 }

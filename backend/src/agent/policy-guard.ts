@@ -6,7 +6,7 @@ import { fitsKnownScope } from './evidence.js'
 import type { SearchMatch } from './retrieval.js'
 import { isReviewedSharedPolicy } from './wiki-scene.js'
 
-import { feeFact, feeQuestion, has, words, type Matcher } from './terms.js'
+import { channel, priceAssertion, feeLines, priceKey, trialSubject, feeFact, feeQuestion, has, words, type Matcher } from './terms.js'
 import { sentences, unsupportedClaim } from './claim-validation.js'
 
 const supervisionTopic = words('投诉', '督导', '听课', '巡班', '教学检查', '教师违规')
@@ -43,31 +43,77 @@ export function guardPolicyClaims(
   if (result.kind === 'needs_verification' || result.kind === 'attachment_read') return result
   const question = context.topicQuestion === context.question ? context.question
     : [context.topicQuestion, context.question].join(' ')
-  const fields = [result.title, result.conclusion, ...result.steps, result.deliverable?.text, result.followUp]
-  const names = ['title', 'conclusion', ...result.steps.map((_, i) => 'steps.' + i), 'deliverable', 'followUp']
+  const extra = [
+    ...(result.notices ?? []).map((text, i) => ['notices.' + i, text] as const),
+    ...(result.clarifications ?? []).flatMap(({ label, fill }, i) =>
+      [['label.' + i, label], ['fill.' + i, fill]] as const),
+  ]
+  const fields = [result.title, result.conclusion, ...result.steps, result.deliverable?.text, result.followUp, ...extra.map(([, text]) => text)]
+  const names = ['title', 'conclusion', ...result.steps.map((_, i) => 'steps.' + i), 'deliverable', 'followUp', ...extra.map(([name]) => name)]
   const locations = fields.flatMap((value, index) => value ? sentences(value).map((line, i) =>
     ({ line, field: names[index]!, sentence: i + 1 })) : [])
   const claims = locations.map(item => item.line)
-  const approved = result.referenceIds.map(id => observed.get(id))
-    .filter(isReviewedSharedPolicy).filter(hit => fitsKnownScope(context, hit))
+  const available = Array.from(observed.values()).filter(isReviewedSharedPolicy)
+    .filter(hit => fitsKnownScope(context, hit) && hit.version.trim())
+  const cited = available.filter(hit => result.referenceIds.includes(hit.referenceId))
+  // Never combine fragments from competing versions of the same document.
+  const approved = cited.filter(hit => !available.some(other =>
+    hit.documentId === other.documentId && hit.version !== other.version))
 
-  if (result.kind === 'answered' && has(question, '试听', '试课', '体验课') && feeQuestion.test(question)) {
-    const facts = approved.filter(hit => hit.version.trim()).flatMap(hit => sentences(hit.text).filter(line => {
-      if (!has(line, '试听', '试课', '体验课')) return false
-      if (context.format === 'online' && has(line, '线下', '到店', '面授')) return false
-      if (context.format === 'offline' && has(line, '线上', '在线', '远程')) return false
-      if (context.format && hit.scope?.format !== context.format
-        && !line.includes(context.format === 'online' ? '线上' : '线下')) return false
-      return Boolean(feeFact(line))
-    }))
-    const prices = new Set(facts.map(feeFact))
-    const supported = claims.some(line => feeFact(line)) && claims.every(line => {
+  const scoped = features().output
+  const strict = scoped && features().claims
+  const hit = unsupportedClaim(question, locations, approved, strict, scoped)
+  if (hit) {
+    const parent = result.deliverable?.kind === 'parent_message'
+      || (question.includes('家长') && has(question, '回复', '怎么说', '话术', '怎么回', '直接发'))
+    const billing = 'facet' in hit && hit.facet === 'payment'
+      || has(hit.line, '开票', '出票', '发票', '确认函')
+    report?.({ rule: billing ? 'invoice.evidence' : 'refund.claim', field: hit.field,
+      sentence: hit.sentence, crossSentence: !scoped || hit.sentence > 1 })
+    if (billing && !has(hit.line, '退款', '退费')) {
+      return checkWithStaff('请先核实公司开票要求', ['我先向财务确认开票所需材料和出票时间，再回复您。'], parent)
+    }
+    if (scoped && context.intent === 'trial_rule' && !has(question, '退款', '退费')) {
+      return checkWithStaff('请核实试听审批依据', ['能否直接安排试听需核对适用的现行条款。退费事项请经办人另行核实。'], parent)
+    }
+    if (transferTopic.test(question)) {
+      return checkWithStaff('请核实调班条件', ['先确认是否仍读同一课程，再由经办人核对审批记录及费用。'], parent)
+    }
+    return refundFallback(question, parent)
+  }
+  const trial = trialSubject.test(question) || claims.some(line =>
+    trialSubject.test(line.replaceAll('试听优惠价', '').replaceAll('试听结束', '')) && priceAssertion.test(line))
+  const prices = claims.filter(line => priceAssertion.test(line))
+  if (trial && (prices.length || (result.kind === 'answered' && feeQuestion.test(question)))) {
+    const format = context.format ?? channel(question)
+    const facts = new Set<string>()
+    let citedPrice = false
+    // An omitted conflicting source can veto a claim, but cannot support one.
+    for (const source of available) {
+      for (const line of feeLines(source.text)) {
+        if (!trialSubject.test(line)) continue
+        const fact = feeFact(line)
+        if (!fact) continue
+        const scope = source.scope?.format
+        const actual = fact.format ?? (scope === 'online' || scope === 'offline' ? scope : undefined)
+        if (actual !== format) continue
+        facts.add(priceKey({ ...fact, format: actual }))
+        if (approved.includes(source)) citedPrice = true
+      }
+    }
+    const supported = prices.length && prices.every(line => {
       const price = feeFact(line)
-      if (line.includes('元')) return facts.some(fact => fact === line)
-      return !price || prices.has(price)
+      return price && facts.has(priceKey({ ...price, format: price.format ?? format }))
     })
-    if (prices.size !== 1 || !supported) {
-      return checkWithStaff('请核实试听收费标准', ['请向校区教务核实适用的试听费用及减免条件。'])
+    if (!citedPrice || facts.size !== 1 || !supported) {
+      const message = '请向校区教务核实适用的试听费用及减免条件。'
+      // Preserve independent reminders on an already insufficient, steps-only answer.
+      if (result.kind === 'insufficient' && !result.referenceIds.length && !result.deliverable
+        && locations.filter(item => priceAssertion.test(item.line)).every(item => item.field.startsWith('steps.'))) {
+        result.steps = result.steps.map(step => sentences(step).some(line => priceAssertion.test(line)) ? message : step)
+        return result
+      }
+      return checkWithStaff('请核实试听收费标准', [message])
     }
   }
 
@@ -98,24 +144,6 @@ export function guardPolicyClaims(
       '请经办教务核实原课程、目标课程、已用课时和签署的协议，确认申请期限和审批流程。',
       '费用有变化时，请财务核对订单、优惠和适用的差价计算规则，再告知办理结果。',
     ])
-  }
-  const scoped = features().output
-  const strict = scoped && features().claims
-  const hit = unsupportedClaim(question, locations, approved, strict, scoped)
-  if (hit) {
-    const parent = result.deliverable?.kind === 'parent_message'
-      || (question.includes('家长') && has(question, '回复', '怎么说', '话术', '怎么回', '直接发'))
-    const billing = 'facet' in hit && (hit.facet === 'materials' || hit.facet === 'period' || hit.facet === 'payment')
-      || has(hit.line, '开票', '出票', '发票', '确认函')
-    report?.({ rule: billing ? 'invoice.evidence' : 'refund.claim', field: hit.field,
-      sentence: hit.sentence, crossSentence: !scoped || hit.sentence > 1 })
-    if (billing && !has(hit.line, '退款', '退费')) {
-      return checkWithStaff('请先核实公司开票要求', ['我先向财务确认开票所需材料和出票时间，再回复您。'], parent)
-    }
-    if (scoped && context.intent === 'trial_rule' && !has(question, '退款', '退费')) {
-      return checkWithStaff('请核实试听审批依据', ['能否直接安排试听需核对适用的现行条款。退费事项请经办人另行核实。'], parent)
-    }
-    return refundFallback(question, parent)
   }
   if (!supervisionTopic.test(question) && claims.some(line => words('处罚', '巡班', '红黄线', '教学督导').test(line))
     && unsupported(supervisionTopic, line => enforcement.test(line))) {

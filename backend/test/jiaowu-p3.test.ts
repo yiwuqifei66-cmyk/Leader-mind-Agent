@@ -1,3 +1,4 @@
+import { TeamKnowledge } from '../src/team-knowledge.js'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import assert from 'node:assert/strict'
@@ -131,14 +132,19 @@ test('EVAL-01 fee requires a scoped statement, independent of approval or paymen
     ['线上试听预约前必须通过审核，再安排试听。', false],
     ['线上试听预约前核对支付记录。', false],
     ['线上试听预约收费待核实。', false],
+    ['线上试听预约免费？', false],
     ['线下试听预约免费。', false],
+    ['线上试听预约免费。线上试听预约收费50元。', false],
+    ['仅首次线上试听预约免费。', true],
     ['线上试听预约收费50元。', true],
     ['线上试听预约免费。', true],
   ] as const) {
     const doc = { ...snapshot[0]!, text }
-    for (const row of evaluateRetrieval([doc], [item(question, 'trial', supported ? doc.id : undefined)])) {
-      assert.deepEqual(row.falseAnswers, [])
-      assert.equal(row.correct.length, Number(supported), text)
+    for (const query of [question, '线上试听预约要掏钱吗？']) {
+      for (const row of evaluateRetrieval([doc], [item(query, 'trial', supported ? doc.id : undefined)])) {
+        assert.deepEqual(row.falseAnswers, [])
+        assert.equal(row.correct.length, Number(supported), text)
+      }
     }
   }
   assert.throws(() => evaluateRetrieval([...snapshot, snapshot[0]!], cases), /duplicate/)
@@ -151,7 +157,7 @@ test('EVAL-01 fee requires a scoped statement, independent of approval or paymen
 test('retrieval, query, evaluation and policy use dictionaries and typed evidence', () => {
   for (const name of ['retrieval', 'query', 'retrieval-evaluation', 'policy-guard', 'claim-validation',
     'loop', 'wiki-scene', 'wiki-draft', 'attachment-reader', 'personal-memory', 'memory-preferences',
-    'appointment-change', 'file-request', 'wiki-quote', 'compose', '../knowledge', '../wiki-query', 'answer', 'operations-evidence', 'router', 'index', 'terms', 'context', 'dialogue', 'business-evidence', 'checklist', 'evidence']) {
+    'appointment-change', 'file-request', 'wiki-quote', 'compose', '../team-knowledge', '../knowledge', '../wiki-query', 'answer', 'operations-evidence', 'router', 'index', 'terms', 'context', 'dialogue', 'business-evidence', 'checklist', 'evidence']) {
     const source = readFileSync(new URL('../src/agent/' + name + '.ts', import.meta.url), 'utf8')
     const file = ts.createSourceFile(name + '.ts', source, ts.ScriptTarget.Latest)
     function inspect(node: ts.Node) {
@@ -164,5 +170,24 @@ test('retrieval, query, evaluation and policy use dictionaries and typed evidenc
       ts.forEachChild(node, inspect)
     }
     inspect(file)
+  }
+})
+
+test('R2-03 team retrieval and ranking receive identical scenario and task hints', () => {
+  for (const [query, scenario, task] of [
+    ['试听预约改约退款', 'refund'], ['体验课预约时间冲突', 'trial', 'reschedule'],
+    ['线上试听能否直接约', 'trial', 'booking'], ['试课留位', 'trial', 'booking'], ['普通咨询'],
+  ] as const) {
+    const hints: unknown[] = []
+    const adapter = Object.assign(Object.create(TeamKnowledge.prototype) as TeamKnowledge, {
+      service: { retrieve(hint: object) { hints.push(hint); return { documents: [] } } },
+      samples: { searchSamples: () => [] },
+      prefer(items: unknown[], hint: object) { hints.push(hint); return items },
+    })
+    adapter.search(query)
+    adapter.rank([], query)
+    const expected = { query, ...(scenario && { scenario }), ...(task && { task }) }
+    assert.deepEqual(hints, [{ ...expected, viewer: { userId: 'workbench-reader', role: 'employee' },
+      conditions: {}, purpose: 'mixed' }, expected])
   }
 })
