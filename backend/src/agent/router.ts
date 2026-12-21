@@ -1,3 +1,4 @@
+import { words, phrases } from './terms.js'
 import { isConditionReply, isRefundStageReply, type AgentContext } from './context.js'
 import {
   fixedConversationDraft, hasWorkspaceEvidenceRequest, isBusinessProcedureRequest, isDraftRequest, isUnknownReply, isVagueRequest,
@@ -21,9 +22,9 @@ const routerSchema = {
   required: ['route', 'scene'],
 }
 
-const academicTopic = /教务|家长|学员|学生|校区|课程|试听|试课|公开课|体验课|报名|退费|退款|排课|排班|调课|分班|班型|课时|转课|晨读|带教|教具|顾问|学情|学籍|到课|开班/u
-const businessHandling = /这(?:单|笔)|经办|受理|审批|审核|预约|排期|办(?:理|结)|对接|工单|补件|开票|发票|收款|支付凭证/u
-const unclearBusiness = /怎么(?:办|处理|跟进|沟通|推进|安排|做|弄|对接|收尾|说|跟.{0,6}说|和.{0,6}说)|如何(?:处理|跟进|沟通|推进|应对)|没动静|迟迟|卡住|有点(?:情况|状况|麻烦)|还没(?:回复|确定)|不太(?:顺|确定)|拿不准|这(?:单|件事|种情况)/u
+const academicTopic = words('教务', '家长', '学员', '学生', '校区', '课程', '试听', '试课', '公开课', '体验课', '报名', '退费', '退款', '排课', '排班', '调课', '分班', '班型', '课时', '转课', '晨读', '带教', '教具', '顾问', '学情', '学籍', '到课', '开班')
+const businessHandling = words(...phrases('这', ['单', '笔']), '经办', '受理', '审批', '审核', '预约', '排期', ...phrases('办', ['理', '结']), '对接', '工单', '补件', '开票', '发票', '收款', '支付凭证')
+const unclearBusiness = words(...phrases('怎么', ['办', '处理', '跟进', '沟通', '推进', '安排', '做', '弄', '对接', '收尾', '说', '跟', '和']), ...phrases('如何', ['处理', '跟进', '沟通', '推进', '应对']), '没动静', '迟迟', '卡住', ...phrases('有点', ['情况', '状况', '麻烦']), ...phrases('还没', ['回复', '确定']), ...phrases('不太', ['顺', '确定']), '拿不准', ...phrases('这', ['单', '件事', '种情况']))
 
 export function hasFixedBusinessPath(context: AgentContext, paths: Pick<FastPaths, 'hasGuide' | 'hasChecklistTopic'>): boolean {
   return context.intent !== 'method' || Boolean(context.appointmentChange) || paths.hasGuide || paths.hasChecklistTopic

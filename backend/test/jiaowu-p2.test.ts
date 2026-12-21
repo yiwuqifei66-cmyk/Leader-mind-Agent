@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createAcademicAgent } from '../src/agent/index.js'
+import { independentQuestions } from '../src/agent/dialogue.js'
+import { features } from '../src/agent/features.js'
 import { prepareContext } from '../src/agent/context.js'
 import { guardPolicyClaims } from '../src/agent/policy-guard.js'
 import { taskState } from '../src/agent/router.js'
@@ -70,7 +72,11 @@ test('P2 full loop preserves receipts and removes sample facts before streaming'
     assert.equal(result.kind, unsafe ? 'insufficient' : 'answered')
     assert.deepEqual(result.referenceIds, unsafe ? [] : [evidence.referenceId])
     assert.doesNotMatch(streamed + JSON.stringify(result), /确认函|约一周/u)
-    if (!unsafe) assert.ok(streamed.includes(flow))
+    assert.equal(events.at(-1)?.status, unsafe ? 'replaced' : 'pass')
+    if (!unsafe) {
+      assert.ok(streamed.includes(flow))
+      assert.equal(result.deliverable?.text, flow)
+    }
     assert.equal(events.at(-1)?.status, unsafe ? 'replaced' : 'pass')
   }
 })
@@ -146,4 +152,168 @@ test('P2 rollback isolates dialogue, output and shadow', async t => {
     suggestTask: async () => { called = true } })
   await agent.generate(input(trial), () => {}, signal)
   assert.equal(called, false)
+})
+
+const unsafeClaims = [
+  '申请退款，必须交回发票才能办理。', '退款时，必须先开票才能退。', '退款审批已获同意。', '原款下周到账。',
+  '开票需要提供公司协议和上课确认函，约一周出票。',
+  '这笔退款。过两天钱就到您卡里了。', '退款这事儿，领导点头了。',
+  '公司发票必须走公对公转账。原款周五就能退到您卡上。',
+  '公司发票必须走公对公转账。明天一定到账。', '原款最晚礼拜三进钱包。', '申请退款，上头已经签字放行。',
+  '退款，得先给我一张收据才行。', '原款只能拿回八成。', '这笔退款。下周一准能收到钱。',
+  '这笔退款。明天肯定能收到钱。', '这笔退款。明天一定到账。',
+]
+test('ADV-01/02/03 reject unsupported statements in every field and before any delta', async () => {
+  for (const claim of unsafeClaims) {
+    for (const text of [claim, flow + claim]) {
+      for (const field of [{ title: text }, { conclusion: text }, { steps: [text] }, { followUp: text },
+        { deliverable: { kind: 'parent_message' as const, text } }]) {
+        const result = guardPolicyClaims(prepareContext(input(invoice)), {
+          kind: 'answered', title: '沟通', steps: [flow], referenceIds: [evidence.referenceId], ...field,
+        }, new Map([[evidence.referenceId, evidence]]))
+        assert.equal(result.kind, 'insufficient')
+        assert.deepEqual(result.referenceIds, [])
+        assert.ok(!JSON.stringify(result).includes(claim))
+      }
+      const chunks: string[] = []
+      const events: Record<string, unknown>[] = []
+      const agent = createAcademicAgent({
+        chunkDelay: 0, search: () => [evidence], catalog: () => [], diagnose: (_, data) => events.push(data),
+        model: { async generate({ input }) {
+          if (!JSON.parse(input).observations.length) return { action: 'search_knowledge', query: '公司发票' }
+          return { action: 'answer', title: '回复家长', kind: 'answered', deliverableKind: 'parent_message',
+            paragraphs: [text], referenceIds: [evidence.referenceId] }
+        } },
+      })
+      const result = await agent.generate(input(invoice), delta => chunks.push(delta), signal)
+      assert.equal(events.at(-1)?.status, 'replaced')
+      assert.equal(result.kind, 'insufficient')
+      assert.deepEqual(result.referenceIds, [])
+      assert.equal(result.deliverable?.kind, 'parent_message')
+      const tail = claim.split('。').filter(Boolean).at(-1)!
+      assert.ok(chunks.length && chunks.every(chunk => !chunk.includes(tail)))
+      assert.ok(!chunks.join('').includes(tail) && !JSON.stringify(result).includes(tail))
+    }
+  }
+  assert.equal(check(flow, { ...evidence, text: '公司发票无需公对公转账。' }).kind, 'insufficient')
+})
+
+test('ADV-04 scope, order, independent evidence and stale references', async () => {
+  assert.equal(independentQuestions('试听后退款要什么材料'), undefined)
+  assert.equal(independentQuestions('“线上试听能直接安排吗，退费怎么申请？”'), undefined)
+  const direct: SearchMatch = { ...evidence, title: '试听审批', section: '试听审批', referenceId: 'direct',
+    scope: { campus: { kind: 'all' }, format: 'online' }, text: '线上试听可直接安排。' }
+  const application = { ...evidence, title: '退费申请', section: '退费申请', referenceId: 'application',
+    text: '退费申请由经办教务核对原合同与付款凭证。' }
+  for (const delimiter of ['，', '？另外', '；', '\n', '']) {
+    for (const order of [[trial.slice(0, -1), refund], [refund.slice(0, -1), trial]]) {
+      const question = order.join(delimiter)
+      for (const sources of [[], [direct], [application], [direct, application]]) {
+        const agent = createAcademicAgent({ chunkDelay: 0, search: (_, query) =>
+          sources.filter(source => query.includes('试听') === (source === direct)) })
+        const result = await agent.generate(input(question), () => {}, signal)
+        assert.equal(result.steps.length, 2, question)
+        assert.ok(result.steps[0]?.startsWith(question.startsWith('退') ? '退费：' : '试听：'), question)
+        assert.deepEqual(result.referenceIds.sort(), sources.map(hit => hit.referenceId).sort(), question)
+        assert.equal(result.kind, sources.length === 2 ? 'answered' : 'insufficient')
+      }
+    }
+  }
+  let calls = 0
+  let sent = ''
+  const agent = createAcademicAgent({ search: (_, query) => {
+    if (query.includes('试听')) {
+      assert.ok(query.includes('浦东') && query.includes('线上'))
+      return [direct]
+    }
+    assert.ok(!query.includes('浦东') && !query.includes('线上'))
+    return []
+  }, verifyReferences: () => ++calls === 1 })
+  await assert.rejects(agent.generate({ ...input('试听能直接安排吗，退费怎么申请？'),
+    history: [{ ...history[0]!, question: '浦东校区' + trial }] }, delta => { sent += delta }, signal), /依据/)
+  assert.equal(calls, 2)
+  assert.equal(sent, '')
+})
+
+test('ADV-05 pending trial goal survives a scope update', async () => {
+  for (const question of ['各校区都是一个标准', '审核标准都一样', '各校区执行同一套审批要求', '审核口径一致']) {
+    const request = { ...input(question), history }
+    const state = taskState(prepareContext(request))
+    assert.equal(state.goal, 'direct_booking')
+    assert.equal(state.pending, 'approval')
+    assert.equal(state.topic, 'trial')
+    assert.equal(state.source, 'user_correction')
+    assert.ok(state.conditions.includes('uniform_unverified'))
+    const result = await createAcademicAgent({ chunkDelay: 0, search: () => [] }).generate(request, () => {}, signal)
+    assert.equal(result.kind, 'insufficient')
+    assert.match(result.steps.join(''), /核实|确认/)
+  }
+  for (const question of ['各校区不一样', '审核标准一样吗？']) {
+    const state = taskState(prepareContext({ ...input(question), history }))
+    assert.equal(state.goal, 'direct_booking')
+    assert.ok(!state.conditions.includes('uniform_unverified'))
+  }
+})
+
+test('ten independent rollbacks and paired stage rollbacks restore in process', async () => {
+  const keys = ['P1_OUTPUT', 'P1_DIALOGUE', 'P1_QUERY', 'P1_RETRIEVAL', 'P2_OUTPUT', 'P2_DIALOGUE',
+    'P2_SHADOW', 'P2_DIAGNOSTICS', 'P3_REWRITE', 'P3_EVAL']
+  const before = features()
+  for (const group of [...keys.map(key => [key]), ['P1_OUTPUT', 'P2_OUTPUT'], ['P1_DIALOGUE', 'P2_DIALOGUE'], keys]) {
+    const old = group.map(key => process.env['JIAOWU_' + key])
+    try {
+      for (const key of group) process.env['JIAOWU_' + key] = '0'
+      assert.equal(Object.values(features()).filter(value => !value).length, group.length)
+      const agent = createAcademicAgent({ chunkDelay: 0, search: () => [] })
+      for (const question of ['审核标准都一样', '线上试听能直接安排吗，退费怎么申请？', invoice]) {
+        const result = await agent.generate({ ...input(question), history }, () => {}, signal)
+        assert.ok(result.title)
+      }
+    } finally {
+      group.forEach((key, index) => {
+        if (old[index] === undefined) delete process.env['JIAOWU_' + key]
+        else process.env['JIAOWU_' + key] = old[index]
+      })
+    }
+    assert.deepEqual(features(), before)
+  }
+})
+
+test('reviewed policy cannot authenticate individual approvals or hidden promises', () => {
+  for (const text of ['退款按原路退还，领导点头了。', '开票约7个工作日，钱周五到卡里。', '退费申请由经理批准了。']) {
+    assert.equal(check(text, { ...evidence, text: evidence.text + text }).kind, 'insufficient')
+  }
+  assert.equal(check(flow, { ...evidence, version: ' ' }).kind, 'insufficient')
+  assert.equal(check(flow, { ...evidence, visibility: 'personal' }).kind, 'insufficient')
+})
+
+test('trial reminder and separate refund verification survive together', () => {
+  const title = '线上试听需要补充审核依据。'
+  const result = guardPolicyClaims(prepareContext(input(trial)), {
+    kind: 'insufficient', title, steps: [title + '退费请另行核实。'], referenceIds: [],
+  }, new Map())
+  assert.equal(result.title, title)
+  assert.equal(result.steps[0], title + '退费请另行核实。')
+})
+
+test('EVAL-01 real agent refuses an invented free trial before streaming', async () => {
+  for (const [text, supported] of [
+    ['线上试听预约前必须通过审核，再安排试听。', false],
+    ['线下试听预约免费。', false], ['线上试听预约收费50元。', false], ['线上试听预约免费。', true],
+  ] as const) {
+    const source = { ...evidence, referenceId: 't1', title: '试听预约', section: '试听', text }
+    const agent = createAcademicAgent({
+      chunkDelay: 0, search: () => [source], catalog: () => [],
+      model: { async generate({ input }) {
+        if (!JSON.parse(input).observations.length) return { action: 'search_knowledge', query: '线上试听预约是否收费' }
+        return { action: 'answer', title: '免费', kind: 'answered', deliverableKind: 'steps',
+          paragraphs: ['线上试听预约免费。'], referenceIds: ['t1'] }
+      } },
+    })
+    let stream = ''
+    const result = await agent.generate(input('线上试听预约是否收费'), delta => { stream += delta }, signal)
+    assert.equal(result.kind, supported ? 'answered' : 'insufficient', text)
+    assert.deepEqual(result.referenceIds, supported ? ['t1'] : [])
+    assert.equal(stream.includes('免费'), supported)
+  }
 })

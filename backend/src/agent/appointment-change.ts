@@ -1,3 +1,4 @@
+import { has, near, phrases, stripTokens, words } from './terms.js'
 import type { Clarification } from '../contracts.js'
 
 export type AppointmentChange = {
@@ -10,54 +11,102 @@ export const appointmentChangeClarifications: Clarification[] = [
   { id: 'appointment-cancel', label: '确认取消', fill: '确认取消' },
 ]
 
-const trialAppointment = /试听|试课|公开课/u
-const cannotAttend = /来不了|不能来|不能参加|去不了|赶不(?:上|过[来去])|到不了|没法(?:来|到场|参加)|时间.{0,6}(?:冲突|不合适|不行)/u
-const reschedule = /改约|改期|调期|重新(?:约|安排)|换(?:一个|个)?(?:时间|时段|场次)/u
-const cancel = /取消|不再(?:约|参加)/u
-const negated = /(?:不(?:是|要|用|能|想|必)?|别)\s*$/u
-const undecided = /(?:取消.{0,5}(?:还是|或者?).{0,5}(?:改约|改期)|(?:改约|改期).{0,5}(?:还是|或者?).{0,5}取消)/u
+const trialAppointment = words('试听', '试课', '公开课')
+const reschedule = ['改约', '改期', '调期', '重新约', '重新安排', ...phrases('换', ['', '个', '一个'], ['时间', '时段', '场次'])]
+const cancel = ['取消', '不再约', '不再参加']
+const changes = ['取消', '改约', '改期']
+const weekdays = phrases(['本', '这', '下', ''], ['周', '星期', '礼拜'], [...'一二三四五六日天末'])
+const days = ['今天', '明天', '后天', ...weekdays]
+const dayParts = ['早上', '上午', '中午', '下午', '傍晚', '晚上']
 
-const day = String.raw`(?:今天|明天|后天|(?:本|这|下)?(?:周|星期|礼拜)[一二三四五六日天末]|\d{1,2}月\d{1,2}[号日]|\d{1,2}号)`
-const dayPart = String.raw`(?:早上|上午|中午|下午|傍晚|晚上)`
-const clockTime = String.raw`(?:\d{1,2}[:：]\d{2}|[一二两三四五六七八九十\d]{1,3}点(?:半|[一二三四五六七八九十\d]{1,3}分)?)`
-const slot = `(?:${day}(?:${dayPart})?(?:${clockTime})?|${dayPart}(?:${clockTime})?|${clockTime})`
-const changeToSlot = new RegExp(`(?:改约|改期|改|换)(?:成|到|为|在)?\\s*(${slot})`, 'u')
-const bareSlot = new RegExp(`^(?:想|要|就|选)?\\s*(${slot})[。！!？?]?$`, 'u')
+function numberPrefix(text: string, limit: number, chinese = false) {
+  const digits = chinese ? '一二两三四五六七八九十0123456789' : '0123456789'
+  let count = 0
+  while (count < limit && text[count] && digits.includes(text[count]!)) count++
+  return text.slice(0, count)
+}
 
-const mentionedSlot = new RegExp(slot, 'gu')
+function datePrefix(text: string) {
+  const day = days.find(value => text.startsWith(value))
+  if (day) return day
+  const first = numberPrefix(text, 2)
+  if (!first) return ''
+  if (text[first.length] === '号') return first + '号'
+  if (text[first.length] !== '月') return ''
+  const second = numberPrefix(text.slice(first.length + 1), 2)
+  const length = first.length + second.length + 2
+  return second && ['号', '日'].includes(text[length - 1]!) ? text.slice(0, length) : ''
+}
+
+function slotPrefix(text: string) {
+  const date = datePrefix(text)
+  const part = dayParts.find(value => text.startsWith(value, date.length)) ?? ''
+  const base = date + part
+  const time = text.slice(base.length)
+  const hour = numberPrefix(time, 3, true)
+  if (!hour) return base
+  const separator = time[hour.length]
+  const tail = time.slice(hour.length + 1)
+  if (separator === '点') {
+    const minutes = numberPrefix(tail, 3, true)
+    const suffix = tail.startsWith('半') ? '半' : minutes && tail[minutes.length] === '分' ? minutes + '分' : ''
+    return base + hour + separator + suffix
+  }
+  if ((separator === ':' || separator === '：') && numberPrefix(tail, 2).length === 2) return base + time.slice(0, hour.length + 3)
+  return base
+}
 
 export function mentionedTrialTime(question: string): string | undefined {
-  const times = Array.from(question.matchAll(mentionedSlot))
-  const available = times.findLast(({ 0: time, index }) =>
-    /^\s*(?:才|比较)?(?:有空|方便|能参加|能来|可以)/u.test(question.slice(index + time.length)))
-  return (available ?? times.at(-1))?.[0]
+  let last: string | undefined
+  let available: string | undefined
+  for (let at = 0; at < question.length; at++) {
+    const slot = slotPrefix(question.slice(at))
+    if (!slot) continue
+    last = slot
+    at += slot.length - 1
+    const tail = stripTokens(question.slice(at + 1), ['才', '比较'])
+    if (['有空', '方便', '能参加', '能来', '可以'].some(token => tail.startsWith(token))) available = slot
+  }
+  return available ?? last
 }
 
 export function pendingAppointmentChange(clarifications: Clarification[] | undefined): boolean {
-  return appointmentChangeClarifications.every(({ id }) => clarifications?.some((option) => option.id === id))
+  return appointmentChangeClarifications.every(({ id }) => clarifications?.some(option => option.id === id))
 }
 
 export function asksAppointmentChangeStatus(question: string, pending: boolean) {
-  return (pending || trialAppointment.test(question))
-    && !/(?:怎么|如何|怎样|去哪).{0,5}(?:查|核实|核对)/u.test(question)
-    && /(?:取消|改约|改期)(?:了|(?:好|成功|完成)了?)(?:吗|没有)|(?:有没有|是否(?:已经|已)|是不是(?:已经|已)).{0,8}(?:取消|改约|改期)|(?:取消|改约|改期).{0,6}(?:状态|进度)/u.test(question)
+  if (!pending && !trialAppointment.test(question)) return false
+  if (['怎么', '如何', '怎样', '去哪'].some(term => near(question, term, 5, '查', '核实', '核对'))) return false
+  return has(question, ...phrases(changes, ['了', '好', '好了', '成功', '成功了', '完成', '完成了'], ['吗', '没有']))
+    || ['有没有', '是否已', '是不是已'].some(term => near(question, term, 9, ...changes))
+    || changes.some(term => near(question, term, 6, '状态', '进度'))
 }
 
-function mentionedAction(question: string, expression: RegExp): RegExpExecArray | undefined {
-  for (const clause of question.split(/[，。！？；,!?;]/u)) {
-    const match = expression.exec(clause)
-    if (match && !negated.test(clause.slice(0, match.index))) return match
+function actionTails(text: string, actions: string[]) {
+  const tails: string[] = []
+  for (let index = 0; index < text.length; index++) {
+    if (['不', '不是', '不要', '不用', '不能', '不想', '不必', '别'].some(word => text.slice(0, index).trimEnd().endsWith(word))) continue
+    const action = actions.find(word => text.startsWith(word, index))
+    if (action) tails.push(text.slice(index + action.length))
   }
+  return tails
 }
 
 export function readAppointmentChange(question: string, pending = false): AppointmentChange | undefined {
-  if ((!pending && !trialAppointment.test(question)) || /退款|退费/u.test(question)) return undefined
-  const alternatives = undecided.exec(question)
-  if (alternatives && !negated.test(question.slice(0, alternatives.index))) return { action: 'clarify' }
-  const requestedTime = mentionedAction(question, changeToSlot)?.[1] ?? (pending ? bareSlot.exec(question)?.[1] : undefined)
-  if (requestedTime || mentionedAction(question, reschedule)) {
+  if ((!pending && !trialAppointment.test(question)) || has(question, '退款', '退费')) return undefined
+  for (const first of changes) {
+    const other = first === '取消' ? ['改约', '改期'] : ['取消']
+    if (actionTails(question, [first]).some(tail => ['还是', '或', '或者'].some(join =>
+      tail.indexOf(join) <= 5 && near(tail, join, 5, ...other)))) return { action: 'clarify' }
+  }
+  const bare = stripTokens(question.replace(/[。！!？?]$/u, ''), ['想', '要', '就', '选'])
+  const requestedTime = actionTails(question, ['改约', '改期', '改', '换'])
+    .map(tail => slotPrefix(stripTokens(tail, ['成', '到', '为', '在']))).find(Boolean)
+    || (pending && slotPrefix(bare) === bare ? bare : undefined)
+  if (requestedTime || actionTails(question, reschedule).length) {
     return { action: 'reschedule', ...(requestedTime ? { requestedTime } : {}) }
   }
-  if (mentionedAction(question, cancel)) return { action: 'cancel' }
-  if (cannotAttend.test(question)) return { action: 'clarify' }
+  if (actionTails(question, cancel).length) return { action: 'cancel' }
+  if (has(question, '来不了', '不能来', '不能参加', '去不了', '赶不上', '赶不过来', '赶不过去', '到不了', '没法来', '没法到场', '没法参加')
+    || near(question, '时间', 6, '冲突', '不合适', '不行')) return { action: 'clarify' }
 }

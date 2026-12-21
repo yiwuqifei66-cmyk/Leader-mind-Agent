@@ -1,3 +1,4 @@
+import { words, near, has, type Matcher } from './terms.js'
 import { protectQuery } from './query.js'
 import { RequestError } from '../contracts.js'
 import type { AgentInput, AgentResult, SearchConditions, TracePhase, WebSource } from '../contracts.js'
@@ -187,7 +188,8 @@ const noticeTexts = [sampleNotice, personalNotice, leaderScriptNotice, webRefere
 
 function verifyVisibleText(parts: string[], fail = invalidResult): void {
   if (parts.some((part) => sourceNotice.test(part) || /\b(?:sampleNotice|personalNotice|webOnlyNotice|webReferenceNotice)\b/u.test(part)
-    || /https?:\/\/|\bweb-\d+\b|以上含外部网络参考|内部知识库暂缺对应正式条款|整理自外部网络参考|正式办理与报价以公司现行制度为准/iu.test(part)
+    || /https?:\/\/|\bweb-\d+\b/iu.test(part)
+    || has(part, '以上含外部网络参考', '内部知识库暂缺对应正式条款', '整理自外部网络参考', '正式办理与报价以公司现行制度为准')
     || noticeTexts.some((notice) => part.includes(notice)))) throw fail('loop:visible_text_notice')
 }
 
@@ -197,7 +199,11 @@ function observe(hit: SearchMatch, limit = maxExcerptLength) {
     excerpt: withoutTeamSampleMetadata(hit).text.trim().slice(0, limit) }
 }
 
-const revisionRequest = /上一(?:版|段|句)|刚才(?:那段|的回复)|那个版本|接着写|再(?:简短|正式|礼貌)|(?:改|缩)短一点|换(?:种|个)语气|改(?:成|为).{0,5}(?:英文|中文|简短|礼貌)/u
+function revisionRequest(question: string) {
+  return has(question, '上一版', '上一段', '上一句', '刚才那段', '刚才的回复', '那个版本', '接着写', '再简短',
+    '再正式', '再礼貌', '改短一点', '缩短一点', '换种语气', '换个语气')
+    || ['改成', '改为'].some(start => near(question, start, 5, '英文', '中文', '简短', '礼貌'))
+}
 
 function revisionInvalidResult(cause?: string): RequestError {
   return new RequestError(502, 'INVALID_AGENT_RESULT', '这次没能改成你要的格式，请重试。', { cause })
@@ -205,7 +211,7 @@ function revisionInvalidResult(cause?: string): RequestError {
 
 function terminalResult(action: 'answer' | 'conversation', output: Record<string, unknown>,
   observed: Map<string, SearchMatch>, question: string, strictRunRefIds = false): AgentResult {
-  const fail = action === 'conversation' && revisionRequest.test(question) ? revisionInvalidResult : invalidResult
+  const fail = action === 'conversation' && revisionRequest(question) ? revisionInvalidResult : invalidResult
   const steps = readParagraphs(output.paragraphs, fail)
   if (action === 'conversation') {
     const { conversationMode } = output
@@ -241,21 +247,21 @@ function terminalResult(action: 'answer' | 'conversation', output: Record<string
 }
 
 const coreBusinessTopics = [
-  /报名|缴费|收款|付款|支付|凭证/u,
-  /排课|排班|开班/u,
-  /审核|审批/u,
-  /试听|试课|公开课/u,
-  /退费|退款/u,
-  /开票|发票/u,
-  /晨读|带读/u,
-  /督导/u,
-  /带教|实操|新人培训/u,
+  words('报名', '缴费', '收款', '付款', '支付', '凭证'),
+  words('排课', '排班', '开班'),
+  words('审核', '审批'),
+  words('试听', '试课', '公开课'),
+  words('退费', '退款'),
+  words('开票', '发票'),
+  words('晨读', '带读'),
+  words('督导'),
+  words('带教', '实操', '新人培训'),
 ]
-const momentsChannel = /朋友圈/u
-const momentsBusinessContext = /教务|学员|学生|家长|课堂|课程|试听|试课|公开课|招生|报名|校区|督学|巡班|督导|老师|带教|口语|英语|学习|打卡|转介绍|私域|运营|人设圈|专业圈|客户圈|产品圈|制度|规范|手册|出题|考核|活动/u
-const nonBusinessMomentsTheme = /公祭日|纪念日|缅怀|勿忘历史|清明|国庆|春节|中秋|端午|元旦|除夕|建军|建党|劳动节|青年节|教师节|母亲节|父亲节|儿童节|立春|立夏|立秋|立冬|冬至|夏至|春分|秋分|谷雨|小暑|大暑|白露|寒露|霜降|小雪|大雪|节气|生日|踏青|旅行|旅游|周末出游|晚安|早安|正能量|生活感悟|日常心情/u
+const momentsChannel = words('朋友圈')
+const momentsBusinessContext = words('教务', '学员', '学生', '家长', '课堂', '课程', '试听', '试课', '公开课', '招生', '报名', '校区', '督学', '巡班', '督导', '老师', '带教', '口语', '英语', '学习', '打卡', '转介绍', '私域', '运营', '人设圈', '专业圈', '客户圈', '产品圈', '制度', '规范', '手册', '出题', '考核', '活动')
+const nonBusinessMomentsTheme = words('公祭日', '纪念日', '缅怀', '勿忘历史', '清明', '国庆', '春节', '中秋', '端午', '元旦', '除夕', '建军', '建党', '劳动节', '青年节', '教师节', '母亲节', '父亲节', '儿童节', '立春', '立夏', '立秋', '立冬', '冬至', '夏至', '春分', '秋分', '谷雨', '小暑', '大暑', '白露', '寒露', '霜降', '小雪', '大雪', '节气', '生日', '踏青', '旅行', '旅游', '周末出游', '晚安', '早安', '正能量', '生活感悟', '日常心情')
 
-function catalogMatchesTopic(topic: RegExp, directory: KnowledgeCatalogEntry[]): boolean {
+function catalogMatchesTopic(topic: Matcher, directory: KnowledgeCatalogEntry[]): boolean {
   return directory.some(({ title, sections }) => topic.test(title) || sections.some((section) => topic.test(section)))
 }
 
@@ -365,7 +371,7 @@ async function generateAction(model: ModelClient, payload: Record<string, unknow
   }
 }
 
-const businessWebTopic = /教务|教培|学员|学生|家长|校区|课程|报价|价格|优惠|讲价|分期|转介绍|私域|协议|招生|督学|续费|合同|赠课|学费|制度|运营|考核/u
+const businessWebTopic = words('教务', '教培', '学员', '学生', '家长', '校区', '课程', '报价', '价格', '优惠', '讲价', '分期', '转介绍', '私域', '协议', '招生', '督学', '续费', '合同', '赠课', '学费', '制度', '运营', '考核')
 const webUnavailable = '[外部参考暂不可用，继续使用内部资料]'
 
 function hasOverlap(words: string, value: string, minWindow: number): boolean {
@@ -416,7 +422,7 @@ export async function runKnowledgeLoop({ diagnose, input, context, model, search
   const basePolicy = lookupPolicy(context.topicQuestion, directory)
   const isPriceWiki = Boolean(priceTopic)
   const isScenarioWiki = !isPriceWiki && wiki?.mode === 'scenario' && wiki.guides.some(guide =>
-    guide.structured || (guide.kind === 'policy' && /^(edu-review-|auto-policy-)/u.test(guide.id)))
+    guide.structured || (guide.kind === 'policy' && (guide.id.startsWith('edu-review-') || guide.id.startsWith('auto-policy-'))))
   const hasLegacyScenarioWiki = !isPriceWiki && !isScenarioWiki && wiki?.mode === 'scenario' && wiki.guides.length > 0
   const promptMode: 'none' | 'price' | 'scenario' = isPriceWiki ? 'price' : isScenarioWiki ? 'scenario' : 'none'
   const requiresLookup = basePolicy.requiresLookup || isScenarioWiki

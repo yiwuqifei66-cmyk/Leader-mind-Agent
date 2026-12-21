@@ -1,3 +1,4 @@
+import { words, phrases, type Matcher } from './terms.js'
 import type { AgentResult } from '../contracts.js'
 import { tokenize } from '../knowledge.js'
 import type { WikiContext, WikiGuide } from '../wiki-query.js'
@@ -58,8 +59,8 @@ export function isReviewedSharedPolicy(hit: SearchMatch | undefined): hit is Sea
 }
 
 const CURRENCY_PREFIX_RE = /[¥￥]\s*(\d+(?:\.\d+)?)/gu
-const NUMBER_UNIT_RE = /(?<![\d.])(\d+(?:\.\d+)?)\s*(元|块|次|节|课时|小时|分钟|天|日|折|%|％|周|月|年|期|人|份|个)/gu
-const UNVERIFIED_NOTICE_RE = /核实|暂缺|未写明|未明确|暂无法确认|待确认|冲突|不足/u
+const units = ['元', '块', '次', '节', '课时', '小时', '分钟', '天', '日', '折', '%', '％', '周', '月', '年', '期', '人', '份', '个']
+const unverifiedNotice = words('核实', '暂缺', '未写明', '未明确', '暂无法确认', '待确认', '冲突', '不足')
 
 function canonicalUnit(unit: string): string {
   if (unit === '块') return '元'
@@ -78,8 +79,9 @@ function extractQuantitativeClaims(text: string): string[] {
   for (const match of normalized.matchAll(CURRENCY_PREFIX_RE)) {
     claims.add(`${Number(match[1])}元`)
   }
-  for (const match of normalized.matchAll(NUMBER_UNIT_RE)) {
-    claims.add(`${Number(match[1])}${canonicalUnit(match[2]!)}`)
+  for (const match of normalized.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)\s*/gu)) {
+    const unit = units.find(label => normalized.startsWith(label, match.index + match[0].length))
+    if (unit) claims.add(String(Number(match[1])) + canonicalUnit(unit))
   }
   return [...claims]
 }
@@ -101,15 +103,33 @@ const OPPOSITE_POLARITY: Record<PolarityTag, PolarityTag> = {
   'requirement:neg': 'requirement:pos',
 }
 
-const POLARITY_RULES: ReadonlyArray<{ tag: PolarityTag; pattern: RegExp }> = [
-  { tag: 'inclusion:neg', pattern: /(?:不|未|无|非|没|没有)(?:再|另外|额外)?(?:包含|含在|含有|涵盖|含)/u },
-  { tag: 'inclusion:pos', pattern: /(?<![不未无非没])(?:已?包含|已含|含在|含有|涵盖)/u },
-  { tag: 'extra_charge:neg', pattern: /(?:免费|免收|(?:不|无需|不用|不必|无须)(?:再|另外|额外|单独)?(?:另收|另付|另交|额外收|单独收|收费|缴纳|付费))/u },
-  { tag: 'extra_charge:pos', pattern: /(?<![不无免没])(?<!不再)(?<!无需)(?<!不用)(?<!不必)(?<!无须)(?<!免于)(?:另收|额外收|单独收|需另付|需缴纳|须缴纳|需另行支付|单独收费|额外收费|另行收费)/u },
-  { tag: 'permission:neg', pattern: /(?:不可(?:以)?|不能(?:够)?|不支持|不允许|不得|禁止|严禁|不予|无法(?!(?:确认|判断|核实|直接确认|直接给出))|不接受|不提供)/u },
-  { tag: 'permission:pos', pattern: /(?<![不未无非没])(?:可以|支持|允许|能够|可预约|可申请|可办理|可退|可换|可改)/u },
-  { tag: 'requirement:neg', pattern: /(?:无需|不需要|不必|无须|不用)(?!(?:再|另外|额外|单独)?(?:另付|另交|另收|付费|缴费|支付|缴纳|收费))/u },
-  { tag: 'requirement:pos', pattern: /(?<![不无未非])(?:必须|须提前|需提前|需要|需提供|须提供|需提交|须提交)/u },
+function qualified(tokens: string[], excludedBefore: string[], excludedAfter: string[] = []): Matcher {
+  return { test(text) {
+    for (const token of tokens) {
+      for (let at = text.indexOf(token); at >= 0; at = text.indexOf(token, at + 1)) {
+        if (excludedBefore.some(prefix => text.slice(0, at).endsWith(prefix))) continue
+        if (!excludedAfter.some(suffix => text.startsWith(suffix, at + token.length))) return true
+      }
+    }
+    return false
+  } }
+}
+
+const negations = ['不', '未', '无', '非', '没', '没有']
+const modifiers = ['', '再', '另外', '额外', '单独']
+const POLARITY_RULES: ReadonlyArray<{ tag: PolarityTag; pattern: Matcher }> = [
+  { tag: 'inclusion:neg', pattern: words(...phrases(negations, modifiers, ['包含', '含在', '含有', '涵盖', '含'])) },
+  { tag: 'inclusion:pos', pattern: qualified(['包含', '已含', '含在', '含有', '涵盖'], phrases(negations, modifiers)) },
+  { tag: 'extra_charge:neg', pattern: words('免费', '免收', ...phrases(['不', '无需', '不用', '不必', '无须'], modifiers,
+    ['另收', '另付', '另交', '额外收', '单独收', '收费', '缴纳', '付费'])) },
+  { tag: 'extra_charge:pos', pattern: qualified(['另收', '额外收', '单独收', '需另付', '需缴纳', '须缴纳', '需另行支付', '单独收费', '额外收费', '另行收费'],
+    phrases([...negations, '免', '无需', '不用', '不必', '无须', '免于'], modifiers)) },
+  { tag: 'permission:neg', pattern: qualified(['不可', '不能', '不支持', '不允许', '不得', '禁止', '严禁', '不予', '无法', '不接受', '不提供'],
+    [], ['确认', '判断', '核实', '直接确认', '直接给出']) },
+  { tag: 'permission:pos', pattern: qualified(['可以', '支持', '允许', '能够', '可预约', '可申请', '可办理', '可退', '可换', '可改'], negations) },
+  { tag: 'requirement:neg', pattern: qualified(['无需', '不需要', '不必', '无须', '不用'], [],
+    phrases(modifiers, ['另付', '另交', '另收', '付费', '缴费', '支付', '缴纳', '收费'])) },
+  { tag: 'requirement:pos', pattern: qualified(['必须', '须提前', '需提前', '需要', '需提供', '须提供', '需提交', '须提交'], negations) },
 ]
 
 function extractPolarityTags(text: string): PolarityTag[] {
@@ -306,12 +326,12 @@ type StructuredGuideInfo = {
   unknowns: string[]
 }
 
-const GUIDE_ITEM_RE = /^-\s*\[S(\d+)\]\s*.+?\s*[｜|]\s*摘句\s*[：:]\s*(?:「([^」]+)」|『([^』]+)』|"([^"]+)")\s*$/u
+const GUIDE_ITEM_RE = /^-\s*\[S(\d+)\]\s*.+?\s*[｜|]\s*([^：:]+?)\s*[：:]\s*(?:「([^」]+)」|『([^』]+)』|"([^"]+)")\s*$/u
 const GUIDE_ORDINAL_RE = /\[S(\d+)\]/gu
 
 function stripInternalMarkers(text: string): string {
   return text
-    .replace(/[（(]\s*涉及\s*(?:\[S\d+\][、,，\s]*)+\s*[）)]/gu, '')
+    .replace(/[（(]\s*([^\[]+?)\s*(?:\[S\d+\][、,，\s]*)+\s*[）)]/gu, (all, label) => label.trim() === '涉及' ? '' : all)
     .replace(/\[S\d+\]/gu, '')
     .replace(/\s+/gu, ' ')
     .trim()
@@ -350,9 +370,9 @@ function extractStructuredGuideInfo(
       }
       if (section === '已核实要点' || section === '条件与例外') {
         const match = GUIDE_ITEM_RE.exec(line)
-        if (!match) continue
+        if (!match || match[2]?.trim() !== '摘句') continue
         const refId = refByOrdinal.get(Number(match[1]))
-        const quote = (match[2] ?? match[3] ?? match[4] ?? '').trim()
+        const quote = (match[3] ?? match[4] ?? match[5] ?? '').trim()
         if (refId && quote) {
           const list = reviewedQuotesByRef.get(refId) ?? []
           list.push(quote)
@@ -360,7 +380,9 @@ function extractStructuredGuideInfo(
         }
       } else if (section === '冲突与待核实' && line.startsWith('- ')) {
         const content = line.slice(2).trim()
-        if (/^冲突\s*[：:]/u.test(content)) {
+        const separator = content.search(/[：:]/u)
+        const label = separator < 0 ? '' : content.slice(0, separator).trim()
+        if (label === '冲突') {
           const ordinals = [...content.matchAll(GUIDE_ORDINAL_RE)].map(m => Number(m[1]))
           if (ordinals.length > 0) {
             for (const ord of ordinals) {
@@ -370,10 +392,10 @@ function extractStructuredGuideInfo(
           } else {
             for (const refId of refByOrdinal.values()) contestedRefIds.add(refId)
           }
-          const cleaned = stripInternalMarkers(content.replace(/^冲突\s*[：:]/u, ''))
+          const cleaned = stripInternalMarkers(content.slice(separator + 1))
           if (cleaned) conflicts.push(cleaned)
         } else {
-          const cleaned = stripInternalMarkers(content.replace(/^待核实\s*[：:]/u, ''))
+          const cleaned = stripInternalMarkers(label === '待核实' ? content.slice(separator + 1) : content)
           if (cleaned) unknowns.push(cleaned)
         }
       }
@@ -385,7 +407,9 @@ function extractStructuredGuideInfo(
 
 function buildConflictNotice(conflicts: readonly string[]): string {
   const summary = conflicts.slice(0, 2).join('；').slice(0, 140)
-  return summary
+  // Never copy a contested financial outcome into a user-visible notice.
+  const financial = words('退费', '退款', '原款', '违约金', '手续费', '发票', '开票')
+  return summary && !conflicts.some(item => financial.test(item))
     ? `现行已审核制度中存在冲突条款（${summary}），相关争议事项暂无法直接确认，请联系教务负责人核实最新生效口径。`
     : '现行已审核制度中存在冲突条款，相关争议事项暂无法直接确认，请联系教务负责人核实最新生效口径。'
 }
@@ -398,7 +422,7 @@ function buildGapNotice(unknowns: readonly string[]): string {
 }
 
 function isSafeGapNotice(sentence: string): boolean {
-  return UNVERIFIED_NOTICE_RE.test(sentence)
+  return unverifiedNotice.test(sentence)
     && extractQuantitativeClaims(sentence).length === 0
     && extractPolarityTags(sentence).length === 0
 }
@@ -459,7 +483,7 @@ function sanitizeFollowUp(
 
   if (requireNotice || droppedFollowUp) {
     if (guideInfo.conflicts.length) return buildConflictNotice(guideInfo.conflicts)
-    if (keptFollowUp && UNVERIFIED_NOTICE_RE.test(keptFollowUp)) return keptFollowUp
+    if (keptFollowUp && unverifiedNotice.test(keptFollowUp)) return keptFollowUp
     return buildGapNotice(guideInfo.unknowns)
   }
   return keptFollowUp

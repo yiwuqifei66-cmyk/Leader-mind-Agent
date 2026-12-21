@@ -1,3 +1,4 @@
+import { words, ordered, any, phrases } from './terms.js'
 import { RequestError } from '../contracts.js'
 import type { AgentResult } from '../contracts.js'
 import { isLinkedKnowledgeId } from '../team-knowledge.js'
@@ -40,8 +41,23 @@ export const webReferenceNotice = '以上含外部网络参考信息，仅供思
 export const webOnlyNotice = '内部知识库暂缺对应正式条款，以上整理自外部网络参考，仅供思路借鉴，正式办理与报价以公司现行制度为准。'
 export const leaderScriptNotice = '以上含经验话术，办理事项以适用的现行制度为准。'
 const noEvidenceStep = '现有资料无法确认这项教务处理办法。请补充相关场景，或向负责教务核实现行口径。'
-const formattingMetadata = /^(?:【适用范围[：:].*?】|>\s*⚠️?|\|[\s:|-]+\|$)/u
-const sampleMetadata = /^(?:资料性质[：:]|关联痛点[：:]|典型提问[：:]|原始证据定位[：:]|线索[：:]|根据历史脱敏资料重写|使用话术前核对当前规则|这是从业务台账整理|[-*]\s*家长[：:]|[-*]\s*顾问示例[：:]\s*我收到了[。！]?$)/u
+function formattingMetadata(line: string) {
+  return (line.startsWith('【适用范围') && line.includes('】')) || /^>\s*⚠|\|[\s:|-]+\|$/u.test(line)
+}
+
+function sampleMetadata(line: string) {
+  const normalized = line.replaceAll('：', ':').replace(/^[-*]\s*/u, '')
+  return ['资料性质:', '关联痛点:', '典型提问:', '原始证据定位:', '线索:', '根据历史脱敏资料重写', '使用话术前核对当前规则',
+    '这是从业务台账整理', '家长:'].some(prefix => normalized.startsWith(prefix))
+    || normalized.replaceAll(' ', '').replace(/[。！]$/u, '') === '顾问示例:我收到了'
+}
+
+function displayQuote(quote: string) {
+  const text = quote.replace(/^[-*]\s*/u, '')
+  const prefix = ['建议答复:', '建议答复：', '顾问示例:', '顾问示例：'].find(label => text.startsWith(label))
+  return prefix ? text.slice(prefix.length).trimStart() : quote
+}
+
 
 export function isTeamKnowledgeId(documentId: string): boolean {
   return isLinkedKnowledgeId(documentId) || documentId.startsWith('team-')
@@ -51,7 +67,7 @@ export function withoutTeamSampleMetadata(hit: SearchMatch): SearchMatch {
   const isTeamSample = hit.status === 'sample' && isTeamKnowledgeId(hit.documentId)
   const text = hit.text.split('\n').map((line) => {
     const trimmed = line.trim()
-    return formattingMetadata.test(trimmed) || (isTeamSample && sampleMetadata.test(trimmed)) ? '' : line
+    return formattingMetadata(trimmed) || (isTeamSample && sampleMetadata(trimmed)) ? '' : line
   }).join('\n')
   return { ...hit, text }
 }
@@ -82,32 +98,32 @@ function verifySelection(value: unknown, candidates: EvidenceStep[]): EvidenceSt
 }
 
 export function verificationAnswer(question: string): AgentResult {
-  const today = /今天.{0,12}到[账帐]/u.test(question)
+  const today = ordered('今天', ['到账', '到帐']).test(question)
   let title: string
   let step: string
-  if (/退款|退费/u.test(question)) {
+  if (words('退款', '退费').test(question)) {
     title = today ? '目前无法确认这笔退款的进度，也看不到今天能否到账' : '目前无法确认退款的实际进展'
-    const target = /哪些|哪几笔|多少/u.test(question) ? '符合查询条件的每笔申请' : '该学员这一笔'
+    const target = words('哪些', '哪几笔', '多少').test(question) ? '符合查询条件的每笔申请' : '该学员这一笔'
     step = `请负责教务查看退款申请及审批记录，核对${target}的当前节点和更新时间。`
-  } else if (/课时|剩余课次/u.test(question)) {
+  } else if (words('课时', '剩余课次').test(question)) {
     title = '目前无法确认剩余课时或到期日'
     step = '请有权限的教务人员查看课时台账，核对已用和剩余课时，再查课程有效期及延期记录，确认实际到期日。'
-  } else if (/档案|学籍|(?:报了|在学)(?:什么|哪)/u.test(question)) {
+  } else if (words('档案', '学籍', ...phrases(['报了', '在学'], ['什么', '哪'])).test(question)) {
     title = '目前看不到该学员的档案信息'
     step = '请有权限的教务人员查看该学员档案，核对当前课程、在读阶段和更新时间。'
-  } else if (/到[账帐]|缴费|付款|支付/u.test(question)) {
+  } else if (words('到账', '到帐', '缴费', '付款', '支付').test(question)) {
     title = today ? '目前看不到这笔款项今天是否到账' : '目前无法确认这笔款项的支付状态'
     step = '请负责教务查看这笔业务的支付及到账记录，核对当前支付状态和更新时间。'
-  } else if (/签到|到课|出勤|缺席|缺课|没来/u.test(question)) {
+  } else if (words('签到', '到课', '出勤', '缺席', '缺课', '没来').test(question)) {
     title = '目前无法确认实际到课情况'
     step = '请负责教务查看对应学员和场次的到课记录，核对签到结果、签到时间和更新时间。'
-  } else if (/排班|排课|分班|编班|调班|入班|哪个班|班级/u.test(question)) {
+  } else if (words('排班', '排课', '分班', '编班', '调班', '入班', '哪个班', '班级').test(question)) {
     title = '目前无法确认实际排班情况'
     step = '请负责教务查看对应学员的排班记录，核对班次、上课时间和更新时间。'
-  } else if (/报名/u.test(question)) {
+  } else if (words('报名').test(question)) {
     title = '目前无法确认实际报名状态'
     step = '请负责教务查看对应学员和课程的报名记录，核对报名状态、确认时间和更新时间。'
-  } else if (/试听|预约|约上|约好|约到/u.test(question)) {
+  } else if (words('试听', '预约', '约上', '约好', '约到').test(question)) {
     title = '目前无法确认实际预约状态'
     step = '请负责教务查看试听预约记录，核对对应学员和场次的预约结果及更新时间。'
   } else {
@@ -142,7 +158,7 @@ function makeAnswer(
 }
 
 export function wantsSingleParagraph(question: string): boolean {
-  return /一句|一段|直接发.{0,6}微信|发到微信/u.test(question)
+  return any(words('一句', '一段', '发到微信'), ordered('直接发', '微信')).test(question)
 }
 
 export function generateGuidedAnswer(context: AgentContext, guide: BusinessEvidenceGuide, passages: SearchMatch[]): AgentResult {
@@ -166,7 +182,7 @@ export function generateGuidedAnswer(context: AgentContext, guide: BusinessEvide
 
 function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], preparation: EvidenceStep[]): AgentResult {
   const time = mentionedTrialTime(context.topicQuestion)
-  const campusOffice = context.campus ? `${context.campus.replace(/校区$/u, '')}校区教务` : '对应校区教务'
+  const campusOffice = context.campus ? `${context.campus.endsWith('校区') ? context.campus.slice(0, -2) : context.campus}校区教务` : '对应校区教务'
   const scheduleCheck = time ? [`${time}是否有场次，这里看不到，请${campusOffice}查档期。`] : []
   const approvals = passages.flatMap((hit) => approvalSteps(context, hit))
   const required = approvals.find((step) => step.approval === 'required')
@@ -206,7 +222,7 @@ function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], prepara
     const clarifications = askForFormat ? [
       { id: 'online', label: '线上试听', fill: '线上试听' }, { id: 'offline', label: '线下试听', fill: '线下试听' },
     ] : [{ id: 'campus', label: '填写校区', fill: '校区：' }]
-    const relevantSteps = context.format ? preparation.filter(({ quote }) => !/线上还是线下|线下还是线上/u.test(quote)) : preparation
+    const relevantSteps = context.format ? preparation.filter(({ quote }) => !words('线上还是线下', '线下还是线上').test(quote)) : preparation
     return { ...makeAnswer('needs_more_info', '确认试听适用条件', relevantSteps, passages, [reason]), followUp, clarifications }
   }
 
@@ -224,16 +240,16 @@ function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], prepara
 }
 
 function refundCaseAnswer(context: AgentContext, passages: SearchMatch[], candidates: EvidenceStep[]): AgentResult {
-  const refundTopic = /退款|退费/u
+  const refundTopic = words('退款', '退费')
   const sources = new Map(passages.map((hit) => [hit.referenceId, hit]))
   const preparation = candidates.filter(({ referenceId, quote }) => {
-    if (!/核对|准备|查验|查看|记录|询问|收集/u.test(quote)
-      || /乐捐|营业执照|资质材料|到账|应退|可退|不可退|能退|不能退|不予退|无需审批|允许退|退费比例|承诺/u.test(quote)) {
+    if (!words('核对', '准备', '查验', '查看', '记录', '询问', '收集').test(quote)
+      || words('乐捐', '营业执照', '资质材料', '到账', '应退', '可退', '不可退', '能退', '不能退', '不予退', '无需审批', '允许退', '退费比例', '承诺').test(quote)) {
       return false
     }
     const source = sources.get(referenceId)
     return refundTopic.test(quote) || refundTopic.test(source?.section ?? '')
-      || (refundTopic.test(source?.title ?? '') && /申请[书表]|协议|付款|支付|订单|审批|课时|缴费|转账|合同/u.test(quote))
+      || (refundTopic.test(source?.title ?? '') && words('申请书', '申请表', '协议', '付款', '支付', '订单', '审批', '课时', '缴费', '转账', '合同').test(quote))
   }).slice(0, 2)
   if (context.refundStage || context.cannotSupplyDetails) {
     const nextStep = context.refundStage === 'submitted'
@@ -269,19 +285,19 @@ function describeCorrection(context: AgentContext): string | undefined {
 // A single high-scoring sentence cannot establish an end-to-end workflow.
 function workflowReference(context: AgentContext, passages: SearchMatch[]): AgentResult | undefined {
   const topic = context.topicQuestion
-  const attendance = /缺勤|缺课|没有上课/u.test(topic)
-  const opening = /开班.{0,6}(?:清单|检查|准备)/u.test(topic)
-  const trial = /试听|试课/u.test(topic) && /全流程|完整流程|到.{0,6}(?:结束|课后)|从.{0,20}到/u.test(topic)
+  const attendance = words('缺勤', '缺课', '没有上课').test(topic)
+  const opening = ordered('开班', ['清单', '检查', '准备']).test(topic)
+  const trial = words('试听', '试课').test(topic) && any(words('全流程', '完整流程'), ordered('到', ['结束', '课后']), ordered('从', '到')).test(topic)
   if (!attendance && !opening && !trial) return undefined
   const patterns = attendance
-    ? [/到课.{0,18}(?:核实|记录)|核对.{0,12}到课/u, /请假|补学/u]
+    ? [any(ordered('到课', ['核实', '记录']), ordered('核对', '到课')), words('请假', '补学')]
     : opening
-      ? [/班型.*名额|名单.*名额/u, /建群|班级教务/u, /首课安排|上课日期/u, /回执|实际到课/u, /学习总结/u]
-      : [/学习目标|学习需求/u, /可用时段|场次未确认/u, /申请表.*审核/u, /试听通知|交接信息/u, /试听后.*反馈/u]
+      ? [any(ordered('班型', '名额'), ordered('名单', '名额')), words('建群', '班级教务'), words('首课安排', '上课日期'), words('回执', '实际到课'), words('学习总结')]
+      : [words('学习目标', '学习需求'), words('可用时段', '场次未确认'), ordered('申请表', '审核'), words('试听通知', '交接信息'), ordered('试听后', '反馈')]
   const sources = passages.filter(hit => hit.category !== 'leader_script' && fitsKnownScope(context, hit))
   const candidates = sources.flatMap(hit => withoutTeamSampleMetadata(hit).text.split(/[。\n]/u)
     .map(quote => quote.replace(/^[-*]\s+/u, '').trim()).filter(quote => quote.length >= 8 && quote.length <= 160
-      && !/必须|应提前|罚款|扣分|价格|优惠|[0-9%％]|示例话术|回给我|「|」/u.test(quote))
+      && !words('必须', '应提前', '罚款', '扣分', '价格', '优惠', '%', '％', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '示例话术', '回给我', '「', '」').test(quote))
     .map(quote => ({ referenceId: hit.referenceId, quote })))
   const evidence = patterns.flatMap(pattern => {
     const match = candidates.find(item => pattern.test(item.quote))
@@ -325,7 +341,7 @@ export async function generateAnswer(
       const form = makeAnswer('answered', '预约前核对表（空白）', fields, passages)
       return { ...form, deliverable: { kind: 'checklist', text: form.steps.join('\n') } }
     }
-    if (context.question !== context.topicQuestion || /空白|核对表|检查表|模板/u.test(context.question) || !candidates.length) {
+    if (context.question !== context.topicQuestion || words('空白', '核对表', '检查表', '模板').test(context.question) || !candidates.length) {
       return {
         kind: 'insufficient', title: '缺少预约前核对表依据', referenceIds: [],
         steps: ['现有资料没有可用于预约前核对表的项目。请补充现行试听准备流程，或向负责教务核实应核对的项目。'],
@@ -365,6 +381,6 @@ export async function generateAnswer(
   const source = passages.find((hit) => hit.referenceId === evidence[0]?.referenceId)
   const title = context.scene === 'trial' ? '预约试听前的核对清单' : source?.section.slice(0, 160) || '教务处理参考'
   return makeAnswer('answered', title, evidence.map((step) => ({
-    ...step, displayText: step.quote.replace(/^(?:建议答复[：:]|[-*]\s*顾问示例[：:])\s*/u, ''),
+    ...step, displayText: displayQuote(step.quote),
   })), passages)
 }

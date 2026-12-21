@@ -1,3 +1,4 @@
+import { has, near, phrases } from './agent/terms.js'
 import { withoutTeamSampleMetadata } from './agent/answer.js'
 import type { AgentContext } from './agent/context.js'
 import { fitsKnownScope } from './agent/evidence.js'
@@ -29,7 +30,11 @@ export type WikiContext<T = SearchMatch> = {
   isCurrent: () => boolean
 }
 
-export const priceConcern = /嫌贵|太贵|有点贵|好贵|觉得贵|总价|费用高|价格.{0,3}高|讲价|砍价|便宜点|预算不够|价格异议|分期/u
+export const priceConcern = {
+  test: (text: string) => has(text, '嫌贵', '太贵', '有点贵', '好贵', '觉得贵', '总价', '费用高', '讲价', '砍价',
+    '便宜点', '预算不够', '价格异议', '分期') || near(text, '价格', 3, '高'),
+}
+const priceQueries = phrases(['线上', '线下'], ['', '课', '课程', '班'], ['', '的'], ['学费', '价格', '多少钱', '优惠', '报价'])
 
 const MAX_PAGES = 5
 const MAX_PASSAGES = 6
@@ -119,7 +124,7 @@ function scoreCandidatePage(
 ): { tier: number; specificity: number } | null {
   let bestTier = 0
   let bestSpecificity = 0
-  if (page.id === 'edu-review-pricing' && /(?:线上|线下)(?:课|课程|班)?(?:的)?(?:学费|价格|多少钱|优惠|报价)/u.test(query)) {
+  if (page.id === 'edu-review-pricing' && has(query, ...priceQueries)) {
     bestTier = 3
     bestSpecificity = 4
   }

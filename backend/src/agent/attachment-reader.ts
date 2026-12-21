@@ -1,3 +1,4 @@
+import { has, near, phrases, words } from './terms.js'
 import { decodeAttachmentText } from '../attachment.js'
 import { RequestError } from '../contracts.js'
 import type { AgentInput, AgentResult, AttachmentEvidence, AttachmentExcerpt, AttachmentInput } from '../contracts.js'
@@ -14,9 +15,15 @@ const imageSchema = {
   required: ['text', 'description', 'campus', 'format', 'reviewStatus'],
 }
 
-const referenceToAttachment = /(?:这|那|上一?)(?:个|份|张|段|一份|一张)?(?:文件|图(?:片)?|截图|文档|附件)|(?:文件|截图|图|文档|附件)(?:里|中|上|说|写)/u
-const pointsToCase = /(?:这|那)(?:一)?(?:笔|单|个申请|场试听|个试听)|这位学员/u
-const attachmentReadingQuestion = /(?:文件|附件|图|文档|截图).{0,20}(?:写了什么|讲了什么|说了什么|是什么|有哪些|几项)|总结|概括|摘要|转写|提取文字|读(?:一下|出)|识别(?:文字|一下)/u
+const files = ['文件', '图', '图片', '截图', '文档', '附件']
+const referenceToAttachment = words(...phrases(['这', '那', '上', '上一'], ['', '个', '份', '张', '段', '一份', '一张'], files),
+  ...phrases(files, ['里', '中', '上', '说', '写']))
+const pointsToCase = words(...phrases(['这', '那'], ['', '一'], ['笔', '单', '个申请', '场试听', '个试听']), '这位学员')
+const attachmentReadingQuestion = {
+  test: (text: string) => has(text, '总结', '概括', '摘要', '转写', '提取文字', '读一下', '读出', '识别文字', '识别一下')
+    || files.some(file => near(text, file, 20, '写了什么', '讲了什么', '说了什么', '是什么', '有哪些', '几项')),
+}
+
 
 export function activeAttachment(input: AgentInput): AttachmentInput | undefined {
   if (input.attachment) return input.attachment
@@ -28,29 +35,31 @@ export function activeAttachment(input: AgentInput): AttachmentInput | undefined
 }
 
 export function readsAttachmentDirectly(question: string, intent: string): boolean {
-  if (!question.trim() || /^(?:请)?读取(?:这份|这个)?(?:附件|文件|文档)[。！!？?]*$/u.test(question.trim())) return true
+  if (!question.trim() || phrases(['', '请'], '读取', ['', '这份', '这个'], ['附件', '文件', '文档'])
+    .includes(question.trim().replace(/[。！!？?]*$/u, ''))) return true
   if (intent === 'trial_rule' || intent === 'trial_checklist') return false
   return attachmentReadingQuestion.test(question) || (intent === 'method' && referenceToAttachment.test(question)
-    && !/怎么(?:办|处理|核对)|流程|规则|规定|如何办理/u.test(question))
+    && !has(question, '怎么办', '怎么处理', '怎么核对', '流程', '规则', '规定', '如何办理'))
 }
 
 function observations(text: string): NonNullable<AttachmentEvidence['fields']> {
   const campuses = [...new Set(text.split('\n').map(getCampus).filter(Boolean))]
   const campus = campuses.length === 1 ? campuses[0] : undefined
-  const online = /线上|远程/u.test(text)
-  const offline = /线下|到店/u.test(text)
-  const statuses = [...new Set(text.match(/审核通过|审批通过|审核未通过|待审核|待审批|审核中|审批中|已审核|未审核|审核驳回/gu))]
+  const online = has(text, '线上', '远程')
+  const offline = has(text, '线下', '到店')
+  const statuses = ['审核通过', '审批通过', '审核未通过', '待审核', '待审批', '审核中', '审批中', '已审核', '未审核', '审核驳回']
+    .filter(status => text.includes(status))
   return { ...(campus ? { campus } : {}), ...(online !== offline ? { format: online ? 'online' : 'offline' } : {}),
     ...(statuses.length === 1 ? { reviewStatus: statuses[0] } : {}) }
 }
 
 const wordSegmenter = new Intl.Segmenter('zh', { granularity: 'word' })
-const ignoredTerms = /^(?:这个|那个|文件|里面|哪些|什么|文档|附件|告诉|一下|几项|如何|怎么|哪些|有没有|概括|总结|摘要|内容)$/u
+const ignoredTerms = new Set(['这个', '那个', '文件', '里面', '哪些', '什么', '文档', '附件', '告诉', '一下', '几项', '如何', '怎么', '有没有', '概括', '总结', '摘要', '内容'])
 
 function selectExcerpts(text: string, question: string): AttachmentExcerpt[] {
   const lines = text.split('\n')
   const terms = Array.from(wordSegmenter.segment(question.toLowerCase()))
-    .filter(({ isWordLike, segment }) => isWordLike && segment.length > 1 && !ignoredTerms.test(segment))
+    .filter(({ isWordLike, segment }) => isWordLike && segment.length > 1 && !ignoredTerms.has(segment))
     .map(({ segment }) => segment)
   const matches = lines.flatMap((line, index) => {
     if (!line.trim()) return []

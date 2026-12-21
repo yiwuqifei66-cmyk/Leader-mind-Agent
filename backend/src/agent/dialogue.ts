@@ -1,3 +1,4 @@
+import { has, words, any, ordered, phrases } from './terms.js'
 import { isSocialAnswer, RequestError } from '../contracts.js'
 import type { AgentInput, AgentResult, Answer, ConversationMode } from '../contracts.js'
 import { isTrialPreparationRequest } from './checklist.js'
@@ -6,17 +7,32 @@ import type { ModelClient } from './model-client.js'
 
 type Route = ConversationMode | 'clarify' | 'business'
 
-const greeting = /^(?:你们?好|您好|你好呀|你好啊|早上好|下午好|晚上好|早安|晚安|嗨|哈喽|在吗|hi|hello|hey)[呀啊呢\s.!！?？。~～]*$/iu
-const thanks = /^(?:谢谢(?:你|您|啦|了)?|多谢|感谢(?:你|您)?|辛苦了|好的|好呀|收到|明白了|了解了|再见|拜拜|thanks|thank you|ok)[呀啊呢\s.!！?？。~～]*$/iu
-const capabilities = /^(?:请问)?(?:你是谁|你会什么|你(?:都)?能做什么|你能帮我(?:做)?什么|怎么用(?:你|这个工作台)|你有什么功能)[呀啊呢\s.!！?？。]*$/u
-const writing = /(?:我(?:该|应该|可以)?|要|帮我)?怎么(?:给[^，。！？]{1,12})?回(?:复)?|怎么(?:和|跟)家长说|(?:写|拟|起草|润色|改写|翻译|措辞).{0,20}(?:回复|文字|段话|消息|邮件|通知|文案|稿|说明|清单)|(?:写|拟|起草|润色|改写|翻译)(?:一|这|上|份|段|封|个)|(?:改得|写得)(?:更)?(?:短|简短|礼貌)|(?:改|缩)短一点|换(?:种|个)语气|写作/u
-const workspaceEvidence = /内部(?:流程|资料|制度)|现行(?:规定|流程|规则)|(?:团队|工作台|个人|我的)资料|(?:我的|我们|查询?|搜索|从|根据).{0,5}知识库|知识库[里中]|(?:上传|导入|保存)的|根据.{0,14}(?:资料|制度|原文)/u
-const grounded = /教务|学员|家长|校区|(?<!试)听课|巡班|教学督导|课堂观察|公司.{0,5}(?:制度|规定|政策|流程)|项目.{0,5}(?:开工|启动|交付)/u
-const linkedOperations = /班型|课时|转课|开票|发票|收款|支付凭证|教学督导|红黄线|转介绍|私域运营|教具抽查/u
-const procedureQuestion = /能否|能不能|行不行|可不可以|(?:是否|能|可以)直接|要不要|需要先|规定|政策|制度|审批|材料|核对什么|核对哪些|办理步骤|已经(?:约|排|退)|到账了吗|进度/u
-const scopeReply = /^(?:这(?:单|件事|个|个事|种情况)|那(?:单|个|件事)|上面(?:这个|那件事)?|刚才(?:这个|说的)?|之前(?:这个|那个)?)(?:呢|怎么办|怎么处理|该怎么办|怎么弄)?[。？！?!.]*$/u
-const vague = /^(?:(?:可以|麻烦|请|能不能)?(?:帮我|替我|给我)?(?:先|继续)?(?:处理|看看|弄|办|做)(?:一?下|下|一下吧|了)?(?:这个|这事|这件事|一下)?|(?:这个|这件事|这单|那这单|那个|这该|下一步|然后)?(?:该)?(?:怎么(?:办|处理|弄|做)|怎么办|怎么办好)|继续|怎么回复?)[吧呀啊\s。！？?!.]*$/u
-const unknown = /^(?:(?:校区|试听形式|申请阶段)[，,：:\s]*)?(?:(?:我|现在|暂时|还|也|确实)\s*)*(?:不知道|不清楚|不确定|没想好|无法确定|说不准|不好说)(?:(?:具体)?是?(?:哪个|哪种|什么)?(?:校区|形式|阶段|流程)|[的了呀啊])?[\s。！？?!.]*$/u
+function reply(...terms: string[]) {
+  const values = new Set(terms)
+  return { test(text: string) {
+    const value = text.toLowerCase().replace(/[\s.!！?？。~～]+$/u, '')
+    return values.has(value) || (['呀', '啊', '呢', '吧'].includes(value.slice(-1)) && values.has(value.slice(0, -1)))
+  } }
+}
+const greeting = reply('你好', '你们好', '您好', '早上好', '下午好', '晚上好', '早安', '晚安', '嗨', '哈喽', '在吗', 'hi', 'hello', 'hey')
+const thanks = reply('谢谢', '谢谢你', '谢谢您', '谢谢啦', '谢谢了', '多谢', '感谢', '感谢你', '感谢您', '辛苦了', '好的', '好呀', '收到', '明白了', '了解了', '再见', '拜拜', 'thanks', 'thank you', 'ok')
+const capabilities = reply(...phrases(['请问', ''], ['你是谁', '你会什么', '你能做什么', '你都能做什么', '你能帮我做什么', '你能帮我什么', '怎么用你', '怎么用这个工作台', '你有什么功能']))
+const writing = any(words('怎么回', ...phrases('怎么', ['和', '跟'], '家长说'), ...phrases(['写', '拟', '起草', '润色', '改写', '翻译'], ['一', '这', '上', '份', '段', '封', '个']), ...phrases(['改得', '写得'], ['更', ''], ['短', '简短', '礼貌']), ...phrases(['改', '缩'], '短一点'), ...phrases('换', ['种', '个'], '语气'), '写作'), ordered('怎么给', '回'), ordered(['写', '拟', '起草', '润色', '改写', '翻译', '措辞'], ['回复', '文字', '段话', '消息', '邮件', '通知', '文案', '稿', '说明', '清单']))
+const workspaceEvidence = any(words(...phrases('内部', ['流程', '资料', '制度']), ...phrases('现行', ['规定', '流程', '规则']), ...phrases(['团队', '工作台', '个人', '我的'], '资料'), '知识库里', '知识库中', ...phrases(['上传', '导入', '保存'], '的')), ordered(['我的', '我们', '查询', '查', '搜索', '从', '根据'], '知识库'), ordered('根据', ['资料', '制度', '原文']))
+const grounded = any(words('教务', '学员', '家长', '校区', '听课', '巡班', '教学督导', '课堂观察'), ordered('公司', ['制度', '规定', '政策', '流程']), ordered('项目', ['开工', '启动', '交付']))
+const linkedOperations = words('班型', '课时', '转课', '开票', '发票', '收款', '支付凭证', '教学督导', '红黄线', '转介绍', '私域运营', '教具抽查')
+const procedureQuestion = words('能否', '能不能', '行不行', '可不可以', ...phrases(['是否', '能', '可以'], '直接'), '要不要', '需要先', '规定', '政策', '制度', '审批', '材料', '核对什么', '核对哪些', '办理步骤', ...phrases('已经', ['约', '排', '退']), '到账了吗', '进度')
+const scopeReply = reply(...phrases(['这单', '这件事', '这个', '这个事', '这种情况', '那单', '那个', '那件事', '上面', '上面这个', '上面那件事', '刚才', '刚才这个', '刚才说的', '之前', '之前这个', '之前那个'],
+  ['', '呢', '怎么办', '怎么处理', '该怎么办', '怎么弄']))
+const vague = reply('继续', '怎么回', '怎么回复',
+  ...phrases(['', '这个', '这件事', '这单', '那这单', '那个', '这该', '下一步', '然后'], ['', '该'], ['怎么办', '怎么处理', '怎么弄', '怎么做', '怎么办好']),
+  ...phrases(['', '可以', '麻烦', '请', '能不能'], ['', '帮我', '替我', '给我'], ['', '先', '继续'], ['处理', '看看', '弄', '办', '做'],
+    ['', '一下', '下', '一下吧', '了'], ['', '这个', '这事', '这件事', '一下']))
+const unknown = { test(text: string) {
+  const rest = ['校区', '试听形式', '申请阶段', '我', '现在', '暂时', '还', '也', '确实', '具体', '是', '哪个', '哪种', '什么', '形式', '阶段', '流程', '的', '了']
+    .reduce((value, term) => value.replaceAll(term, ''), text).replace(/[，,：:]/gu, '')
+  return reply('不知道', '不清楚', '不确定', '没想好', '无法确定', '说不准', '不好说').test(rest)
+} }
 
 export const isVagueRequest = (question: string) => vague.test(question) || scopeReply.test(question)
 export const isUnknownReply = (question: string) => unknown.test(question)
@@ -28,7 +44,7 @@ export function previousTaskTurn(history: AgentInput['history']) {
   return history.findLast((turn) => !isSocialAnswer(turn.answer))
 }
 
-const personalMemoryNote = /^(?:你确认的个人背景\s*·|按你的工作习惯，可先列出验收场景。)/u
+const personalMemoryNote = { test: (text: string) => text.startsWith('你确认的个人背景') || text.startsWith('按你的工作习惯，可先列出验收场景。') }
 
 export function hasFactMemory(answer?: Answer): boolean {
   return Boolean(answer?.usedMemories?.some(({ kind }) => kind === 'fact'))
@@ -108,10 +124,11 @@ export function recentConversationHistory(history: AgentInput['history'], maxTur
   }).reverse()
 }
 
-export const shortChecklistRequest = /^(?:请\s*)?(?:帮我|给我|帮我写|请给我)?\s*(?:一张表|一份空白(?:的)?(?:核对表|检查表|清单|表格))[。！!?？\s]*$/u
-const checklistFormatRequest = /空白(?:的)?(?:核对表|检查表|表格|清单)|每项.{0,5}(?:一行|填写)|留.{0,5}(?:填写|空位)|(?:改|排)(?:成|为).{0,5}(?:一张表|表格|核对表|检查表)/u
-const priorChecklist = /上一(?:条|份|张|版)|刚才|上面|这份|这张|你给的/u
-const otherChecklistTopic = /退费|退款|排班|开班|开票|发票|报名方式|带教|晨读/u
+export const shortChecklistRequest = reply(...phrases(['', '请'], ['', '帮我', '给我', '帮我写', '请给我'],
+  ['一张表', ...phrases('一份空白', ['', '的'], ['核对表', '检查表', '清单', '表格'])]))
+const checklistFormatRequest = any(words(...phrases('空白', ['的', ''], ['核对表', '检查表', '表格', '清单'])), ordered('每项', ['一行', '填写']), ordered('留', ['填写', '空位']), ordered(phrases(['改', '排'], ['成', '为']), ['一张表', '表格', '核对表', '检查表']))
+const priorChecklist = words(...phrases('上一', ['条', '份', '张', '版']), '刚才', '上面', '这份', '这张', '你给的')
+const otherChecklistTopic = words('退费', '退款', '排班', '开班', '开票', '发票', '报名方式', '带教', '晨读')
 const defaultChecklistTopic = '预约试听前要核对什么？'
 
 export function checklistTopic(question: string, history: AgentInput['history']): string | undefined {
@@ -127,7 +144,7 @@ export function checklistTopic(question: string, history: AgentInput['history'])
     const answer = turn.answer
     const wasTrialPreparation = isTrialPreparationRequest(turn.question)
     if (!(answer?.kind === 'answered' && (wasTrialPreparation || answer.deliverable?.kind === 'checklist'
-      || /^预约(?:试听)?前.{0,3}(?:核对|检查)/u.test(answer.title)))) {
+      || ordered(['预约前', '预约试听前'], ['核对', '检查']).test(answer.title)))) {
       return foundChecklist ? defaultChecklistTopic : undefined
     }
     if (wasTrialPreparation && !priorChecklist.test(turn.question)) return turn.question
@@ -146,31 +163,31 @@ export function routeConversation(context: AgentContext, hasAttachment: boolean,
   const linkedTopic = hasTeamKnowledge && linkedOperations.test(topicQuestion)
   if (isDraftRequest(question)) {
     const asksForBusinessDecision = question === topicQuestion && (intent === 'actual_record' || intent === 'trial_rule' || intent === 'refund_case')
-    const editsSuppliedText = /(?:润色|改写|翻译|缩短)(?:这|上|以下|下|一段|一下)|把.{0,18}(?:改短|改写|翻译)/u.test(question)
+    const editsSuppliedText = any(words(...phrases(['润色', '改写', '翻译', '缩短'], ['这', '上', '以下', '下', '一段', '一下'])), ordered('把', ['改短', '改写', '翻译'])).test(question)
     return asksForBusinessDecision || (!editsSuppliedText && isBusinessProcedureRequest(question)
       && (scene !== 'general' || grounded.test(question) || linkedTopic))
       ? 'business' : 'draft'
   }
   if (intent !== 'method') return 'business'
-  if (/^(?:咨询|试听|预约试听|这单试听|退费|退款)(?:呢|怎么办|怎么处理|怎么弄)?[。！!?？]*$/u.test(topicQuestion)) return 'clarify'
-  const paymentWorkflow = /凭证|缴费|付款|收款/u.test(topicQuestion) && /报名|排课|排班/u.test(topicQuestion)
+  if (reply(...phrases(['咨询', '试听', '预约试听', '这单试听', '退费', '退款'], ['', '呢', '怎么办', '怎么处理', '怎么弄'])).test(topicQuestion)) return 'clarify'
+  const paymentWorkflow = words('凭证', '缴费', '付款', '收款').test(topicQuestion) && words('报名', '排课', '排班').test(topicQuestion)
   return scene !== 'general' || grounded.test(topicQuestion) || linkedTopic || paymentWorkflow ? 'business' : 'general'
 }
 
 export function businessDraft(context: AgentContext): string | undefined {
   const { scene, question, topicQuestion } = context
-  if (scene === 'trial' && /家长|试听|试课|体验|公开课/u.test(topicQuestion)) {
-    const time = /周末/u.test(question) ? '周末' : ''
+  if (scene === 'trial' && words('家长', '试听', '试课', '体验', '公开课').test(topicQuestion)) {
+    const time = words('周末').test(question) ? '周末' : ''
     return `您好，我先帮您核对${time}可预约的试听时段和安排要求，确认后再把可选时间发给您。`
   }
-  if (scene === 'refund' && /家长|学员|课程|教务|这笔|这单/u.test(topicQuestion)) {
+  if (scene === 'refund' && words('家长', '学员', '课程', '教务', '这笔', '这单').test(topicQuestion)) {
     return '您好，我先帮您核对这笔申请和当前处理进度，确认后再向您同步。'
   }
   return undefined
 }
 
 export function fixedConversationDraft(context: AgentContext): string | undefined {
-  if (!/翻译|润色|改写|改短|缩短|语气/u.test(context.question)) return businessDraft(context)
+  if (!words('翻译', '润色', '改写', '改短', '缩短', '语气').test(context.question)) return businessDraft(context)
 }
 
 function conversation(conversationMode: ConversationMode, steps: string[]): AgentResult {
@@ -216,7 +233,7 @@ function readParagraphs(output: unknown, revising: boolean): string[] {
   return paragraphs.map((part) => part.trim())
 }
 
-const refersToPriorWriting = /上一(?:版|段|句)|刚才(?:那段|的回复)|那个版本|接着写|再(?:简短|正式|礼貌)|(?:改|缩)短一点|换(?:种|个)语气|改(?:成|为).{0,5}(?:英文|中文|简短|礼貌)/u
+const refersToPriorWriting = any(words(...phrases('上一', ['版', '段', '句']), ...phrases('刚才', ['那段', '的回复']), '那个版本', '接着写', ...phrases('再', ['简短', '正式', '礼貌']), ...phrases(['改', '缩'], '短一点'), ...phrases('换', ['种', '个'], '语气')), ordered(phrases('改', ['成', '为']), ['英文', '中文', '简短', '礼貌']))
 
 export async function answerConversation(route: Exclude<Route, 'business'>, context: AgentContext, input: AgentInput,
   model: ModelClient | undefined, signal: AbortSignal, onThinking?: (text: string) => void): Promise<AgentResult> {
@@ -245,12 +262,27 @@ export async function answerConversation(route: Exclude<Route, 'business'>, cont
   return conversation(route, readParagraphs(reply, revising))
 }
 
-// Split independent requests only. A refund condition mentioning a trial stays intact.
+// Only split complete requests. A quoted example or a condition is not a second task.
 export function independentQuestions(question: string) {
-  const parts = question.split(/[？?；;。]+\s*|[，,]\s*(?=另外|还有|同时)/u)
-    .map(text => text.replace(/^(?:另外|还有|同时)[，,\s]*/u, '').trim()).filter(Boolean)
-  if (parts.length !== 2 || parts.some(text => !/吗|如何|怎么|能否|是否|可不可以/u.test(text))) return
-  const trial = parts.findIndex(text => /试听|试课|体验课/u.test(text) && !/退费|退款/u.test(text))
-  if (trial < 0 || !/退费|退款/u.test(parts[1 - trial]!)) return
-  return parts.map((text, index) => ({ question: text + '？', label: index === trial ? '试听' : '退费' }))
+  if (has(question, '“', '”', '"', '「', '」', '‘', '’')) return
+  const connectors = ['另外', '还有', '同时', '以及']
+  const parts = question.split(/[？?；;。，,\n]+/u).map(part => part.trim()).filter(Boolean)
+    .filter(part => !connectors.includes(part))
+  if (parts.length === 1) {
+    const text = parts[0]!
+    const boundary = ['退费', '退款', '线上试听', '线下试听', '试听'].map(term => text.indexOf(term, 1))
+      .filter(at => at > 0 && has(text.slice(0, at), '吗', '如何', '怎么')).sort((a, b) => a - b)[0]
+    if (boundary) parts.splice(0, 1, text.slice(0, boundary), text.slice(boundary))
+  }
+  if (parts.length !== 2) return
+  const tasks = parts.map(part => {
+    const prefix = connectors.find(word => part.startsWith(word))
+    const text = part.slice(prefix?.length ?? 0).trim()
+    const trial = has(text, '试听', '试课', '体验课', '公开课')
+    const refund = has(text, '退费', '退款')
+    if (trial === refund || !has(text, '吗', '如何', '怎么', '能否', '是否', '可不可以', '哪些', '什么', '多少', '多久')) return
+    return { question: text + '？', label: trial ? '试听' : '退费' }
+  })
+  const [first, second] = tasks
+  if (first && second && first.label !== second.label) return [first, second]
 }

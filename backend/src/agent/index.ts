@@ -1,3 +1,4 @@
+import { words, ordered, any } from './terms.js'
 import { protectQuery } from './query.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { RequestError, validateResult } from '../contracts.js'
@@ -8,7 +9,7 @@ import { appointmentChangeClarifications } from './appointment-change.js'
 import { activeAttachment, attachmentAnswer, readAttachment, readsAttachmentDirectly } from './attachment-reader.js'
 import { businessEvidenceGuide } from './business-evidence.js'
 import { composeBusinessAnswer, shouldComposeBusinessAnswer } from './compose.js'
-import { campusKey, getCampus, isConditionReply, prepareContext, withClassifiedScene } from './context.js'
+import { formatLabel, campusKey, getCampus, isConditionReply, prepareContext, withClassifiedScene } from './context.js'
 import { answerConversation, independentQuestions, businessDraft, checklistTopic, isDraftRequest, previousTaskTurn, routeConversation } from './dialogue.js'
 import { answerFileRequest, isFileRequest } from './file-request.js'
 import { runKnowledgeLoop, type Catalog, type ReadDocument } from './loop.js'
@@ -46,12 +47,21 @@ export function createAcademicAgent(options: {
       const tasks = features().tasks && !input.attachment && independentQuestions(input.question)
       if (tasks) {
         const results: AgentResult[] = []
+        const previous = previousTaskTurn(input.history)
+        const unfinished = previous?.answer?.kind === 'needs_more_info' || previous?.answer?.kind === 'insufficient'
+        const prior = unfinished && features().dialogue ? prepareContext({ ...input, question: previous.question,
+          history: input.history.slice(0, input.history.indexOf(previous)) }) : undefined
         for (const task of tasks) {
+          const current = prepareContext({ ...input, question: task.question, history: [] })
+          const same = prior?.scene === (task.label === '试听' ? 'trial' : 'refund')
+          const conditions = same ? [!current.campus && !task.question.includes('校区') && prior.campus,
+            !current.format && formatLabel(prior.format)].filter(Boolean).join('') : ''
+          const question = conditions + task.question
           // Avoid reclassifying or composing a mixed response under one business intent.
           const child = createAcademicAgent({ ...options, model: undefined,
             diagnose: options.diagnose && ((event, data) => options.diagnose?.(event, { ...data, subtask: task.label })),
           })
-          results.push(await child.generate({ ...input, question: task.question, history: [] }, () => {}, signal, onPhase))
+          results.push(await child.generate({ ...input, question, history: [] }, () => {}, signal, onPhase))
         }
         const steps = results.map((part, index) => [
           tasks[index]!.label + '：' + part.title, part.deliverable?.text ?? part.steps.join('\n'), part.followUp,
@@ -64,6 +74,10 @@ export function createAcademicAgent(options: {
           referenceIds: [...new Set(results.flatMap(part => part.referenceIds))],
         }
         validateResult(combined)
+        if (combined.referenceIds.length && options.verifyReferences
+          && !await options.verifyReferences(input.runId, combined.referenceIds, signal)) {
+          throw new RequestError(502, 'UNVERIFIED_ANSWER', '答复的资料依据暂时无法核实，请重试。')
+        }
         signal.throwIfAborted()
         onDelta([title, ...steps].join('\n\n'))
         return combined
@@ -197,8 +211,8 @@ export function createAcademicAgent(options: {
         }
         const answerModel = passages.some(({ documentId }) => isTeamKnowledgeId(documentId)) ? undefined : model
         onPhase?.('composing')
-        if (!model && route === 'draft' && /退款|退费|退还.{0,10}费/u.test(context.topicQuestion)
-          && /家长/u.test(context.topicQuestion)) {
+        if (!model && route === 'draft' && any(words('退款', '退费'), ordered('退还', '费')).test(context.topicQuestion)
+          && words('家长').test(context.topicQuestion)) {
           answer = refundFallback(context.topicQuestion, true)
         } else if (route !== 'business') {
           answer = await answerConversation(route, context, input, model, signal, onThinking)
@@ -261,7 +275,7 @@ export function createAcademicAgent(options: {
       diagnose?.('evidence', { cited: fragments(result.referenceIds.flatMap(id => observedSources.get(id) ?? [])) })
       diagnose?.('output', { before: topics(before.title), after: topics(result.title),
         beforeKind: before.kind, afterKind: result.kind, replaced: result !== before,
-        retainedTask: context.scene === 'trial' ? /试听|试课/u.test(result.title) : undefined,
+        retainedTask: context.scene === 'trial' ? words('试听', '试课').test(result.title) : undefined,
         ...(features().diagnostics ? { status } : {}),
         rule: result === before ? status : 'policy.other', ...hit })
       validateResult(result)

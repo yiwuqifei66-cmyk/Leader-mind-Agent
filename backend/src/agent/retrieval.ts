@@ -1,3 +1,4 @@
+import { words, near, type Matcher } from './terms.js'
 import type { KnowledgePassage } from '../knowledge.js'
 import type { SearchConditions } from '../contracts.js'
 import { matchesBusinessEvidence, type BusinessEvidenceGuide } from './business-evidence.js'
@@ -10,32 +11,32 @@ export type Search = (runId: string, query: string, signal: AbortSignal, conditi
 export type EvidenceRanker = (matches: readonly SearchMatch[], query: string) => SearchMatch[]
 
 const sceneEvidence = {
-  trial: /(?:预约|安排|线上|线下)试听|试听(?:预约|前|条件|名额|核对|审批)|咨询审核/,
-  review_relation: /审核.{0,16}(?:关系|衔接|区别|区分|独立步骤)|两道审核/,
-  handover: /交接|移交|接手/,
-  morning_reading: /晨读|带读/,
-  training: /新人|带教|后备|演练|实操/,
-  refund: /退款|退费/,
-  schedule: /排班|开班|分班/,
-  profile: /学员档案|学生档案|学籍|交接/,
+  trial: words('预约试听', '安排试听', '线上试听', '线下试听', '试听预约', '试听前', '试听条件', '试听名额', '试听核对', '试听审批', '咨询审核'),
+  review_relation: { test: (text: string) => text.includes('两道审核') || near(text, '审核', 16, '关系', '衔接', '区别', '区分', '独立步骤') },
+  handover: words('交接', '移交', '接手'),
+  morning_reading: words('晨读', '带读'),
+  training: words('新人', '带教', '后备', '演练', '实操'),
+  refund: words('退款', '退费'),
+  schedule: words('排班', '开班', '分班'),
+  profile: words('学员档案', '学生档案', '学籍', '交接'),
 }
 
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' })
 
 // Common actors such as 家长 or 老师 alone do not establish a match for these workflows.
-const workflowAnchors: Array<[RegExp, RegExp]> = [
-  [/投诉/u, /投诉|争议|申诉|升级处理/u],
-  [/缺勤|缺课|没(?:有)?(?:来上课|上课|到课)/u, /到课|缺课|考勤|请假|缺勤|出勤/u],
-  [/(?<!试)听课|巡班|课堂督导/u, /(?<!试)听课|巡班|教学督导|课堂观察|教师反馈/u],
-  [/开班.{0,6}(?:清单|检查|准备)/u, /开班|建群|首课|建联/u],
-  [/(?<!回)复课/u, /(?<!回)复课|恢复上课/u],
-  [/转班|换班/u, /调班|转班|换班|班级调整/u],
-  [/作业/u, /作业|教学跟进|课后反馈/u],
-  [/价格|报价|收费标准/u, /价格|报价|收费标准/u],
-  [/赠送课时|课时转给|课时转让/u, /赠送课时|课时转给|课时转让|课时转赠/u],
-  [/换.{0,3}老师|换.{0,3}教师/u, /换.{0,3}老师|换.{0,3}教师|教学交接|师资调整/u],
-  [/级别测评|水平测试|重新测试/u, /测评|水平测试|重新测试/u],
-  [/调整班级|换到.{0,5}级别/u, /调班|调整班级|转班|调级|升班/u],
+const workflowAnchors: Array<[Matcher, Matcher]> = [
+  [words('投诉'), words('投诉', '争议', '申诉', '升级处理')],
+  [words('缺勤', '缺课', '没来上课', '没有来上课', '没上课', '没有上课', '没到课', '没有到课'), words('到课', '缺课', '考勤', '请假', '缺勤', '出勤')],
+  [{ test: text => words('听课', '巡班', '课堂督导').test(text.replaceAll('试听课', '')) }, { test: text => words('听课', '巡班', '教学督导', '课堂观察', '教师反馈').test(text.replaceAll('试听课', '')) }],
+  [{ test: text => near(text, '开班', 6, '清单', '检查', '准备') }, words('开班', '建群', '首课', '建联')],
+  [{ test: text => words('复课').test(text.replaceAll('回复课', '')) }, { test: text => words('复课', '恢复上课').test(text.replaceAll('回复课', '')) }],
+  [words('转班', '换班'), words('调班', '转班', '换班', '班级调整')],
+  [words('作业'), words('作业', '教学跟进', '课后反馈')],
+  [words('价格', '报价', '收费标准'), words('价格', '报价', '收费标准')],
+  [words('赠送课时', '课时转给', '课时转让'), words('赠送课时', '课时转给', '课时转让', '课时转赠')],
+  [{ test: text => near(text, '换', 3, '老师', '教师') }, { test: text => near(text, '换', 3, '老师', '教师') || words('教学交接', '师资调整').test(text) }],
+  [words('级别测评', '水平测试', '重新测试'), words('测评', '水平测试', '重新测试')],
+  [{ test: text => text.includes('调整班级') || near(text, '换到', 5, '级别') }, words('调班', '调整班级', '转班', '调级', '升班')],
 ]
 const genericTerms = new Set([
   '家长', '学员', '孩子', '学生', '老师', '教师', '教务', '这个', '那个', '这名', '帮我', '问题', '事情',
@@ -46,10 +47,10 @@ const genericTerms = new Set([
   '上课', '分钟', '经常', '还有', '其他', '反馈', '记录', '近期', '回复', '进度', '办理',
 ])
 const sensitiveTopics = [
-  /退费|退款|退还|违约金/u, /红线|黄线|处罚|违规|扣分/u,
-  /付款|支付|转账|收款|收据|发票|缴费/u, /朋友圈|发圈|私域/u, /报价|价格|收费|价目/u,
+  words('退费', '退款', '退还', '违约金'), words('红线', '黄线', '处罚', '违规', '扣分'),
+  words('付款', '支付', '转账', '收款', '收据', '发票', '缴费'), words('朋友圈', '发圈', '私域'), words('报价', '价格', '收费', '价目'),
 ]
-const commonWords = /^(?:哪些|什么|怎么|如何|应该|需要|能否|是否|可以|一下|多少|请问|步骤|流程|处理|方法|具体|相关|办法|怎么做|怎么办)$/
+const commonWords = new Set(['哪些', '什么', '怎么', '如何', '应该', '需要', '能否', '是否', '可以', '一下', '多少', '请问', '步骤', '流程', '处理', '方法', '具体', '相关', '办法', '怎么做', '怎么办'])
 
 function matchScore(context: AgentContext, hit: SearchMatch): number {
   const heading = `${hit.title} ${hit.section}`
@@ -57,15 +58,15 @@ function matchScore(context: AgentContext, hit: SearchMatch): number {
   const workflow = context.intent === 'method'
     ? workflowAnchors.find(([request]) => request.test(context.topicQuestion)) : undefined
   if (workflow && !workflow[1].test(heading) && !(hit.status === 'reviewed' && workflow[1].test(hit.text))) return 0
-  if (/投诉.{0,6}(?:老师|教师)/u.test(context.topicQuestion) && /退款|退费/u.test(hit.section)
-    && !/退费|退款/u.test(context.topicQuestion)) return 0
+  if (near(context.topicQuestion, '投诉', 6, '老师', '教师') && words('退款', '退费').test(hit.section)
+    && !words('退费', '退款').test(context.topicQuestion)) return 0
   if (workflow && workflow[1].test(hit.section)) return 4
   if (context.scene === 'general') {
     const shared = hit.category !== 'leader_script' && hit.visibility !== 'personal'
     if (shared && !workflow && sensitiveTopics.some(topic => topic.test(hit.section))
       && !sensitiveTopics.some(topic => topic.test(hit.section) && topic.test(context.topicQuestion))) return 0
     const terms = new Set(Array.from(segmenter.segment(context.topicQuestion.toLowerCase()))
-      .filter(({ isWordLike, segment }) => isWordLike && segment.length >= 2 && !commonWords.test(segment))
+      .filter(({ isWordLike, segment }) => isWordLike && segment.length >= 2 && !commonWords.has(segment))
       .map(({ segment }) => segment))
     const lowerText = text.toLowerCase()
     const matched = [...terms].filter(term => lowerText.includes(term))
@@ -81,8 +82,8 @@ function matchScore(context: AgentContext, hit: SearchMatch): number {
   if (!anchor.test(text)) return 0
 
   // A training or handover passage may mention trials without covering the booking checklist.
-  if (context.scene === 'trial' && /交接|带教|新人|演练|关系|资料出处/.test(heading)
-    && !/试听(?:前|预约|准备|核对)|预约试听/.test(hit.section)) return 0
+  if (context.scene === 'trial' && words('交接', '带教', '新人', '演练', '关系', '资料出处').test(heading)
+    && !words('试听前', '试听预约', '试听准备', '试听核对', '预约试听').test(hit.section)) return 0
 
   const relevance = anchor.test(hit.section) ? 3 : anchor.test(heading) ? 2 : 1
   return relevance
@@ -131,8 +132,8 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
   if (useGuideQuery) await collect(guide.query, true)
   if (guidedHits.size) return { excluded, passages: [...guidedHits.values()], matchedGuide: guide }
 
-  const extraTerms = /缺勤|缺课|没有上课/u.test(context.topicQuestion) ? '缺课 请假 到课记录 补课'
-    : /开班.{0,6}(?:清单|检查|准备)/u.test(context.topicQuestion) ? '建群交接 首课通知 开班名单'
+  const extraTerms = words('缺勤', '缺课', '没有上课').test(context.topicQuestion) ? '缺课 请假 到课记录 补课'
+    : near(context.topicQuestion, '开班', 6, '清单', '检查', '准备') ? '建群交接 首课通知 开班名单'
       : undefined
   if (extraTerms && context.intent === 'method') await collect(extraTerms)
   await collect(context.primaryQuery)

@@ -1,53 +1,66 @@
+import { has, phrases, stripTokens } from './terms.js'
 import type { AgentInput, AgentResult, DownloadableFile } from '../contracts.js'
 import type { ReadDocument } from './loop.js'
 import type { Search } from './retrieval.js'
 
-const fileKind = /文件|原件|协议|合同|表格|表单|模板|pdf|word|excel|docx|xlsx|markdown/iu
-const transfer = /下载|导出|发(?:给)?我|传(?:给)?我|给我|找(?:给)?我|帮我找|找一下|发(?:一下|一份)|拿一份|索取/u
-const fileInquiry = /^(?:请问|请|麻烦|我|\s)*(?:有没有|有|想要|要|需要|求)(?:一份)?[^，。！？?]{1,80}(?:文件|原件|协议|合同|表格|表单|模板|PDF|Word|Excel)[吗么？?。！!]*$/iu
+const fileKinds = ['文件', '原件', '协议', '合同', '表格', '表单', '模板', 'pdf', 'word', 'excel', 'docx', 'xlsx', 'markdown']
+const transfers = ['下载', '导出', '发我', '发给我', '传我', '传给我', '给我', '找我', '找给我', '帮我找', '找一下', '发一下', '发一份', '拿一份', '索取']
+const formats = ['pdf', 'word', 'docx', 'excel', 'xlsx', 'markdown', 'md', 'txt']
 const namedFile = /[《「“"]([^》」”"\n]+)[》」”"]/gu
-const extension = /\.(?:pdf|docx|xlsx|md|txt)$/iu
 
 function normalize(value: string): string {
-  return value.normalize('NFKC').trim().toLowerCase().replace(extension, '').replace(/[^\p{L}\p{N}]/gu, '')
+  const label = value.normalize('NFKC').trim().toLowerCase()
+  const suffix = formats.find(format => label.endsWith('.' + format))
+  return (suffix ? label.slice(0, -suffix.length - 1) : label).replace(/[^\p{L}\p{N}]/gu, '')
 }
 
 function requestedFormat(question: string) {
-  const format = question.match(/(?:^|[^a-z\d])(pdf|word|docx|excel|xlsx|markdown|md|txt)(?![a-z\d])/iu)?.[1]?.toLowerCase()
-  if (format === 'word') return 'docx'
-  if (format === 'excel') return 'xlsx'
-  if (format === 'markdown') return 'md'
-  return format
+  const format = question.toLowerCase().split(/[^a-z0-9]+/u).find(token => formats.includes(token))
+  return format === 'word' ? 'docx' : format === 'excel' ? 'xlsx' : format === 'markdown' ? 'md' : format
 }
 
 export function isFileRequest(question: string): boolean {
   const wording = question.replace(namedFile, ' ')
-  if (/怎么|如何|怎样|什么|哪些|哪种|哪类|能不能打开|打不开|下载失败|无法下载|不能下载|支持下载|是否支持|写一份|生成一份|制作|排版|汇总成|整理成|给我(?:解释|讲讲|分析|总结|概括|介绍)/u.test(wording)) return false
-  if (!/帮我|给我|发我|发给我/u.test(wording) && /^(?:能|可以|是否能|可否)(?:下载|导出)[吗么？?。！!]*$/u.test(wording.trim())) return false
-  return (transfer.test(wording) && (fileKind.test(question) || wording !== question || requestedFormat(question) !== undefined))
-    || /(?:^(?:请|麻烦|帮我|把|给我|能不能|可以|可否|\s)*(?:下载|导出)|(?:下载|导出)(?:一下|给我|一份|[吗么吧？?。！!\s])*$)/u.test(wording)
-    || (fileInquiry.test(wording) && !/签署|填写|上传|提交|核对|修订|阅读/u.test(wording))
-    || (wording !== question && /^(?:请问|请)?(?:有|有没有)\s*[吗么？?。！!]*$/u.test(wording))
+  if (has(wording, '怎么', '如何', '怎样', '什么', '哪些', '哪种', '哪类', '能不能打开', '打不开', '下载失败', '无法下载',
+    '不能下载', '支持下载', '是否支持', '写一份', '生成一份', '制作', '排版', '汇总成', '整理成',
+    ...phrases('给我', ['解释', '讲讲', '分析', '总结', '概括', '介绍']))) return false
+  const request = stripTokens(wording.toLowerCase(), [...'吗么？?。！!'], true)
+  const verbs = ['下载', '导出']
+  if (phrases(['能', '可以', '是否能', '可否'], verbs).includes(request)) return false
+  if (has(wording, ...transfers) && (has(question.toLowerCase(), ...fileKinds) || wording !== question || requestedFormat(question))) return true
+  const command = stripTokens(request, ['请', '麻烦', '帮我', '把', '给我', '能不能', '可以', '可否'])
+  if (verbs.some(verb => command.startsWith(verb) || stripTokens(command, ['一下', '给我', '一份', '吧'], true).endsWith(verb))) return true
+  const inquiry = stripTokens(request, ['请问', '请', '麻烦', '我'])
+  if (wording !== question && ['有', '有没有'].includes(inquiry)) return true
+  return !has(wording, '签署', '填写', '上传', '提交', '核对', '修订', '阅读')
+    && ['有没有', '有', '想要', '要', '需要', '求'].some(start => inquiry.startsWith(start)
+      && fileKinds.some(kind => inquiry.endsWith(kind) && inquiry.length > start.length + kind.length && inquiry.length <= 90))
 }
 
 function requestedNames(question: string) {
-  const quoted = [...question.matchAll(namedFile)].map((match) => normalize(match[1] ?? '')).filter(Boolean)
+  const quoted = [...question.matchAll(namedFile)].map(match => normalize(match[1] ?? '')).filter(Boolean)
   if (quoted.length) return { names: quoted, exact: true }
-  const subject = question
-    .replace(/^(?:(?:麻烦|请问|请|能不能|能否|可以|可否|帮我|给我|把|将|我想|我需要|我要|想要|需要|帮我找|找一下|发一份|有没有|下载|导出|发我|发给我|一份|现有的|知识库(?:里|中)?(?:的)?|已上传的)\s*)+/u, '')
-    .replace(/(?:发(?:给)?我|给我(?:一份)?|传给我|发一下|下载|导出|一份|行吗|可以吗|吗|么|吧|一下|看看|[\s，。！？?!、,.])+$/u, '')
-    .replace(/(?:的)?(?:文件|原件|附件|下载链接|电子版)(?:一份)?$/u, '').trim()
-    .replace(/(?:的)?(?:PDF|Word|Excel|DOCX|XLSX|Markdown|TXT)(?:格式|版)?$/iu, '')
-  const name = normalize(subject)
-  return { names: name && !/^(?:这|那)(?:份|个|一份|一个)?$/u.test(name) ? [name] : [], exact: false }
+  let subject = stripTokens(question.toLowerCase(), ['麻烦', '请问', '请', '能不能', '能否', '可以', '可否', '帮我找', '帮我',
+    '给我', '把', '将', '我想', '我需要', '我要', '想要', '需要', '找一下', '发一份', '有没有', '下载', '导出', '发给我',
+    '发我', '一份', '现有的', '知识库里', '知识库中', '知识库的', '知识库', '已上传的'])
+  subject = stripTokens(subject, ['发给我', '发我', '给我一份', '给我', '传给我', '发一下', '下载', '导出', '一份', '行吗',
+    '可以吗', '吗', '么', '吧', '一下', '看看', ...'，。！？?!、,.'], true)
+  subject = stripTokens(subject, phrases(['的', ''], ['文件', '原件', '附件', '下载链接', '电子版']), true)
+  const name = normalize(stripTokens(subject, phrases(['的', ''], formats, ['格式', '版', '']), true))
+  return { names: name && !phrases(['这', '那'], ['份', '个', '一份', '一个']).includes(name) ? [name] : [], exact: false }
 }
 
 function filenameScore(file: DownloadableFile, name: string, exact: boolean): number {
   const labels = [normalize(file.title), normalize(file.fileName)]
   if (labels.includes(name)) return 100
-  if (exact || name.length < 2 || /^(?:协议|合同|文件|原件|模板|表格|表单)$/u.test(name)) return 0
-  return labels.some((label) => label.startsWith(name)
-    && /^(?:原件|扫描件|电子版|样例|演示版|修订版|正式版|v\d+|\d{4}版)+$/u.test(label.slice(name.length))) ? 50 : 0
+  if (exact || name.length < 2 || fileKinds.includes(name)) return 0
+  return labels.some(label => {
+    if (!label.startsWith(name)) return false
+    const suffix = stripTokens(label.slice(name.length), ['原件', '扫描件', '电子版', '样例', '演示版', '修订版', '正式版'])
+    const digits = (value: string) => value.length > 0 && Array.from(value).every(char => '0123456789'.includes(char))
+    return !suffix || (suffix.startsWith('v') && digits(suffix.slice(1)))
+      || (suffix.endsWith('版') && suffix.length === 5 && digits(suffix.slice(0, -1)))
+  }) ? 50 : 0
 }
 
 export async function answerFileRequest({ input, files, search, readDocument, signal }: {

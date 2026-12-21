@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import ts from 'typescript'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { prepareContext } from '../src/agent/context.js'
@@ -93,13 +95,17 @@ test('P3 same snapshot benchmark with separate unsupported cases and permission 
   ]
   const repeat = evaluateRetrieval([...hidden, ...snapshot], cases)
   assert.equal(results.length, 5)
-  assert.ok(results.some(row => row.falseAnswers.length > 0))
+  // c8db92c incorrectly answered the fee question in all five modes.
   assert.ok(results[1]!.top1 > results[0]!.top1)
   for (const [i, row] of results.entries()) {
     assert.deepEqual({ ...row, ms: 0 }, { ...repeat[i], ms: 0 })
     assert.equal(row.supported, 12)
     assert.equal(row.missing.length, 4)
-    assert.ok(row.falseAnswers.every(id => id === '线上试听预约是否收费'))
+    assert.deepEqual(row.falseAnswers, [])
+    assert.deepEqual(row.wrong, [])
+    assert.equal(row.correct.length, row.top5)
+    assert.ok(row.top5 >= [9, 10, 12, 12, 12][i]!)
+    assert.ok(row.top1 >= [7, 9, 12, 11, 12][i]!)
     assert.ok(row.ms > 0)
   }
 })
@@ -117,4 +123,46 @@ test('P3 switches are independent', t => {
   assert.equal(evaluateRetrieval(snapshot, cases).length, 5)
   process.env.JIAOWU_P3_EVAL = '0'
   assert.deepEqual(evaluateRetrieval(snapshot, cases), [])
+})
+
+test('EVAL-01 fee requires a scoped statement, independent of approval or payment', () => {
+  const question = '线上试听预约是否收费'
+  for (const [text, supported] of [
+    ['线上试听预约前必须通过审核，再安排试听。', false],
+    ['线上试听预约前核对支付记录。', false],
+    ['线上试听预约收费待核实。', false],
+    ['线下试听预约免费。', false],
+    ['线上试听预约收费50元。', true],
+    ['线上试听预约免费。', true],
+  ] as const) {
+    const doc = { ...snapshot[0]!, text }
+    for (const row of evaluateRetrieval([doc], [item(question, 'trial', supported ? doc.id : undefined)])) {
+      assert.deepEqual(row.falseAnswers, [])
+      assert.equal(row.correct.length, Number(supported), text)
+    }
+  }
+  assert.throws(() => evaluateRetrieval([...snapshot, snapshot[0]!], cases), /duplicate/)
+  const control = cases.map(entry => ({ ...entry, candidate: entry.context.topicQuestion }))
+  const original = evaluateRetrieval(snapshot, control)[0]!
+  console.log('Original user questions', original.top5, original.top1)
+  assert.deepEqual(original.falseAnswers, [])
+})
+
+test('retrieval, query, evaluation and policy use dictionaries and typed evidence', () => {
+  for (const name of ['retrieval', 'query', 'retrieval-evaluation', 'policy-guard', 'claim-validation',
+    'loop', 'wiki-scene', 'wiki-draft', 'attachment-reader', 'personal-memory', 'memory-preferences',
+    'appointment-change', 'file-request', 'wiki-quote', 'compose', '../knowledge', '../wiki-query', 'answer', 'operations-evidence', 'router', 'index', 'terms', 'context', 'dialogue', 'business-evidence', 'checklist', 'evidence']) {
+    const source = readFileSync(new URL('../src/agent/' + name + '.ts', import.meta.url), 'utf8')
+    const file = ts.createSourceFile(name + '.ts', source, ts.ScriptTarget.Latest)
+    function inspect(node: ts.Node) {
+      if (ts.isRegularExpressionLiteral(node)) {
+        const literal = node.getText(file)
+        assert.ok(!Array.from(literal).some(char => char >= '㐀' && char <= '鿿'), name + ' ' + literal)
+        assert.ok(!['retrieval', 'query', 'policy-guard', 'terms', 'business-evidence'].includes(name))
+      }
+      if (ts.isIdentifier(node)) assert.notEqual(node.text, 'RegExp', name)
+      ts.forEachChild(node, inspect)
+    }
+    inspect(file)
+  }
 })

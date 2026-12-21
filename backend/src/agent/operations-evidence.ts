@@ -1,3 +1,4 @@
+import { has, near } from './terms.js'
 import type { DisplayEvidence } from './evidence.js'
 import type { SearchMatch } from './retrieval.js'
 
@@ -6,13 +7,16 @@ const sentenceSegmenter = new Intl.Segmenter('zh', { granularity: 'sentence' })
 export function refundScreenshotEvidence(passages: SearchMatch[]): DisplayEvidence[] {
   const relevantSentences = passages.flatMap(({ title, section, text, referenceId }) => {
     const passage = [title, section, text].join('\n')
-    if (!/退款|退费/u.test(passage) || !/截图/u.test(passage)) return []
+    if (!has(passage, '退款', '退费') || !passage.includes('截图')) return []
     return Array.from(sentenceSegmenter.segment(text), ({ segment }) => ({ referenceId, quote: segment.trim() }))
       .filter(({ quote }) => quote.length > 0 && quote.length <= 1_000)
   })
-  const preciseTime = relevantSentences.find(({ quote }) => /截图.{0,12}时间(?:范围|区间)|时间(?:范围|区间).{0,12}截图/u.test(quote))
-  const time = preciseTime ?? relevantSentences.find(({ quote }) => /(?:看见|看清|显示|标明|核对).{0,6}(?:记录)?时间/u.test(quote))
-  const sample = relevantSentences.find(({ quote }) => /合格截图样例|(?:审核|确认)过的(?:截图)?样例/u.test(quote))
+  const preciseTime = relevantSentences.find(({ quote }) =>
+    ['时间范围', '时间区间'].some(term => near(quote, '截图', 12, term) || near(quote, term, 12, '截图')))
+  const time = preciseTime ?? relevantSentences.find(({ quote }) =>
+    ['看见', '看清', '显示', '标明', '核对'].some(term => near(quote, term, 6, '记录时间', '时间')))
+  const sample = relevantSentences.find(({ quote }) =>
+    has(quote, '合格截图样例', '审核过的截图样例', '确认过的截图样例', '审核过的样例', '确认过的样例'))
 
   const evidence: DisplayEvidence[] = []
   if (time) {
@@ -30,18 +34,18 @@ function withoutMarkdown(text: string): string {
 }
 
 export function invoiceMaterialsEvidence(passages: SearchMatch[], type: 'personal' | 'company'): DisplayEvidence[] {
-  const invoice = type === 'personal' ? /^(?:个人|自然人)发票$/u : /^(?:公司|企业|单位)发票$/u
+  const invoice = type === 'personal' ? ['个人发票', '自然人发票'] : ['公司发票', '企业发票', '单位发票']
   for (const { text, referenceId } of passages) {
     for (const line of text.split('\n')) {
       if (!line.trimStart().startsWith('|')) continue
       const [label, materials] = line.trim().replace(/^\||\|$/gu, '').split(/(?<!\\)\|/u).map((cell) => cell.trim())
-      if (!label || !invoice.test(withoutMarkdown(label)) || !materials) continue
+      if (!label || !invoice.includes(withoutMarkdown(label)) || !materials) continue
 
       const fields = materials.split(/<br\s*\/?>|(?=[①-⑳])/iu).flatMap((fragment) => {
         const quote = fragment.trim()
         const displayText = withoutMarkdown(quote)
           .replace(/^(?:[①-⑳]|\d+[.、)])\s*/u, '')
-          .replace(/^材料清单[：:]\s*/u, '')
+          .replace(/^([^:：]+)[:：]/u, (prefix, label) => label === '材料清单' ? '' : prefix)
           .trim()
         return displayText ? [{ referenceId, quote, displayText }] : []
       })

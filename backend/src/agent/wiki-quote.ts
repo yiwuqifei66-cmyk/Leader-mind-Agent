@@ -1,3 +1,4 @@
+import { has, stripTokens } from './terms.js'
 import type { AgentResult } from '../contracts.js'
 import type { WikiContext } from '../wiki-query.js'
 import type { AgentContext } from './context.js'
@@ -6,18 +7,20 @@ import { isReviewedSharedPolicy } from './wiki-scene.js'
 
 export function quoteRequest(raw: string, previous?: string) {
   const question = raw.replace(/\s+/gu, '')
-  const explicit = question.match(/线上|线下/u)?.[0]
-  const inherited = /^(线上|线下)课程报价$/u.exec(previous ?? '')?.[1]
-  const short = /^(?:那么|那|换成|改成)?(?:线上|线下)?(?:课程|课|班)?(?:的)?(?:优惠价?|价格|原价|学费|报价)?(?:呢|怎么样|多少|是多少|多少钱|怎么算|从什么时候开始算)?[？?。！!]*$/u.test(question)
-  const price = /多少钱|价格|原价|优惠价|学费|报价|优惠从什么时候开始算/u.test(question)
-  if (/包含|包括|涵盖|另收|测评|几次|退费|退款|转课|话术|回复|家长|怎么说|文件|清单|到账|记录/u.test(question)) return
-  if (!price && !(short && inherited && /线上|线下|优惠/u.test(question))) return
-  if (!explicit && !short && !/课程|学费/u.test(question)) return
-  const exception = /分期|特批|连报|减免|叠加|延期|例外|活动|过期|能否|能不能|还可以|还能|[0-9]/u.test(question)
-  const channel = /线上/u.test(question) && /线下/u.test(question) ? undefined : explicit ?? (short ? inherited : undefined)
+  const channels = ['线上', '线下']
+  const explicit = channels.find(channel => question.includes(channel))
+  const inherited = channels.find(channel => previous === channel + '课程报价')
+  const short = !stripTokens(question, ['那么', '那', '换成', '改成', ...channels, '课程', '课', '班', '的', '优惠价',
+    '优惠', '价格', '原价', '学费', '报价', '呢', '怎么样', '多少钱', '多少', '是多少', '怎么算', '从什么时候开始算', ...'？?。！!'])
+  const price = has(question, '多少钱', '价格', '原价', '优惠价', '学费', '报价', '优惠从什么时候开始算')
+  if (has(question, '包含', '包括', '涵盖', '另收', '测评', '几次', '退费', '退款', '转课', '话术', '回复', '家长', '怎么说', '文件', '清单', '到账', '记录')) return
+  if (!price && !(short && inherited && has(question, '线上', '线下', '优惠'))) return
+  if (!explicit && !short && !has(question, '课程', '学费')) return
+  const exception = has(question, '分期', '特批', '连报', '减免', '叠加', '延期', '例外', '活动', '过期', '能否', '能不能', '还可以', '还能') || has(question, ...'0123456789')
+  const channel = has(question, '线上') && has(question, '线下') ? undefined : explicit ?? (short ? inherited : undefined)
   return {
     channel, exception, followUp: (!explicit || !price) && !!channel,
-    type: /起算|什么时候/u.test(question) ? 'start' : /原价/u.test(question) ? 'standard' : 'both',
+    type: has(question, '起算', '什么时候') ? 'start' : has(question, '原价') ? 'standard' : 'both',
   }
 }
 
@@ -50,9 +53,11 @@ export function courseQuote(context: AgentContext, wiki?: WikiContext): AgentRes
   const standard = field('课程原价')
   const discount = field('试听优惠价')
   const rule = field('优惠有效规则')
-  if (!standard || !discount || !rule || !/^[\d,]+\s*元$/u.test(standard)
-    || !/^[\d,]+\s*元(?:（直降\s*[\d,]+\s*元）)?$/u.test(discount)
-    || !/^[^。；\n]{2,40}内报名享受优惠价$/u.test(rule)) return
+  const amount = (text: string) => text.endsWith('元') && /^[\d,]+$/u.test(text.slice(0, -1).trim())
+  const [price, reduction, extra] = discount?.split('（直降') ?? []
+  if (!standard || !price || !rule || !amount(standard) || !amount(price) || extra !== undefined
+    || (reduction !== undefined && (!reduction.endsWith('）') || !amount(reduction.slice(0, -1))))
+    || !rule.endsWith('内报名享受优惠价') || rule.length < 10 || rule.length > 48 || has(rule, '。', '；')) return
   return {
     kind: 'answered', title: label + '报价',
     steps: [label + '原价 ' + standard + '，试听优惠价 ' + discount + '。',

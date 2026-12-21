@@ -1,3 +1,4 @@
+import { phrases } from './agent/terms.js';
 import { isExcerpt, liveExcerpt } from './wiki-trace.js';
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import type { KnowledgeCategory, KnowledgeScope, SearchConditions } from './contracts.js';
@@ -58,13 +59,17 @@ export function capKnowledgeCatalog(entries: readonly KnowledgeCatalogEntry[]): 
   return catalog;
 }
 
+const boilerplate = new Set([
+  ...phrases(['', '内容', '详情', '具体内容'], ['见', '详见', '参见'], ['如下', '下文', '下节', '下表', '下一节', '附件', '原文']),
+  '如下', '如下所示', '待补充', '待完善', '待填写',
+]);
+
 export function isUsableKnowledgePassage(text: string): boolean {
-  const boilerplate = /^(?:(?:内容|详情|具体内容)?(?:详?见|参见)(?:如下|下文|下节|下表|下一节|附件|原文)|如下(?:所示)?|待(?:补充|完善|填写))$/u;
   const content = text.replace(/<!--[\s\S]*?-->/gu, '').split('\n')
-    .map(line => line.replace(/^\s*【适用范围\s*[:：][^】]*】/u, ''))
+    .map(line => line.trimStart().startsWith('【适用范围') ? line.slice(line.indexOf('】') + 1) : line)
     .filter((line) => !/^\s{0,3}(?:#{1,6}[ \t]|(?:`{3,}|~{3,}))/u.test(line))
     .map((line) => line.replace(/[^\p{L}\p{N}]/gu, ''))
-    .filter((line) => !boilerplate.test(line))
+    .filter((line) => !boilerplate.has(line))
     .join('');
   return content.length >= 5;
 }
