@@ -47,6 +47,16 @@ function fallback(): AgentResult {
     steps: ['请联系有权限的教务人员，核实现行制度及对应业务记录。'], referenceIds: [] }
 }
 
+function recordGuidance(): AgentResult {
+  const conclusion = '目前无法确认个人办理进度，请以业务系统记录为准。'
+  const steps = [
+    '请有权限的教务人员按学员和单号查找对应的业务记录。',
+    '如涉及退款，请在退款申请及审批记录中核对该学员这一笔的当前节点和更新时间，到账情况请财务核对支付流水。',
+  ]
+  return { kind: 'needs_verification', title: conclusion, conclusion, steps,
+    deliverable: { kind: 'steps', text: steps.join('\n') }, referenceIds: [] }
+}
+
 async function retrieve(options: Options, input: AgentInput, tasks: Task[], signal: AbortSignal) {
   const wiki: WikiContext[] = []
   const observed = new Map<string, SearchMatch>()
@@ -112,12 +122,17 @@ export function createAcademicAgent(options: Options): AgentAdapter {
     async generate(input, onDelta, signal, onPhase) {
       signal.throwIfAborted()
       let stop!: () => void
-      const cancelled = new Promise<never>((_, reject) => {
-        stop = () => reject(signal.reason)
+      let verifying = false
+      const cancelled = new Promise<AgentResult>((resolve, reject) => {
+        stop = () => verifying ? resolve(fallback()) : reject(signal.reason)
         signal.addEventListener('abort', stop, { once: true })
       })
       try {
-        return await Promise.race([run(input, onDelta, signal, onPhase), cancelled])
+        const pending = run(input, onDelta, signal, phase => {
+          verifying = phase === 'verifying_citations'
+          onPhase?.(phase)
+        })
+        return await Promise.race([pending, cancelled])
       } finally {
         signal.removeEventListener('abort', stop)
       }
@@ -153,7 +168,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         reasoningEffort: 'medium', schema: planSchema }, signal))
       signal.throwIfAborted()
       options.diagnose?.('input', { tasks: tasks.length })
-      if (tasks.some(task => task.intent === 'actual_record')) return fallback()
+      if (tasks.some(task => task.intent === 'actual_record')) return recordGuidance()
       let claims: Claim[] = []
       let wiki: WikiContext[] = []
       let observed = new Map<string, SearchMatch>()

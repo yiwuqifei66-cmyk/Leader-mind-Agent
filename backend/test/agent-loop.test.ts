@@ -40,14 +40,29 @@ test('default deadline aborts the verifier at 2000 ms even if it ignores cancell
   assert.deepEqual([...stream, ...thinking], [])
 })
 
-test('abort during verification interrupts even a noncooperative verifier', async () => {
-  const controller = new AbortController()
-  const pending = exercise({ verifier: async () => {
+for (const behavior of ['never responds', 'late pass']) {
+  test('verification abort: ' + behavior, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const controller = new AbortController()
+    const ready = Promise.withResolvers<AbortSignal>()
+    const verdict = Promise.withResolvers<typeof pass>()
+    const pending = exercise({ verifier: async (_, signal) => {
+      ready.resolve(signal)
+      return verdict.promise
+    } }, receipt.text, plan('开票'), [receipt.referenceId], controller.signal)
+    const signal = await ready.promise
     controller.abort(new Error('cancelled'))
-    return new Promise(() => {})
-  } }, receipt.text, plan('开票'), [receipt.referenceId], controller.signal)
-  await assert.rejects(pending, /cancelled/)
-})
+    const { result, stream, thinking } = await pending
+    assert.equal(signal.aborted, true)
+    assert.equal(result.kind, 'needs_verification')
+    assert.deepEqual(result.referenceIds, [])
+    assert.ok(!JSON.stringify(result).includes(receipt.text))
+    assert.deepEqual([stream, thinking], [[], []])
+    if (behavior === 'late pass') verdict.resolve(pass)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual([stream, thinking], [[], []])
+  })
+}
 
 for (const id of ['fake', receipt.documentId, 'fragment ', '', 'FRAGMENT']) {
   test('reject unknown or document-only ID before verifier ' + JSON.stringify(id), async () => {
