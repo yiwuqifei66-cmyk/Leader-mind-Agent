@@ -56,7 +56,7 @@ function renderExchange(exchange: DisplayExchange) {
   const noop = () => {}
   return renderToStaticMarkup(createElement(ExchangeView, {
     exchange, conversationId: 'conversation', referencePanelId: 'reference-drawer', copied: false,
-    onDraftChange: noop, onCopyDraft: noop, onCandidate: noop, onCopy: noop, onOpenCitation: noop, onFeedback: noop,
+    onCandidate: noop, onCopy: noop, onOpenCitation: noop, onFeedback: noop,
     onRetry: noop, onResend: noop, onDiscard: noop, onOpenMemory: noop, retryDisabled: false,
   }))
 }
@@ -65,11 +65,11 @@ const at = '2026-11-30T04:00:00Z'
 const retrieval: RunTraceStep = { stepIndex: 1, phase: 'retrieving', at }
 const composing: RunTraceStep = { stepIndex: 2, phase: 'composing', at }
 
-test('the model picker only offers local rules when no configured model is available', () => {
+test('the model picker keeps local rules alongside configured models', () => {
   const local = { id: 'local-rules', label: '本地规则' }
   const flash = { id: 'deepseek-flash', label: 'DeepSeek Flash', supportsImage: true as const }
   const pro = { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' }
-  assert.deepEqual(availableReplyModels([local, flash, pro]), [flash, pro])
+  assert.deepEqual(availableReplyModels([local, flash, pro]), [local, flash, pro])
   assert.deepEqual(availableReplyModels([local]), [local])
   assert.deepEqual(availableReplyModels([]), [])
   assert.equal(availableReplyModels(undefined), undefined)
@@ -138,7 +138,7 @@ test('thinking snapshot and delta cursors advance independently of the answer', 
   })
 })
 
-test('live final keeps playback available while history renders the full card and folds thinking', (t) => {
+test('live final keeps playback available while history renders the full card without exposing thinking at any stage', (t) => {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
   const media = { matches: false }
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { matchMedia: () => media } })
@@ -156,13 +156,16 @@ test('live final keeps playback available while history renders the full card an
     answer, thinking, replyStream, isLiveCompletion: true }
   const initial = renderExchange({ ...live, answer: undefined, status: 'running', text: '',
     replyStream: createReplyStream(0, '', thinking, 1) })
-  assert.match(initial, /<details class="answer-thinking" open=""/u)
+  const hiddenThinking = /answer-thinking|思考过程|已思考|正在查看资料/u
+  assert.match(initial, /class="answer-loading"/u)
+  assert.doesNotMatch(initial, hiddenThinking)
   const pending = renderExchange(live)
   assert.match(pending, /streaming-answer">预约核对/u)
   assert.match(pending, /立即显示全部/u)
   assert.doesNotMatch(pending, /确认时段|复制清单/u)
   const historic = renderExchange({ ...live, isLiveCompletion: false })
-  assert.match(historic, /<details class="answer-thinking"><summary>已思考/u)
+  assert.doesNotMatch(pending, hiddenThinking)
+  assert.doesNotMatch(historic, hiddenThinking)
   assert.match(historic, /确认时段🙂.*复制清单/su)
   assert.doesNotMatch(historic, /立即显示全部/u)
   assert.doesNotMatch(renderExchange({ ...live, isLiveCompletion: false, thinking: undefined }), /answer-thinking/u)

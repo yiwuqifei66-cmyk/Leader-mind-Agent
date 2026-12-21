@@ -1,4 +1,4 @@
-import { Clock3, MoreHorizontal, Trash2 } from "lucide-react";
+import { Clock3, MoreHorizontal, Search, Trash2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 type HistoryEntry = { id: string; title: string; temporary?: boolean; localOnly?: boolean };
@@ -14,10 +14,18 @@ type ConversationHistoryProps = {
 
 export function ConversationHistory({ conversations, legacyHistory, activeId, activeKind, onOpen, onDelete }: ConversationHistoryProps) {
   const [openId, setOpenId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
   const openRow = useRef<HTMLLIElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const deleteAction = useRef<HTMLButtonElement>(null);
   const menuId = useId();
+  const keyword = query.trim().toLowerCase();
+  const visibleConversations = keyword
+    ? conversations.filter((item) => item.title.toLowerCase().includes(keyword))
+    : conversations;
+  const visibleLegacy = keyword
+    ? legacyHistory.filter((item) => item.title.toLowerCase().includes(keyword))
+    : legacyHistory;
 
   useEffect(() => {
     if (!openId) return;
@@ -83,17 +91,27 @@ export function ConversationHistory({ conversations, legacyHistory, activeId, ac
 
   return (
     <section className="conversation-history" aria-labelledby="history-title">
+      <label className="history-search">
+        <Search size={14} aria-hidden="true" />
+        <input
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="搜索历史对话"
+          aria-label="搜索历史对话"
+        />
+      </label>
       <h2 className="history-heading" id="history-title">
-        <Clock3 size={18} aria-hidden="true" />
+        <Clock3 size={14} aria-hidden="true" />
         <span>历史记录</span>
       </h2>
       <div className="history-groups">
-        {conversations.length > 0 ? renderHistory(conversations, "server")
-          : <p className="history-empty">暂无历史对话</p>}
-        {legacyHistory.length > 0 && (
+        {visibleConversations.length > 0 ? renderHistory(visibleConversations, "server")
+          : <p className="history-empty">{keyword ? "没有匹配的对话" : "暂无历史对话"}</p>}
+        {visibleLegacy.length > 0 && (
           <section className="history-legacy" aria-labelledby="legacy-history-title">
             <h3 id="legacy-history-title">旧版浏览器记录</h3>
-            {renderHistory(legacyHistory, "legacy")}
+            {renderHistory(visibleLegacy, "legacy")}
           </section>
         )}
       </div>

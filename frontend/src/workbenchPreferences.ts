@@ -22,9 +22,9 @@ export interface WorkbenchPreferences {
 
 const defaultSidebars: SidebarLayout = {
   sidebarOpen: true,
-  sidebarWidth: 244,
-  referenceOpen: false,
-  referenceWidth: 336,
+  sidebarWidth: 264,
+  referenceOpen: true,
+  referenceWidth: 360,
 }
 let themeFrame = 0
 
@@ -53,12 +53,13 @@ export function readWorkbenchPreferences(accountId?: string): WorkbenchPreferenc
   const layout = rememberSidebars ? record(stored.sidebars) : {}
   const nickname = typeof stored.nickname === 'string' ? stored.nickname.trim().slice(0, nicknameLimit) : ''
 
+  const compactViewport = typeof window !== 'undefined' && window.innerWidth < 768
   return {
     nickname: nickname || defaultNickname,
     theme: stored.theme === 'dark' ? 'dark' : 'light',
     rememberSidebars,
     sidebars: {
-      sidebarOpen: typeof layout.sidebarOpen === 'boolean' ? layout.sidebarOpen : defaultSidebars.sidebarOpen,
+      sidebarOpen: typeof layout.sidebarOpen === 'boolean' ? layout.sidebarOpen : !compactViewport && defaultSidebars.sidebarOpen,
       sidebarWidth: readWidth(layout.sidebarWidth, defaultSidebars.sidebarWidth, sidebarLimits),
       referenceOpen: typeof layout.referenceOpen === 'boolean' ? layout.referenceOpen : defaultSidebars.referenceOpen,
       referenceWidth: readWidth(layout.referenceWidth, defaultSidebars.referenceWidth, referenceLimits),
@@ -91,5 +92,5 @@ export function applyWorkbenchTheme(theme: WorkbenchTheme) {
     })
   }
   root.dataset.theme = theme
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#141414' : '#ffffff')
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#0b1220' : '#f5f7fa')
 }

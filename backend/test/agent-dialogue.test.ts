@@ -48,6 +48,14 @@ function session(knowledge: KnowledgeStore, model?: ModelClient) {
   } }
 }
 
+test('the assistant identifies itself by its product name without a model or retrieval', async t => {
+  const { knowledge } = seed(t)
+  const { result, text, queries } = await session(knowledge).ask('你是谁？')
+  assert.equal(result.kind, 'conversation')
+  assert.match(text, /我是教务智能体/u)
+  assert.equal(queries, 0)
+})
+
 test('social replies, open questions, writing revisions and vague requests are routed without business retrieval', async (t) => {
   const { knowledge } = seed(t)
   let calls = 0

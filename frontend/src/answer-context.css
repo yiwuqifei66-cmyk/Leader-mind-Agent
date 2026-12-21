@@ -1,0 +1,61 @@
+.context-heading {
+  min-width: 0;
+  flex: 1;
+}
+.reference-header .context-heading h2 { font-size: 16px; }
+.context-heading p {
+  margin: 3px 0 0;
+  color: var(--subtle);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.answer-context { font-size: 14px; line-height: 1.55; }
+.answer-context section + section {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.answer-context :is(h3, p, button, a),
+.answer-context-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.answer-context h3 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+.answer-context svg { flex: none; color: var(--accent); }
+.answer-context p { margin: 9px 0; }
+.answer-context p svg { color: var(--success, var(--accent)); }
+.answer-context .context-pending svg,
+.answer-context small.context-pending { color: var(--warning); }
+.answer-context :is(button, a) {
+  background: var(--paper);
+  margin-top: 8px;
+  padding: 11px;
+  width: 100%;
+  text-align: start;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.answer-context :is(button, a) span { flex: 1; min-width: 0; }
+.answer-context small { display: block; color: var(--subtle); margin-top: 3px; }
+.answer-context .context-prompt { background: var(--wash); border-color: transparent; }
+.answer-context summary { cursor: pointer; }
+.answer-context-link {
+  width: fit-content;
+  min-height: 36px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: 8px;
+  color: var(--accent-strong);
+  font-size: 13px;
+  font-weight: 500;
+}
+.answer-context :is(button, a):hover,
+.answer-context-link:hover { background: var(--accent-wash); border-color: var(--accent-border); }
+.reference-body > .answer-context-link { margin-bottom: 12px; }

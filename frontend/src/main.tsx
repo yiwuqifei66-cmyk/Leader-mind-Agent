@@ -4,6 +4,9 @@ import { AccountGate } from './AccountGate'
 import './styles.css'
 import './wiki-review.css'
 import './answer-loading.css'
+import './answer-context.css'
+import './knowledge-workspace.css'
+import './memory-workspace.css'
 
 const root = document.getElementById('root')
 

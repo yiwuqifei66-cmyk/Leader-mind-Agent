@@ -1,4 +1,4 @@
-import { Download, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, BookOpen, CheckCircle2, ChevronRight, CircleDashed, Download, FileText, Globe, ListChecks, Paperclip, Sparkles, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { usePersonalTask } from "./usePersonalResource";
@@ -11,6 +11,7 @@ import {
   knowledgeTopicLabels,
 } from "./workbenchApi";
 import type { CitationPreview, CitationReference } from "./workbenchApi";
+import type { DisplayAnswer, DisplayExchange } from "./useWorkbench";
 
 interface ReferenceDrawerProps {
   id: string;
@@ -22,6 +23,20 @@ interface ReferenceDrawerProps {
   onSelect: (citation: CitationReference) => void;
   onClose: () => void;
   headingRef: RefObject<HTMLHeadingElement | null>;
+  exchange?: DisplayExchange;
+  onFill?: (text: string) => void;
+  onBack?: () => void;
+}
+
+function externalReferences(answer: DisplayAnswer) {
+  return answer.webSources?.filter(({ url }) => /^https?:\/\//iu.test(url) && URL.canParse(url)) ?? [];
+}
+
+export function hasAnswerContext(exchange: DisplayExchange): boolean {
+  const { answer, status } = exchange;
+  if (status !== "completed" || !answer || answer.conversationMode === "social") return false;
+  return Boolean(answer.citations.length || answer.files?.length || answer.attachmentEvidence
+    || answer.followUp?.trim() || answer.clarifications?.length || externalReferences(answer).length);
 }
 
 function matchingRanges(text: string, highlights: string[] = []) {
@@ -45,7 +60,7 @@ function matchingRanges(text: string, highlights: string[] = []) {
   return merged;
 }
 
-const highlightClass = "rounded-sm bg-[var(--accent-selected)] px-0.5 text-[var(--ink)] box-decoration-clone";
+const highlightClass = "reference-mark";
 
 function PassageText({ text, highlights, highlightFallback = true }: {
   text: string; highlights?: string[]; highlightFallback?: boolean;
@@ -93,7 +108,7 @@ function displayCitationTitle(citation: CitationReference): string {
 function displayCitationSection(citation: CitationReference): string {
   if ("canonicalSection" in citation && citation.canonicalSection) return citation.canonicalSection;
   return "category" in citation && citation.category === "leader_script"
-    ? `Leader 经验话术 · ${citation.section}` : citation.section;
+    ? `经验话术 · ${citation.section}` : citation.section;
 }
 
 function ReferenceDocument({ source }: { source: CitationReference }) {
@@ -144,14 +159,13 @@ function ReferenceDocument({ source }: { source: CitationReference }) {
         <div className="reference-meta">
           {canonical.matchedSection && <span>{canonical.matchedSection}</span>}
           <div className="flex flex-wrap gap-1.5" aria-label="权威资料元信息">
-            <span className="rounded bg-[var(--accent-wash)] px-1.5 py-0.5 text-xs text-[var(--accent-strong)]">
-              {knowledgeTopicLabels[canonical.topic]}
-            </span>
-            <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">版本 {canonical.version}</span>
-            <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">
+            <span className="ui-tag ui-tag-accent">{knowledgeTopicLabels[canonical.topic]}</span>
+            <span className="ui-tag">v{canonical.version}</span>
+            <span className={canonical.status === "sample" ? "ui-tag ui-tag-warn" : "ui-tag ui-tag-ok"}>
+              <span className="ui-dot" aria-hidden="true" />
               {canonical.status === "sample" ? "待核样例" : "已审核"}
             </span>
-            <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">团队权威资料</span>
+            <span className="ui-tag">团队权威资料</span>
           </div>
           {canonical.summary && <p className="m-0 text-xs text-[var(--subtle)]">{canonical.summary}</p>}
           <div className="mt-1 flex flex-wrap gap-1.5">
@@ -223,15 +237,20 @@ function ReferenceDocument({ source }: { source: CitationReference }) {
       <div className="reference-meta">
         <span>{displayCitationSection(source)}</span>
         <div className="flex flex-wrap gap-1.5" aria-label="引用版本与适用范围">
-          {serverCitation && <span className="rounded bg-[var(--accent-wash)] px-1.5 py-0.5 text-xs text-[var(--accent-strong)]">版本 {serverCitation.version}</span>}
-          {(metadata?.isCurrent === true || metadata?.isCurrent === false) && <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">{metadata.isCurrent ? "当前版本" : "历史版本"}</span>}
-          <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">
-            {(metadata?.category ?? serverCitation?.category) === "leader_script" ? "Leader 经验话术"
-              : source.status === "sample" ? "演示样例" : source.status === "reviewed" ? "已审核" : source.status}
+          {serverCitation && <span className="ui-tag ui-tag-accent">v{serverCitation.version}</span>}
+          {(metadata?.isCurrent === true || metadata?.isCurrent === false) && (
+            <span className={metadata.isCurrent ? "ui-tag ui-tag-ok" : "ui-tag ui-tag-warn"}>
+              {metadata.isCurrent ? "当前版本" : "历史版本"}
+            </span>
+          )}
+          <span className={source.status === "reviewed" ? "ui-tag ui-tag-ok" : "ui-tag ui-tag-warn"}>
+            <span className="ui-dot" aria-hidden="true" />
+            {(metadata?.category ?? serverCitation?.category) === "leader_script" ? "经验话术"
+              : source.status === "sample" ? "待核样例" : source.status === "reviewed" ? "已审核" : source.status}
           </span>
-          {(metadata?.visibility ?? serverCitation?.visibility) === "personal" && <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">个人资料</span>}
-          {(metadata?.visibility ?? serverCitation?.visibility) === "team" && <span className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">团队资料</span>}
-          {metadata && scopeLabels(metadata.scope).map((label) => <span key={label} className="rounded bg-[var(--sidebar)] px-1.5 py-0.5 text-xs">{label}</span>)}
+          {(metadata?.visibility ?? serverCitation?.visibility) === "personal" && <span className="ui-tag">个人资料</span>}
+          {(metadata?.visibility ?? serverCitation?.visibility) === "team" && <span className="ui-tag">团队资料</span>}
+          {metadata && scopeLabels(metadata.scope).map((label) => <span key={label} className="ui-tag">{label}</span>)}
         </div>
         {metadata && <span>{metadata.source}</span>}
         {serverCitation?.downloadable && (
@@ -276,6 +295,85 @@ function ReferenceDocument({ source }: { source: CitationReference }) {
   );
 }
 
+function AnswerContext({ answer, onSelect, onFill }: {
+  answer: DisplayAnswer;
+  onSelect: ReferenceDrawerProps["onSelect"];
+  onFill?: ReferenceDrawerProps["onFill"];
+}) {
+  const download = usePersonalTask();
+  const attachment = answer.attachmentEvidence;
+  const conditions = attachment?.effectiveConditions;
+  const web = externalReferences(answer);
+  const prompts = answer.clarifications ?? [];
+  const citations = answer.citations;
+  return (
+    <div className="answer-context">
+      {(conditions?.campus || conditions?.format || answer.followUp?.trim()) && (
+        <section>
+          <h3><ListChecks size={18} aria-hidden="true" />本轮信息</h3>
+          {conditions?.campus && <p><CheckCircle2 size={16} aria-hidden="true" />已采用校区 · {conditions.campus}</p>}
+          {conditions?.format && <p><CheckCircle2 size={16} aria-hidden="true" />已采用形式 · {conditions.format === "online" ? "线上" : "线下"}</p>}
+          {answer.followUp?.trim() && <p className="context-pending"><CircleDashed size={16} aria-hidden="true" />
+            <span>{answer.kind === "needs_more_info" ? "待补充" : "待确认"} · {answer.followUp}</span>
+          </p>}
+        </section>
+      )}
+      {citations.length > 0 && (
+        <section>
+          <h3><BookOpen size={18} aria-hidden="true" />回答依据 <span className="ui-tag ui-tag-accent">{citations.length}</span></h3>
+          {citations.map((citation) => (
+            <button type="button" key={citationKey(citation)} data-source={citationKey(citation)} onClick={() => onSelect(citation)}>
+              <FileText size={18} aria-hidden="true" />
+              <span>{displayCitationTitle(citation)}
+                <small>{displayCitationSection(citation)}</small>
+                {citation.status === "sample" && <small className="context-pending">待核样例</small>}
+                {"visibility" in citation && citation.visibility === "personal" && <small>个人资料</small>}
+              </span>
+              <ChevronRight size={15} aria-hidden="true" />
+            </button>
+          ))}
+        </section>
+      )}
+      {attachment && <section>
+        <h3><Paperclip size={17} aria-hidden="true" />本轮附件</h3>
+        <details>
+          <summary>{attachment.name}</summary>
+          {attachment.excerpts.map(({ text, startLine }, index) =>
+            <p key={index}>{startLine ? `第 ${startLine} 行 · ` : ""}{text}</p>)}
+        </details>
+      </section>}
+      {Boolean(answer.files?.length) && <section>
+        <h3><Download size={17} aria-hidden="true" />可下载文件</h3>
+        {answer.files?.map((file) => (
+          <button type="button" key={file.documentId} disabled={download.pending}
+            onClick={() => void download.run(() => downloadKnowledgeFile(file.documentId, { fallbackName: file.fileName }))}>
+            <span>{file.fileName}<small>{file.visibility === "personal" ? "个人资料" : "团队资料"} · {file.status === "reviewed" ? "已审核" : "待核参考"} · {formatFileSize(file.size)}</small></span>
+            <Download size={16} aria-hidden="true" />
+          </button>
+        ))}
+        {download.error && <p role="alert">{download.error}</p>}
+      </section>}
+      {web.length > 0 && <section>
+        <h3><Globe size={17} aria-hidden="true" />网络参考来源</h3>
+        {web.map(({ id, title, url }) => (
+          <a key={id} href={url} target="_blank" rel="noopener noreferrer">
+            <span>{title}<small>{new URL(url).hostname}</small></span>
+            <ArrowUpRight size={16} aria-hidden="true" />
+          </a>
+        ))}
+      </section>}
+      {prompts.length > 0 && <section>
+        <h3><Sparkles size={17} aria-hidden="true" />补充信息</h3>
+        {prompts.map(({ id, label, fill }) => onFill ? (
+          <button key={id} type="button" className="context-prompt" onClick={() => onFill(fill)}>
+            <span>{label}</span><ArrowUpRight size={16} aria-hidden="true" />
+          </button>
+        ) : <p key={id}>{label}</p>)}
+      </section>}
+    </div>
+  );
+}
+
 export function ReferenceDrawer({
   id,
   panelRef,
@@ -286,27 +384,58 @@ export function ReferenceDrawer({
   onSelect,
   onClose,
   headingRef,
+  exchange,
+  onFill,
+  onBack,
 }: ReferenceDrawerProps) {
-  const source = selectedCitation ?? citations[0];
+  const answer = exchange && hasAnswerContext(exchange) ? exchange.answer : undefined;
+  const source = exchange
+    ? selectedCitation && answer?.citations.find((item) => citationKey(item) === citationKey(selectedCitation))
+    : selectedCitation ?? citations[0];
   const selectedKey = source ? citationKey(source) : null;
+  const turn = exchange?.runId ?? exchange?.id;
   const body = useRef<HTMLDivElement>(null);
+  const returnTo = useRef<string | null>(null);
 
-  useLayoutEffect(() => { if (body.current) body.current.scrollTop = 0; }, [selectedKey, requestKey, open]);
+  useLayoutEffect(() => {
+    if (body.current) body.current.scrollTop = 0;
+    if (!open) return;
+    if (returnTo.current && !selectedKey) {
+      const buttons = body.current?.querySelectorAll<HTMLButtonElement>("[data-source]");
+      const previous = Array.from(buttons ?? []).find(button => button.dataset.source === returnTo.current);
+      (previous ?? headingRef.current)?.focus();
+      returnTo.current = null;
+    }
+  }, [selectedKey, requestKey, open, turn, headingRef]);
 
   return (
     <aside id={id} ref={panelRef} className="reference-panel motion-safe:animate-[reference-reveal_160ms_ease-out]" hidden={!open} aria-labelledby="reference-title">
       <header className="reference-header">
-        <h2 id="reference-title" ref={headingRef} tabIndex={-1}>引用资料</h2>
-        <button type="button" className="reference-close" aria-label="关闭资料栏" onClick={() => onClose()}>
-          <X size={20} aria-hidden="true" />
+        {answer && <img src="/leader-assistant.png" alt="" width="54" height="54" />}
+        <div className="context-heading">
+          <h2 id="reference-title" ref={headingRef} tabIndex={-1}>{source ? "依据原文" : "对话助手"}</h2>
+          {answer && <p title={exchange?.question}>{exchange?.question}</p>}
+        </div>
+        <button type="button" className="reference-close" aria-label="关闭依据栏" onClick={() => onClose()}>
+          <X size={18} aria-hidden="true" />
         </button>
       </header>
       <div className="reference-body" ref={body}>
-        {open && (source
-          ? <ReferenceDocument key={`${selectedKey}-${requestKey}`} source={source} />
-          : <p>这段对话还没有引用资料。</p>)}
-        {citations.length > 1 && (
-          <ul className="reference-list" aria-label="本段对话的引用">
+        {open && source && onBack && (
+          <button type="button" className="answer-context-link" onClick={() => {
+            returnTo.current = selectedKey;
+            onBack();
+          }}>
+            <ArrowLeft size={15} aria-hidden="true" />返回本轮信息
+          </button>
+        )}
+        {open && source && <ReferenceDocument key={`${turn}-${selectedKey}-${requestKey}`} source={source} />}
+        {open && answer && (!source || !onBack) && <AnswerContext key={turn} answer={answer} onSelect={(citation) => {
+          headingRef.current?.focus({ preventScroll: true });
+          onSelect(citation);
+        }} onFill={onFill} />}
+        {open && !exchange && citations.length > 1 && (
+          <ul className="reference-list" aria-label="本轮引用">
             {citations.map((citation) => (
               <li key={citationKey(citation)}>
                 <button

@@ -1,11 +1,13 @@
 import { ArrowUpRight, BookmarkPlus, ChevronRight, CircleAlert, Download, FileText, Globe } from 'lucide-react'
-import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
-import { ActionDraftBar } from './ActionDraftBar'
+import { useSyncExternalStore } from 'react'
+import { AnswerActions } from './AnswerActions'
+import { AnswerBody, answerPresentation } from './AnswerPresentation'
 import { AnswerLoading, AnswerLoadingClock } from './AnswerLoading'
 import { BrandMark } from './BrandMark'
 import { MissingInfoCard } from './MissingInfoCard'
+import { hasAnswerContext } from './ReferenceDrawer'
 import { RunTracePanel } from './RunTracePanel'
-import { createActionDraft, createExperienceCandidate } from './actionDraft'
+import { createExperienceCandidate } from './actionDraft'
 import type { ExperienceCandidate } from './actionDraft'
 import { replySections } from './dialoguePresentation'
 import { useStreamingText } from './useStreamingText'
@@ -20,13 +22,11 @@ interface ExchangeViewProps {
   referencePanelId: string
   onResumeStream?: () => void
   copied: boolean
-  actionDraft?: string
-  onDraftChange: (value: string) => void
-  onCopyDraft: (value: string) => void
   onCandidate?: (candidate: ExperienceCandidate) => void
   onFill?: (text: string) => void
   onCopy: (answer: DisplayAnswer) => void
   onOpenCitation: (citation: CitationReference, trigger: HTMLButtonElement) => void
+  onOpenContext?: (trigger: HTMLElement) => void
   onFeedback: (assistantMessageId: string) => void
   onRetry: () => void
   onResend: () => void
@@ -53,25 +53,9 @@ const unresolvedStatuses = {
 const emptyStreamSnapshot = () => undefined
 const subscribeToEmptyStream = () => () => {}
 
-function ThinkingPanel({ text, open }: { text: string; open: boolean }) {
-  const content = useRef<HTMLParagraphElement>(null)
-  const follow = useRef(true)
-  useLayoutEffect(() => {
-    const panel = content.current
-    if (open && panel && follow.current) panel.scrollTop = panel.scrollHeight
-  }, [open, text])
-
-  return <details className="answer-thinking" open={open}>
-    <summary>{open ? "思考过程" : "已思考 · 查看思考过程"}</summary>
-    <p ref={content} onScroll={({ currentTarget }) => {
-      follow.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight < 24
-    }}>{text}</p>
-  </details>
-}
-
 export function ExchangeView({
-  exchange, conversationId, referencePanelId, onResumeStream, copied, actionDraft, onDraftChange, onCopyDraft,
-  onCandidate, onFill, onCopy, onOpenCitation, onFeedback, onRetry, onResend, onDiscard, onRemember, onOpenMemory, retryDisabled,
+  exchange, conversationId, referencePanelId, onResumeStream, copied,
+  onCandidate, onFill, onCopy, onOpenCitation, onOpenContext, onFeedback, onRetry, onResend, onDiscard, onRemember, onOpenMemory, retryDisabled,
 }: ExchangeViewProps) {
   const { answer, question, status, text, error, retryable, retrying, trace, runId, attachment, uploadingFile } = exchange
   const { replyStream } = exchange
@@ -83,16 +67,18 @@ export function ExchangeView({
   const interrupted = Boolean(onResumeStream)
   const active = running && !interrupted
   const structuredAnswer = answer?.kind === 'conversation' ? undefined : answer
-  const sections = structuredAnswer ? replySections(structuredAnswer) : undefined
+  const sections = answer ? replySections(answer) : undefined
   const deliverable = structuredAnswer?.deliverable
   const steps = sections?.steps ?? []
-  const useNumberedSteps = !deliverable || (deliverable.kind === 'steps' && steps.join('\n') === deliverable.text)
+  const heading = structuredAnswer?.conclusion ?? structuredAnswer?.title
+  const singleBody = deliverable?.text ?? (steps.length === 1 ? steps[0] : undefined)
+  const showHeading = heading && heading.trim() !== singleBody?.trim()
   const copyLabel = deliverable?.kind === 'parent_message' ? '复制文案'
     : answer?.kind === 'conversation' ? '复制回答' : undefined
-  const card = running || failed || Boolean(structuredAnswer)
+  const card = running || failed || Boolean(answer)
   const liveCompletion = status === 'completed' && Boolean(exchange.isLiveCompletion)
   const finalBody = answer?.kind === 'conversation' ? answer.steps
-    : [structuredAnswer?.conclusion ?? structuredAnswer?.title, ...(deliverable ? [deliverable.text] : steps), answer?.followUp]
+    : [showHeading ? heading : undefined, ...(deliverable ? [deliverable.text] : steps), answer?.followUp]
   const bodyText = running ? snapshot?.text ?? text ?? ''
     : text || (liveCompletion ? finalBody.filter(Boolean).join('\n\n') : '')
   const { visibleText, isStreaming, skipToEnd } = useStreamingText(
@@ -100,8 +86,7 @@ export function ExchangeView({
   )
   const finishing = liveCompletion && isStreaming
   const completedAnswer = status === 'completed' && !finishing ? answer : undefined
-  const thinking = running ? snapshot?.thinking ?? exchange.thinking : exchange.thinking
-  const openThinking = active && !bodyText
+  const presentation = completedAnswer && answerPresentation(completedAnswer, steps)
   const latestPhase = trace?.at(-1)?.phase
   const waiting = (running || finishing) && !failed && !visibleText
   const streaming = (running || finishing) && !failed && Boolean(visibleText)
@@ -141,37 +126,55 @@ export function ExchangeView({
           aria-haspopup="dialog" onClick={onRemember}><BookmarkPlus size={14} aria-hidden="true" />记住这点</button>}
       </div>
       <div className="answer-stack">
-        <div className={card ? 'answer-shell answer-card' : 'answer-shell'}>
+        <div className={card ? 'answer-shell answer-card' : 'answer-shell'} data-layout={presentation?.layout}>
           {card && (
             <header className="answer-card-header">
-              <div className="answer-identity">
-                {streaming ? (
-                  <img
-                    className="answer-identity-mascot"
-                    src="/leader-assistant.png"
-                    alt=""
-                    width={24}
-                    height={24}
-                    decoding="async"
-                  />
-                ) : (
-                  <BrandMark />
+              <div className="answer-card-top">
+                <div className="answer-identity">
+                  {streaming || presentation?.layout === 'compact' ? (
+                    <img
+                      className="answer-identity-mascot"
+                      src="/leader-assistant.png"
+                      alt=""
+                      width={24}
+                      height={24}
+                      decoding="async"
+                    />
+                  ) : (
+                    <BrandMark />
+                  )}
+                  <span>教务智能体</span>
+                </div>
+                {waiting ? (
+                  <AnswerLoadingClock key={exchange.id} paused={interrupted} />
+                ) : (active || finishing) && streaming ? (
+                  <p className="answer-progress" role="status">
+                    <span className="answer-progress-dots" aria-hidden="true"><span /><span /><span /></span>
+                    {progress}
+                  </p>
+                ) : null}
+                {structuredAnswer && !failed && !finishing && (
+                  unresolved ? (
+                    <span
+                      className="answer-card-status"
+                      data-tone={webOnly ? 'accent' : kind === 'insufficient' && !draftOnly ? 'risk' : 'warn'}
+                    >
+                      <span className="ui-dot" aria-hidden="true" />
+                      {webOnly ? '仅网络参考' : draftOnly ? '沟通参考' : unresolved}
+                    </span>
+                  ) : structuredAnswer.citations.length > 0 ? (
+                    <span className="answer-card-status" data-tone="ok">
+                      <span className="ui-dot" aria-hidden="true" />
+                      有据可答
+                    </span>
+                  ) : null
                 )}
-                <span>Leader Agent</span>
               </div>
-              {waiting ? (
-                <AnswerLoadingClock key={exchange.id} paused={interrupted} />
-              ) : (active || finishing) && streaming ? (
-                <p className="answer-progress" role="status">
-                  <span className="answer-progress-dots" aria-hidden="true"><span /><span /><span /></span>
-                  {progress}
-                </p>
-              ) : null}
-              {structuredAnswer && !failed && !finishing && (
-                <>
-                  {unresolved && <span className="answer-card-status">{webOnly ? '仅网络参考' : draftOnly ? '沟通参考' : unresolved}</span>}
-                  <h2>{structuredAnswer.conclusion ?? structuredAnswer.title}</h2>
-                </>
+              {showHeading && !failed && !finishing && (
+                <h2>{heading}</h2>
+              )}
+              {presentation && presentation.layout !== 'compact' && (
+                <img className="answer-decoration" src="/leader-assistant.png" width={76} height={76} alt="" />
               )}
             </header>
           )}
@@ -181,8 +184,6 @@ export function ExchangeView({
               <button type="button" className="button-secondary" onClick={onResumeStream}>重新连接回答</button>
             </div>
           )}
-          {thinking && <ThinkingPanel
-            key={`${runId ?? exchange.id}:${openThinking}`} text={thinking} open={openThinking} />}
           <section className="answer-content" aria-busy={active || finishing}>
             {isStreaming && !failed && Boolean(visibleText) && <div className="answer-playback-actions">
               <button type="button" className="answer-skip" onClick={skipToEnd}>立即显示全部</button>
@@ -214,24 +215,9 @@ export function ExchangeView({
                     hasBodyText={Boolean(bodyText)}
                     interrupted={interrupted}
                   />
-            ) : answer ? (
-              answer.kind === 'conversation' ? (
-                <div className="space-y-2">
-                  {answer.steps.map((paragraph, index) => <p key={index} className="streaming-answer">{paragraph}</p>)}
-                </div>
-              ) : <>
-                {deliverable && !useNumberedSteps ? (
-                  <p className="whitespace-pre-wrap">{deliverable.text}</p>
-                ) : steps.length > 0 && (
-                  <div className="answer-procedure">
-                    <h3>{kind === 'answered' || !kind ? '办理步骤' : '答复要点'}</h3>
-                    <ol className="answer-steps" role="list">
-                      {steps.map((step, index) => (
-                        <li key={index}><span className="answer-step-number" aria-hidden="true">{index + 1}</span><span className="whitespace-pre-wrap">{step}</span></li>
-                      ))}
-                    </ol>
-                  </div>
-                )}
+            ) : answer && presentation ? (
+              <>
+                <AnswerBody answer={answer} steps={steps} presentation={presentation} />
                 {evidence && (
                   <details className="mt-3 rounded-lg bg-[var(--wash)] p-2.5 text-sm">
                     <summary>附件来源 · {evidence.name}</summary>
@@ -271,7 +257,7 @@ export function ExchangeView({
                         <strong className="text-sm">{file.fileName}</strong>
                         <p className="m-0 text-xs text-[var(--subtle)]">
                           {file.fileName.split('.').at(-1)?.toUpperCase()} · {formatFileSize(file.size)}
-                          {file.status !== 'reviewed' && <span className="ml-2 rounded bg-[var(--wash)] px-1 text-[var(--warning)]">待核/演示</span>}
+                          {file.status !== 'reviewed' && <span className="ui-tag ui-tag-warn ml-2">待核参考</span>}
                         </p>
                       </div>
                       <button type="button" className="button-secondary personal-action" disabled={download.pending}
@@ -284,6 +270,14 @@ export function ExchangeView({
                 </ul>
               ) : null}
               {download.error && <p role="alert" className="m-0 text-sm text-[var(--warning)]">{download.error}</p>}
+              {completedAnswer && onOpenContext && hasAnswerContext(exchange) && (
+                <button type="button" className="answer-context-link" aria-controls={referencePanelId}
+                  onClick={(event) => onOpenContext(event.currentTarget)}>
+                  <FileText size={15} aria-hidden="true" />
+                  {completedAnswer.citations.length ? `本轮依据 · ${completedAnswer.citations.length} 条` : '本轮信息'}
+                  <ChevronRight size={14} aria-hidden="true" />
+                </button>
+              )}
               {completedAnswer && completedAnswer.citations.length > 0 && (
                 <div className="answer-sources">
                   {completedAnswer.citations.map((citation) => {
@@ -357,15 +351,13 @@ export function ExchangeView({
                   </ul>
                 </details>
               )}
-              {completedAnswer && <ActionDraftBar
+              {completedAnswer && <AnswerActions
                 key={assistantMessageId ?? exchange.id}
                 copied={copied}
                 onCopy={() => onCopy(completedAnswer)}
                 copyLabel={copyLabel}
                 onFeedback={assistantMessageId ? () => onFeedback(assistantMessageId) : undefined}
-                draft={completedAnswer.kind === 'answered' ? actionDraft ?? createActionDraft(completedAnswer) : undefined}
-                onDraftChange={onDraftChange}
-                onCopyDraft={onCopyDraft}
+                showCandidate={completedAnswer.kind === 'answered'}
                 onCandidate={candidate && onCandidate ? () => onCandidate(candidate) : undefined}
               />}
             </footer>
