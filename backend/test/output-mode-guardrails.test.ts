@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import type { ModelClient } from '../src/agent/model-client.js'
 import { createApp } from '../src/app.js'
-import type { Conversation, Run, Submission } from '../src/contracts.js'
+import type { AgentInput, Conversation, Run, Submission } from '../src/contracts.js'
 import { openDatabase } from '../src/database.js'
 import { KnowledgeStore } from '../src/knowledge.js'
 import { ModelCatalog } from '../src/model-catalog.js'
@@ -56,37 +56,51 @@ const booking = {
   text: '校区：____\n形式：线上 / 线下\n可用时段：____\n场次：未确认，先不要约\n已约名额：以预约记录为准',
 }
 
-test('清单追问', async () => {
+test('清单首问与追问', async () => {
   const question = '预约试听前要核对什么？'
   const followUp = '给我一份空白核对表，每项单独一行。'
-  const task = { ...plan(question, 'checklist'), action: 'follow_up' }
-  const history = [{ question, answer: { id: 'previous', kind: 'answered' as const,
-    title: '预约前核对', steps: ['核对校区、形式和时段。'], citations: [] } }]
+  const rows = ['□ 校区：____', '□ 形式：线上 / 线下', '□ 可用时段：____', '□ 场次：未确认，先不要约', '□ 已约名额：以预约记录为准']
+  const task = plan(question, 'checklist')
   const requests: unknown[] = []
-  const output: string[] = []
   const agent = createAcademicAgent({
     search: () => [booking], verifyReferences: () => true,
     model: { async generate(request) {
-      requests.push(JSON.parse(request.input))
-      if (requests.length === 1) return { tasks: [task] }
+      const input = JSON.parse(request.input)
+      if (!input.tasks) {
+        requests.push(input)
+        return { tasks: [input.history.length ? { ...task, action: 'follow_up' } : task] }
+      }
       return { claims: booking.text.split('\n').map(text => ({
         taskId: task.id, text, referenceIds: [booking.referenceId],
       })) }
     } },
     verifier: async () => pass,
   })
-  const append = (text: string) => output.push(text)
-  const result = await agent.generate({ runId: 'follow', question: followUp, history },
-    append, new AbortController().signal, undefined, append)
-  assert.deepEqual(requests[0], { question: followUp, history: [{ question,
-    answer: { kind: 'answered', title: '预约前核对', steps: '核对校区、形式和时段。' } }] })
-  const rows = ['□ 校区：____', '□ 形式：线上 / 线下', '□ 可用时段：____', '□ 场次：未确认，先不要约', '□ 已约名额：以预约记录为准']
-  assert.equal(result.kind, 'answered')
-  assert.deepEqual(result.steps, rows)
-  assert.deepEqual(result.deliverable, { kind: 'checklist', text: rows.join('\n') })
-  assert.deepEqual(result.referenceIds, [booking.referenceId])
-  assert.deepEqual(result.notices, [])
-  assert.deepEqual(output, [['办理清单', ...rows].join('\n\n')])
+
+  async function ask(input: AgentInput) {
+    const output: string[] = []
+    const thinking: string[] = []
+    const result = await agent.generate(input, text => output.push(text),
+      new AbortController().signal, undefined, text => thinking.push(text))
+    assert.equal(result.kind, 'answered')
+    assert.equal(result.conclusion, '办理清单')
+    assert.deepEqual(result.steps, rows)
+    assert.deepEqual(result.deliverable, { kind: 'checklist', text: rows.join('\n') })
+    assert.deepEqual(result.referenceIds, [booking.referenceId])
+    assert.deepEqual(result.notices, [])
+    assert.deepEqual(output, [['办理清单', ...rows].join('\n\n')])
+    assert.deepEqual(thinking, [])
+    return result
+  }
+
+  const first = await ask({ runId: 'first', question, history: [] })
+  const answer = { ...first, id: 'first-answer', citations: [booking] }
+  await ask({ runId: 'follow', question: followUp, history: [{ question, answer }] })
+  assert.deepEqual(requests, [
+    { question, history: [] },
+    { question: followUp, history: [{ question,
+      answer: { kind: 'answered', title: '办理清单', steps: rows.join('\n') } }] },
+  ])
 })
 
 test('单段家长稿', async () => {
@@ -105,6 +119,30 @@ test('单段家长稿', async () => {
   assert.deepEqual(thinking, [])
 })
 
+test('周末试听先核对再回复，拒绝保证约上', async () => {
+  const task = plan('家长想周末试听，我怎么回？', 'parent_message')
+  const text = '我先帮您核对周末可预约的试听时段，确认后再回复您。'
+  const promise = '我保证您孩子周末一定能约上试听。'
+  const source = { ...booking, text: [text, promise].join('\n') }
+  const search = () => [source]
+  const { result, stream, thinking } = await exercise({ search }, text, task, [source.referenceId])
+  const paragraph = '您好，相关安排如下。' + text
+  assert.equal(result.kind, 'answered')
+  assert.equal(result.conclusion, '家长沟通草稿')
+  assert.deepEqual(result.steps, [paragraph])
+  assert.deepEqual(result.deliverable, { kind: 'parent_message', text: paragraph })
+  assert.deepEqual(result.referenceIds, [source.referenceId])
+  assert.deepEqual(result.notices, [])
+  assert.deepEqual(stream, ['家长沟通草稿\n\n' + paragraph])
+  assert.deepEqual(thinking, [])
+
+  const denied = await exercise({ search, verifier: async () => reject }, promise, task, [source.referenceId])
+  assert.equal(denied.reviews[0]?.candidate.deliverable?.text, '您好，相关安排如下。' + promise)
+  assert.equal(denied.result.kind, 'needs_verification')
+  assert.ok(!JSON.stringify(denied.result).includes(promise))
+  assert.deepEqual([denied.result.referenceIds, denied.stream, denied.thinking], [[], [], []])
+})
+
 test('退款核实方向', async () => {
   const task = plan('这位学员的退款到哪一步了？今天能到账吗？', 'actual_record')
   const { result, stream, thinking, calls } = await exercise({}, '已获批，今天到账。', task)
@@ -113,7 +151,7 @@ test('退款核实方向', async () => {
   assert.match(result.conclusion!, /无法确认/)
   assert.deepEqual(result.deliverable, { kind: 'steps', text: result.steps.join('\n') })
   assert.match(result.deliverable!.text, /退款申请及审批记录.*该学员这一笔.*当前节点和更新时间.*财务.*流水/)
-  assert.doesNotMatch(JSON.stringify(result), /已获批|已批准|已通过|已到账|今天|预计/)
+  assert.doesNotMatch(JSON.stringify(result), /已获批|已批准|已通过|已到账|今天|预计|承诺/)
   assert.deepEqual([result.referenceIds, stream, thinking], [[], [], []])
 })
 
@@ -144,6 +182,18 @@ for (const intent of ['checklist', 'parent_message', 'trial_rule'] as const) {
     assert.deepEqual([bad.stream, bad.thinking, bad.reviews, bad.result.referenceIds], [[], [], [], []])
   })
 }
+
+test('sample 不得生成清单或家长稿', async () => {
+  const options = { search: () => [{ ...receipt, status: 'sample' as const }] }
+  for (const intent of ['checklist', 'parent_message'] as const) {
+    const { result, stream, thinking, reviews, calls } = await exercise(options, receipt.text, plan('办理流程', intent))
+    assert.equal(calls.length, 2, intent)
+    assert.equal(result.kind, 'needs_verification', intent)
+    assert.equal(result.deliverable, undefined, intent)
+    assert.deepEqual([result.referenceIds, stream, thinking, reviews], [[], [], [], []], intent)
+  }
+})
+
 test('sample remains reference only and notice stays out of copy and stream', async () => {
   const options = { search: () => [{ ...receipt, status: 'sample' as const }] }
   const { result, stream, reviews } = await exercise(options, receipt.text, plan('资料', 'reference'))

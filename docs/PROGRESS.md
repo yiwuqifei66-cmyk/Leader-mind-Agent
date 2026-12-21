@@ -1,5 +1,10 @@
 # 教务智能体项目进度
 
+**2026-12-22 remove-regex-r3**　☑ 开发完成　☑ 离线联调通过　☐ 隔离 PostgreSQL 联调　☐ 业务验收
+
+- 仅补 backend/test/output-mode-guardrails.test.ts 的两轮清单、周末试听家长稿、退款可见字段和 sample 来源限制，保留 reference 声明隔离。不改生产逻辑。
+- check、build 退出 0。npm test 共 369 项，337 通过、0 失败，隔离 PostgreSQL 跳过 32 项。公票 7/7，取消后无迟到输出，前端 decision-workbench 19/19。另用内存库和模拟时钟确认 45 秒整轮超时仍为 failed（AGENT_TIMEOUT）。
+
 **2026-12-22 remove-regex-r2**　☑ 开发完成　☑ 离线联调通过　☐ 隔离 PostgreSQL 联调　☐ 业务验收
 
 - 仅改 Agent 入口、agent-loop、output-mode-guardrails、policy-guard 三组测试及进度和本机架构说明。核验取消时返回无引用提示，补回业务回归与生产核验请求检查。不改整轮终态、检索或共享契约。以四项工程检查验收。
