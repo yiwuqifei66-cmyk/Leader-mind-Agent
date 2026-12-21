@@ -175,7 +175,7 @@ test('reproduces both handoff questions with only the same general checklist', a
   assert.match(specific.steps[0] ?? '', /现行审批口径.*武汉校区教务核实/u)
 })
 
-test('asks only for campus, retains both conditions, accepts a correction after insufficient, and resets on a new topic', async () => {
+test('reports missing online policy, retains volunteered conditions, accepts a correction after insufficient, and resets on a new topic', async () => {
   const queries: string[] = []
   const agent = createAcademicAgent({
     search: (_runId, query) => { queries.push(query); return [consultation, offlineRule] }, chunkDelay: 0,
@@ -187,8 +187,9 @@ test('asks only for campus, retains both conditions, accepts a correction after 
     return result
   }
   const pending = await ask('这个线上试听能直接排吗？')
-  assert.equal(pending.kind, 'needs_more_info')
-  assert.equal(pending.followUp, '请补充这次试听适用的校区。')
+  assert.equal(pending.kind, 'insufficient')
+  assert.equal(pending.followUp, undefined)
+  assert.match(pending.steps[0]!, /线上试听.*审批口径/u)
   assert.ok(pending.steps.includes(checklistQuote))
   const withCampus = await ask('武汉校区')
   assert.equal(withCampus.kind, 'insufficient')
@@ -339,7 +340,7 @@ test('keeps all evidence-backed trial approval outcomes deterministic, including
       referenceIds: [onlineRule.referenceId, consultation.referenceId], conclusion: '试听可直接安排',
     },
     {
-      question: '这个线上试听能直接排吗？', passages: [consultation], kind: 'needs_more_info',
+      question: '这个线上试听能直接排吗？', passages: [onlineRule, consultation], kind: 'needs_more_info',
       referenceIds: [consultation.referenceId], conclusion: '确认试听适用条件',
     },
     {

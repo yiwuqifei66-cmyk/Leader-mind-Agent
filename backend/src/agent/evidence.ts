@@ -1,4 +1,5 @@
-import { formatLabel, getCampus } from './context.js'
+import { features } from './features.js'
+import { formatLabel, campusKey, campusMention } from './context.js'
 import type { AgentContext } from './context.js'
 import type { SearchMatch } from './retrieval.js'
 
@@ -9,7 +10,8 @@ export type ApprovalEvidence = EvidenceStep & { approval: Approval; allowsDirect
 
 export function fitsKnownScope(context: AgentContext, hit: SearchMatch): boolean {
   const { campus, format } = hit.scope ?? {}
-  if (campus?.kind === 'specific' && !campus.names.some((name) => name.trim() === context.campus)) return false
+  if (campus?.kind === 'specific' && !campus.names.some((name) => context.campus &&
+    (features().retrieval ? campusKey(name) === campusKey(context.campus) : name.trim() === context.campus))) return false
   return (format !== 'online' && format !== 'offline') || format === context.format
 }
 
@@ -36,9 +38,10 @@ function hasUnscopedQualifier(context: AgentContext, hit: SearchMatch, quote: st
   const campusText = context.intent === 'trial_checklist'
     ? text.replace(/(?:核实|核对|确认|记录|查看|填写)(?:所在|适用|对应|拟预约)?校区/gu, '')
     : text
-  const namedCampus = campusText.split('\n').map(getCampus).find(Boolean)
+  const namedCampus = campusText.split('\n').map(campusMention).find(Boolean)
   const hasCampusScope = hit.scope?.campus?.kind === 'specific' || hit.scope?.campus?.kind === 'all'
-  if (namedCampus && (!hasCampusScope || namedCampus !== context.campus)) return true
+  if (namedCampus && (!hasCampusScope || !context.campus ||
+    (features().retrieval ? campusKey(namedCampus) !== campusKey(context.campus) : namedCampus !== context.campus))) return true
   const hasOnline = /线上/.test(text)
   const hasOffline = /线下/.test(text)
   const format = hit.scope?.format
@@ -77,7 +80,7 @@ const allowsBooking = /(?:直接|即可|可以|可)(?:安排|排|预约)/u
 export function approvalSteps(context: AgentContext, hit: SearchMatch): ApprovalEvidence[] {
   const { campus, format } = hit.scope ?? {}
   if (context.intent !== 'trial_rule' || hit.category === 'leader_script' || hit.visibility === 'personal'
-    || hit.status !== 'reviewed' || !fitsKnownScope(context, hit)
+    || hit.status !== 'reviewed' || (features().retrieval && !hit.version?.trim()) || !fitsKnownScope(context, hit)
     || !campus || (campus.kind !== 'all' && campus.kind !== 'specific')
     || (format !== 'any' && format !== 'online' && format !== 'offline')
     || exception.test(hit.text)) return []

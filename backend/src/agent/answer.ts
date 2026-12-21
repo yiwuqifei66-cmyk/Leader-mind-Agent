@@ -3,6 +3,7 @@ import type { AgentResult } from '../contracts.js'
 import { isLinkedKnowledgeId } from '../team-knowledge.js'
 import { mentionedTrialTime } from './appointment-change.js'
 import { businessWorkflowEvidence, type BusinessEvidenceGuide } from './business-evidence.js'
+import { features } from './features.js'
 import { trialChecklistFields } from './checklist.js'
 import { formatLabel } from './context.js'
 import type { AgentContext } from './context.js'
@@ -185,7 +186,9 @@ function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], prepara
     return makeAnswer('answered', title, [applicable, ...preparation], passages, scheduleCheck)
   }
 
-  if (!context.campus || !context.format) {
+  const needsCampus = possibleDifferences.some(step => step.missingCampus)
+  const gapKnown = features().retrieval && context.format && !needsCampus && (!time || context.unverifiedUniformity)
+  if (!gapKnown && (!context.campus || !context.format)) {
     if (context.cannotSupplyDetails) {
       const alternatives = possibleDifferences.filter((step, index, steps) => steps.findIndex((other) =>
         other.label === step.label && other.quote === step.quote) === index).slice(0, 2)
@@ -194,10 +197,12 @@ function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], prepara
         '可以先核对准备项。请通过预约申请或负责教务核实校区和试听形式，再确认能否直接安排。',
       ])
     }
-    const askForFormat = !context.format && (Boolean(context.campus) || (possibleDifferences.length > 0
+    const askForFormat = !context.format && ((features().retrieval && !needsCampus) || Boolean(context.campus) || (possibleDifferences.length > 0
       && possibleDifferences.every(({ missingCampus, missingFormat }) => !missingCampus && missingFormat)))
     const followUp = askForFormat ? '请补充这次试听是线上还是线下。' : '请补充这次试听适用的校区。'
-    const reason = askForFormat ? '试听形式会影响适用的审批要求。' : '需要用校区核对该次试听适用的审批要求。'
+    const reason = askForFormat ? '试听形式会影响适用的审批要求。'
+      : features().retrieval && time && !needsCampus ? '目前缺少适用的审批依据，确认校区后可请教务核实场次。'
+        : '需要用校区核对该次试听适用的审批要求。'
     const clarifications = askForFormat ? [
       { id: 'online', label: '线上试听', fill: '线上试听' }, { id: 'offline', label: '线下试听', fill: '线下试听' },
     ] : [{ id: 'campus', label: '填写校区', fill: '校区：' }]
@@ -205,13 +210,16 @@ function trialRuleAnswer(context: AgentContext, passages: SearchMatch[], prepara
     return { ...makeAnswer('needs_more_info', '确认试听适用条件', relevantSteps, passages, [reason]), followUp, clarifications }
   }
 
-  const scenario = `${context.campus}${formatLabel(context.format)}试听`
+  const scenario = `${context.campus ?? ''}${formatLabel(context.format)}试听`
   const title = `目前无法确认${scenario}能否直接安排`
   const answer = makeAnswer('insufficient', title, direct ? [direct, ...preparation] : preparation, passages)
   const gap = direct
     ? `资料说明无需先审批，请${campusOffice}核实直接安排的其他条件。`
     : `现有资料缺少${scenario}的现行审批口径，请${campusOffice}核实。`
   answer.steps.unshift(gap, ...scheduleCheck)
+  if (context.unverifiedUniformity && features().retrieval) {
+    answer.steps.unshift('你补充的各校区审核标准一致仍待核实，不能据此确认可以直接安排试听。')
+  }
   return answer
 }
 

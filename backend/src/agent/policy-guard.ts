@@ -1,3 +1,4 @@
+import { features } from './features.js'
 import type { GuardHit } from './diagnostics.js'
 import type { AgentResult } from '../contracts.js'
 import type { AgentContext } from './context.js'
@@ -95,13 +96,31 @@ export function guardPolicyClaims(
     const asksForDecision = /(?:全额|全部|能否|能不能|可以).{0,5}(?:退款|退费|退还)|减免多少|扣多少/u.test(question)
     // Structured Wiki may already have removed the disputed clause and retained verified facts.
     const lacksDecisionEvidence = asksForDecision && result.kind === 'answered' && approved.length === 0
-    if (lacksDecisionEvidence || conflatedFees || unsupported(refundTopic, riskyTerms)) {
+    const scoped = features().output
+    const rules = new Set(approved.filter(hit => refundTopic.test([hit.title, hit.section, hit.text].join(' ')))
+      .flatMap(hit => sentences(hit.text)))
+    // A later reminder cannot assign refund semantics to an earlier trial requirement.
+    // A refund subject can, however, govern a subsequent amount, approval or payment promise.
+    let refundActive = refundTopic.test(question)
+    const approvalClaim = /(?:无需|免于|不必|需要|须|需|直接|可以|应由|由|要).{0,10}(?:审批|批准|审核)|已(?:经)?(?:获批|批准|通过|审批|审核(?!制度|资料|条款|文件))|(?:审批|审核)(?:通过|完成)|免审/u
+    const paymentClaim = /(?:明天|今天|后天|日内|保证|一定|将|会|已|准时|最晚|即可|周[一二三四五六日]|[0-9]日).{0,8}到账|(?:退还|退款|退费|应退|扣除|扣费|退回|金额)[:：为]?[0-9]/u
+    const hit = locations.find(({ line }) => {
+      const explicit = refundTopic.test(line) || feeCalculation.test(line)
+      if (explicit) refundActive = true
+      else if (/试听|试课|公开课|排课/u.test(line)) refundActive = false
+      const decision = approvalClaim.test(line) || paymentClaim.test(line)
+      const relevant = refundActive || /到账|扣费|应退/u.test(line)
+      return (!scoped || relevant) && (riskyTerms(line) || (scoped && decision)) && !rules.has(line)
+    })
+    if (lacksDecisionEvidence || conflatedFees || hit) {
       const parentMessage = result.deliverable?.kind === 'parent_message'
         || (/家长/u.test(question) && /回复|怎么说|话术|怎么回|直接发/u.test(question))
-      const hit = locations.find(item => riskyTerms(item.line))
       report?.({ rule: lacksDecisionEvidence ? 'refund.decision' : conflatedFees ? 'refund.fees' : 'refund.claim',
         field: hit?.field ?? 'question', sentence: hit?.sentence ?? 1,
         crossSentence: Boolean(hit && !refundTopic.test(hit.line) && !refundTopic.test(question)) })
+      if (scoped && context.intent === 'trial_rule' && !refundTopic.test(question)) {
+        return checkWithStaff('请核实试听审批依据', ['能否直接安排试听需核对适用的现行条款。退费事项请经办人另行核实。'], parentMessage)
+      }
       return refundFallback(question, parentMessage)
     }
   }

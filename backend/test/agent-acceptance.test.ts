@@ -227,9 +227,10 @@ test('Agent acceptance: morning reading handover cites its own evidence when sup
 test('Agent acceptance: uses SQLite across campus and format corrections', async (t) => {
   const ask = acceptanceSession(t)
   const pending = await ask('这个线上试听能直接排吗？')
-  assert.equal(pending.result.kind, 'needs_more_info')
-  assert.equal(pending.result.followUp, '请补充这次试听适用的校区。')
-  assert.deepEqual(pending.result.clarifications?.map(({ id }) => id), ['campus'])
+  assert.equal(pending.result.kind, 'insufficient')
+  assert.equal(pending.result.followUp, undefined)
+  assert.equal(pending.result.clarifications, undefined)
+  assert.match(pending.text, /线上试听.*审批口径/u)
   const campus = await ask('武汉校区')
   assert.equal(campus.result.kind, 'insufficient')
   assert.equal(campus.trace.format, 'online')

@@ -1,4 +1,5 @@
 import { isSocialAnswer } from '../contracts.js'
+import { features } from './features.js'
 import type { AgentInput, Answer, AttachmentEvidence } from '../contracts.js'
 import { asksAppointmentChangeStatus, pendingAppointmentChange, readAppointmentChange, type AppointmentChange } from './appointment-change.js'
 import { isTrialPreparationRequest } from './checklist.js'
@@ -14,6 +15,10 @@ type RefundStage = 'not_submitted' | 'submitted'
 type Conditions = { campus?: string; format?: Format }
 
 export interface AgentContext extends Conditions {
+  action?: 'supplement' | 'correct' | 'continue' | 'switch' | 'ambiguous'
+  campusScope?: 'specific' | 'all' | 'unknown'
+  unverifiedUniformity?: boolean
+  pending?: 'approval' | 'campus' | 'format'
   intent: Intent
   scene: Scene
   question: string
@@ -98,7 +103,8 @@ function isActualRecord(question: string): boolean {
     || /(?:报了(?:什么|哪)|(?:报名|排班|签到|到课)(?:成功了?吗|了?(?:没有|了吗|没))|(?:谁|哪些|哪几位).*(?:报名了|试听了|没来|未到课|缺课|没有报名|(?:先|最先|优先)联系|已退款)|(?:今天|昨天|本周|上周).{0,12}(?:有多少|成功了几|还剩))/u.test(question)
 }
 
-export function getCampus(question: string): string | undefined {
+// Keep the raw parser for detecting local restrictions even for unlisted names in evidence.
+export function campusMention(question: string): string | undefined {
   const campuses: string[] = []
   for (const match of question.matchAll(/校区\s*(?:是|为|改成|改为|换成|[:：])\s*([\p{Script=Han}a-z\d]{1,20})|([\p{Script=Han}a-z\d]{1,12})校区/giu)) {
     const raw = match[1] ?? match[2]
@@ -116,6 +122,20 @@ export function getCampus(question: string): string | undefined {
   if (new Set(campuses).size > 1 && !correction.test(question)) return undefined
   return campuses.at(-1)
     ?? /^(?:是|选|改为|改成|换到)?\s*([东西南北中a-z]区)[。！!\s]*$/i.exec(question)?.[1]
+}
+
+export function campusKey(name: string) {
+  return name.trim().replace(/校区$/u, '')
+}
+
+function validatedCampus(name?: string) {
+  if (!name || !features().query) return name
+  const roster = process.env.JIAOWU_CAMPUS_NAMES ?? '武汉,浦东,徐汇,上海,杭州,东区,西区,南区,北区,中区'
+  return roster.split(/[,，]/u).some(item => campusKey(item) === campusKey(name)) ? name : undefined
+}
+
+export function getCampus(question: string) {
+  return validatedCampus(campusMention(question))
 }
 
 const onlineWords = /线上|远程/gu
@@ -311,6 +331,41 @@ export function withClassifiedScene(context: AgentContext, scene: Scene): AgentC
   return { ...context, scene, fallbackQuery: terms ? `${context.fallbackQuery} ${terms}`.trim() : context.fallbackQuery }
 }
 
+const allCampuses = /(?:各个?|不同|所有|每个|全部|全)校区|不分校区/u
+function claimsUniformity(text: string) {
+  return allCampuses.test(text) && /一样|相同|一致|统一|通用|无差别|不分校区/u.test(text)
+    && !/不一样|不相同|不一致|不统一|不通用|是否|吗|[?？]/u.test(text)
+}
+const switchTopic = /换个?问题|换个?话题|另一个问题|退费|退款|报名|缴费|收款/u
+
+function trialAction(question: string): AgentContext['action'] {
+  if (switchTopic.test(question)) return 'switch'
+  if (claimsUniformity(question)) return 'correct'
+  if (isConditionReply(question)) return correction.test(question) ? 'correct' : 'supplement'
+  if (/^(?:请)?(?:接着说|继续|然后呢|那能直接约吗|所以能约吗)[？?。！!]*$/u.test(question)) return 'continue'
+  if (isUnknownReply(question) || isVagueRequest(question) || /^(?:嗯|那个|这个呢|不清楚)[？?。]*$/u.test(question)) return 'ambiguous'
+  if (/^[\p{Script=Han}]{1,8}校区[。！]?$/u.test(question)) return 'ambiguous'
+  return undefined
+}
+
+// Walk only the contiguous unresolved task. A completed answer or topic switch is a boundary.
+function pendingTrial(input: AgentInput, question: string) {
+  const action = trialAction(question)
+  if (!action || action === 'switch') return
+  const trail = [question]
+  for (const turn of input.history.slice(-12).reverse()) {
+    if (isSocialAnswer(turn.answer)) continue
+    if (turn.answer?.kind !== 'needs_more_info' && turn.answer?.kind !== 'insufficient') break
+    const earlier = turn.question.trim()
+    trail.unshift(earlier)
+    if (getScene(earlier) === 'trial' && asksTrialRule(earlier, getCampus(earlier))) {
+      return { trail, action }
+    }
+    const priorAction = trialAction(earlier)
+    if (!priorAction || priorAction === 'switch') break
+  }
+}
+
 export function prepareContext(input: AgentInput, attachment?: AttachmentEvidence): AgentContext {
   const question = input.question.trim()
   const previousTurn = previousTaskTurn(input.history)
@@ -320,7 +375,11 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
   const actualRecord = appointmentRecord || isActualRecord(question)
   const continueAppointment = pendingChange && !startsNewTopic(question)
   const appointmentChange = actualRecord ? undefined : readAppointmentChange(question, continueAppointment)
-  const { trail, continuation, priorConditions } = topicTrail(input, question, actualRecord, appointmentChange, pendingChange)
+  const flags = features()
+  const resumed = flags.dialogue && !input.attachment && !actualRecord && !appointmentChange
+    ? pendingTrial(input, question) : undefined
+  const topic: Topic = resumed ?? topicTrail(input, question, actualRecord, appointmentChange, pendingChange)
+  const { trail, continuation, priorConditions } = topic
   const appointmentContinuation = appointmentChange && trail.length > 1
   const initialQuestion = trail[0] ?? question
   const appointmentTerms = appointmentChange?.action === 'reschedule' ? '试听改约 试听时间冲突 核实备选场次'
@@ -348,8 +407,12 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
   earlierConditions.format ??= observed?.fields?.format
   const current = getConditions(question)
   const conditions: Conditions = {
-    campus: current.campus ?? earlierConditions.campus,
+    campus: current.campus ?? validatedCampus(earlierConditions.campus),
     format: current.format ?? earlierConditions.format,
+  }
+  const uniformity = flags.dialogue && claimsUniformity(question) && !switchTopic.test(question)
+  if (resumed?.action === 'ambiguous' && campusMention(question) && !current.campus) {
+    conditions.campus = undefined
   }
   const correcting = trail.length > 1 && correction.test(question)
   const correctedCampus = correcting && conditions.campus !== earlierConditions.campus ? earlierConditions.campus : undefined
@@ -364,8 +427,12 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
       : scene === 'trial' && (asksTrialChecklist(topicQuestion) || isTrialPreparationRequest(topicQuestion)) ? 'trial_checklist'
         : scene === 'refund' && asksRefundCase(topicQuestion) ? 'refund_case' : 'method'
   const refundStage = intent === 'refund_case' ? trail.map(readRefundStage).findLast(Boolean) : undefined
+  const pendingCampus = previousTurn?.answer?.clarifications?.some(item => item.id === 'campus')
+    || previousTurn?.answer?.followUp?.includes('校区')
+  const pending: AgentContext['pending'] = !conditions.format ? 'format'
+    : pendingCampus && !conditions.campus && !uniformity ? 'campus' : 'approval'
   const format = formatLabel(conditions.format)
-  let searchQuestion = topicQuestion
+  let searchQuestion = resumed && !flags.query ? question : topicQuestion
   if (original.campus && conditions.campus && original.campus !== conditions.campus) {
     searchQuestion = searchQuestion.replaceAll(original.campus, conditions.campus)
   }
@@ -379,6 +446,10 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
   return {
     intent,
     scene,
+    action: resumed?.action ?? (previousTurn && switchTopic.test(question) ? 'switch' : undefined),
+    campusScope: conditions.campus ? 'specific' : allCampuses.test(question) ? 'all' : 'unknown',
+    ...(uniformity ? { unverifiedUniformity: true } : {}),
+    ...(resumed ? { pending } : {}),
     question,
     topicQuestion,
     ...(continuation ? { continuation } : {}),

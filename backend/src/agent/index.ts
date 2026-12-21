@@ -7,7 +7,7 @@ import { appointmentChangeClarifications } from './appointment-change.js'
 import { activeAttachment, attachmentAnswer, readAttachment, readsAttachmentDirectly } from './attachment-reader.js'
 import { businessEvidenceGuide } from './business-evidence.js'
 import { composeBusinessAnswer, shouldComposeBusinessAnswer } from './compose.js'
-import { isConditionReply, prepareContext, withClassifiedScene } from './context.js'
+import { campusKey, getCampus, isConditionReply, prepareContext, withClassifiedScene } from './context.js'
 import { answerConversation, businessDraft, checklistTopic, isDraftRequest, previousTaskTurn, routeConversation } from './dialogue.js'
 import { answerFileRequest, isFileRequest } from './file-request.js'
 import { runKnowledgeLoop, type Catalog, type ReadDocument } from './loop.js'
@@ -20,6 +20,7 @@ import type { WikiContext } from '../wiki-query.js'
 import type { AgentContext } from './context.js'
 import { courseQuote, quoteGuidance, quoteRequest } from './wiki-quote.js'
 import { priceDraftTopic, safePriceDraft } from './wiki-draft.js'
+import { features } from './features.js'
 import { fragments, topics, type Diagnose, type GuardHit } from './diagnostics.js'
 import { guardPolicyClaims, refundFallback } from './policy-guard.js'
 
@@ -48,8 +49,9 @@ export function createAcademicAgent(options: {
       const previousTask = previousTaskTurn(input.history)
       diagnose?.('input', { retained: input.history.length, previous: topics(previousTask?.question ?? ''),
         task: topics(context.topicQuestion), intent: context.intent, scene: context.scene,
-        action: context.correctedFrom ? 'correct' : context.topicQuestion !== context.question ? 'continue' : 'new',
-        campus: context.campus ? 'unvalidated' : 'unknown', format: context.format,
+        flags: features(), action: context.action ?? (context.correctedFrom ? 'correct' : context.topicQuestion !== context.question ? 'continue' : 'new'),
+        pending: context.pending, unverifiedUniformity: context.unverifiedUniformity,
+        campus: features().query ? context.campusScope : context.campus ? 'unvalidated' : 'unknown', format: context.format,
         source: observed ? 'attachment_or_dialogue' : 'dialogue' })
       const knowledgeLoopEnabled = Boolean(options.model && (options.catalog || options.readDocument))
       const last = input.history.at(-1)?.answer
@@ -129,12 +131,27 @@ export function createAcademicAgent(options: {
         let matchedGuide: typeof guide
         if (route === 'business' && context.intent !== 'actual_record' && !direct && !askAppointmentChange) {
           onPhase?.('retrieving')
+          const checkedCampuses = new Set<string>()
           const search: Search = async (id, query, abort, scope) => {
             diagnose?.('tool', { proposed: 'rules', actual: 'search_knowledge', terms: topics(query),
               campus: Boolean(scope?.campus), format: scope?.format })
             const matches = await options.search(id, query, abort, scope)
-            diagnose?.('evidence', { candidates: fragments(matches) })
-            return matches
+            // Exact scope filters may hide an alias or a local exception beyond the search limit.
+            const candidates = [...matches]
+            if (features().retrieval && context.intent === 'trial_rule') {
+              const alias = scope?.campus && !scope.campus.endsWith('校区') ? scope.campus + '校区' : undefined
+              const hinted = !scope?.campus && matches.find(hit => hit.status === 'reviewed' &&
+                hit.scope?.campus?.kind === 'specific' && getCampus(hit.title))
+              const campus = alias || (hinted && getCampus(hinted.title))
+              if (campus && !checkedCampuses.has(campusKey(campus))) {
+                checkedCampuses.add(campusKey(campus))
+                diagnose?.('tool', { proposed: 'rules', actual: 'search_knowledge', reason: 'check_local_scope',
+                  terms: topics(query), campus: true, format: scope?.format })
+                candidates.push(...await options.search(id, query, abort, { ...scope, campus }))
+              }
+            }
+            diagnose?.('evidence', { candidates: fragments(candidates) })
+            return candidates
           }
           const evidence = await retrieveEvidence(context, search, input.runId, signal,
             () => onPhase?.('checking_scope'), options.rankEvidence, guide)
