@@ -2,7 +2,7 @@ import type { SearchMatch } from './retrieval.js'
 import { features } from './features.js'
 
 export function diagnosticVersions() {
-  return features().diagnostics ? { build: process.env.JIAOWU_BUILD_ID || 'jiaowu-p2.1', prompt: 'knowledge-loop-p2.1' }
+  return features().diagnostics ? { build: process.env.JIAOWU_BUILD_ID || 'jiaowu-p3.1', prompt: 'knowledge-loop-p2.1' }
     : { build: 'unknown', prompt: 'unknown' }
 }
 
@@ -15,7 +15,7 @@ export function runDiagnostics(runId: string, retryOf?: string, write: (json: st
 }
 
 export function topics(value: string) {
-  return ['线上', '线下', '试听', '审核', '审批', '预约', '报名', '退费', '退款', '到账'].filter(term => value.includes(term))
+  return ['线上', '线下', '试听', '审核', '审批', '预约', '直接安排', '收款', '缴费', '付款', '报名', '退费', '退款', '到账'].filter(term => value.includes(term))
 }
 
 export function fragments(matches: Iterable<SearchMatch>) {

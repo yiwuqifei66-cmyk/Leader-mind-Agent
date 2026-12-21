@@ -1,5 +1,7 @@
 export function features() {
   return {
+    rewrite: process.env.JIAOWU_P3_REWRITE !== '0',
+    evaluation: process.env.JIAOWU_P3_EVAL !== '0',
     tasks: process.env.JIAOWU_P2_DIALOGUE !== '0',
     claims: process.env.JIAOWU_P2_OUTPUT !== '0',
     shadow: process.env.JIAOWU_P2_SHADOW !== '0',

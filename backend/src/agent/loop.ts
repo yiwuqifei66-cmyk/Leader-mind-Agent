@@ -1,3 +1,4 @@
+import { protectQuery } from './query.js'
 import { RequestError } from '../contracts.js'
 import type { AgentInput, AgentResult, SearchConditions, TracePhase, WebSource } from '../contracts.js'
 import { normalizeWebSearchHits, type WebSearchProvider } from '../web-search.js'
@@ -491,6 +492,9 @@ export async function runKnowledgeLoop({ diagnose, input, context, model, search
       return finish(decision.result)
     }
 
+    if (tool.action === 'search_knowledge') {
+      tool = { ...tool, query: protectQuery(context, tool.query, diagnose) }
+    }
     const traceTool = (actual: string | null, blocked?: string) => diagnose?.('tool', { proposed, proposal, actual, blocked,
       reason: proposed === tool.action ? 'model' : proposed === 'search_web' ? 'internal_first' : 'lookup_required',
       terms: 'query' in tool ? topics(tool.query) : [], campus: Boolean(conditions.campus), format: conditions.format })

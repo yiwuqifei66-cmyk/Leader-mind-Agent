@@ -1,3 +1,4 @@
+import { protectQuery } from './query.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { RequestError, validateResult } from '../contracts.js'
 import type { AgentAdapter, AgentResult, DownloadableFile } from '../contracts.js'
@@ -165,6 +166,7 @@ export function createAcademicAgent(options: {
           onPhase?.('retrieving')
           const checkedCampuses = new Set<string>()
           const search: Search = async (id, query, abort, scope) => {
+            query = protectQuery(context, query, diagnose)
             diagnose?.('tool', { proposed: 'rules', actual: 'search_knowledge', terms: topics(query),
               campus: Boolean(scope?.campus), format: scope?.format })
             const matches = await options.search(id, query, abort, scope)
