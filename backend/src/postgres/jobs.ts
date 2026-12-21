@@ -109,7 +109,7 @@ async function recoverWiki(
  */
 export async function inspectPostgresJobs(client: PgClient, schema: string, options: JobRecoveryOptions = {}) {
   validateSchemaName(schema)
-  if (process.env.NODE_ENV === 'production') throw new Error('Recovery rehearsal is disabled in production')
+  if (process.env.NODE_ENV === 'production' && !profile.production) throw new Error('Recovery rehearsal is disabled in production')
   if (client.getTransactionStatus() !== 'I') throw new Error('Expected an idle PostgreSQL connection')
   const apply = options.apply === true
   if (apply && options.writersPaused !== true) throw new Error('Pause writers before recovering tasks')

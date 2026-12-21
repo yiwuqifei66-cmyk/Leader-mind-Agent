@@ -972,6 +972,7 @@ test('web availability, boolean validation, idempotency, retries and history pre
   const settings: (boolean | undefined)[] = []
   const source = { id: 'web-1', title: '行业参考', url: 'https://example.com/a' }
   const app = createApp({ db, webSearch: { name: 'mock', async search() { return [] } },
+    model: { async generate() { throw new Error('handled by synthetic remote agent') } },
     agent: { async generate(input, _delta, _signal, onPhase) {
       settings.push(input.webSearch)
       if (settings.length === 1) throw new Error('retry me')
@@ -1024,4 +1025,23 @@ test('external links cannot satisfy the internal citation requirement for answer
   const response = await submit(app, cookie, await newConversation(app, cookie))
   const run = await untilFinished(app, cookie, response.json<Submission>().runId)
   assert.equal(run.error?.code, 'UNVERIFIED_ANSWER')
+})
+
+test('W03 local tasks never invoke configured remote providers even with an old search preference', async t => {
+  const db = openDatabase(':memory:')
+  let models = 0, searches = 0
+  const app = createApp({ db, chunkDelay: 0,
+    model: { async generate() { models++; throw new Error('unexpected remote model') } },
+    webSearch: { name: 'fixture', async search() { searches++; return [] } },
+  })
+  t.after(async () => { await app.close(); db.close() })
+  const cookie = await newSession(app)
+  const id = await newConversation(app, cookie)
+  const result = await app.inject({ method: 'POST', url: '/api/conversations/' + id + '/messages',
+    headers: { cookie }, payload: { requestId: randomUUID(), question: '查一下今天的天气', modelId: 'local-rules', webSearch: true } })
+  assert.equal(result.statusCode, 202)
+  const run = await untilFinished(app, cookie, result.json().runId)
+  assert.equal(run.status, 'completed')
+  assert.equal(run.modelId, 'local-rules')
+  assert.deepEqual([models, searches], [0, 0])
 })

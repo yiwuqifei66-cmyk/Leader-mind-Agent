@@ -84,8 +84,8 @@ test('PG delete commits before aborting the owned conversation model', { skip: !
   } }])
   try {
     const auth = new AccountAuth(db, '', 'member')
-    const user = await auth.register('cancel_owner', 'ExamplePwd123', false, undefined, undefined)
-    const other = await auth.register('cancel_other', 'ExamplePwd123', false, undefined, undefined)
+    const user = await auth.register('cancel_owner', 'Training ExamplePwd123', false, undefined, undefined)
+    const other = await auth.register('cancel_other', 'Training ExamplePwd123', false, undefined, undefined)
     const owner = auth.current(user.token)!.ownerId
     const id = randomUUID()
     const sibling = randomUUID()

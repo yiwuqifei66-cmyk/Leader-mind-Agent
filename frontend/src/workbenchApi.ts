@@ -157,6 +157,7 @@ type FeedbackInput = {
   answerId?: string;
 };
 export type FeedbackItem = Omit<FeedbackInput, "category"> & {
+  sourceDeleted?: boolean
   id: string;
   category: FeedbackCategory;
   authorUsername: string;
@@ -193,7 +194,8 @@ export class WorkbenchRequestError extends Error {
 }
 
 async function checkedResponse(path: string, init?: RequestInit): Promise<Response> {
-  const account = path.startsWith("/api/auth/") ? undefined : requestAccount;
+  const publicAuth = path.startsWith("/api/auth/") && !["/api/auth/password", "/api/auth/logout-all"].includes(path);
+  const account = publicAuth ? undefined : requestAccount;
   const headers = new Headers(init?.headers);
   if (account) headers.set("X-Workbench-Account", account);
   const response = await fetch(path, { credentials: "same-origin", ...init, headers });

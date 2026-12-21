@@ -1,17 +1,58 @@
-import { BookOpen, Download, FileText, Pencil, Search, Upload } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import { BookOpen, Download, FileText, Folder, LayoutGrid, List, Pencil, Search, Upload, X } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import { LeaderScriptDialog } from './LeaderScriptDialog'
-import { WikiReview } from './WikiReview'
 import { canonicalKnowledgeApi, deleteKnowledgeFile, knowledgeApi, leaderScriptApi, uploadKnowledgeFile } from './personalApi'
-import type { CanonicalDocument, KnowledgeDocument, LeaderScriptDraft } from './personalApi'
+import type { CanonicalDocument, KnowledgeDocument, KnowledgeMatch, LeaderScriptDraft } from './personalApi'
 import { displayPersonalDate, personalInputClass, WorkspaceSection, WorkspaceStatus } from './PersonalWorkspace'
 import { usePersonalResource, usePersonalTask } from './usePersonalResource'
 import { WorkbenchDialog } from './WorkbenchDialogs'
 import { downloadKnowledgeFile, errorMessage, formatFileSize, knowledgeTopicLabels } from './workbenchApi'
 import type { AccountUser, AttachedFileMeta, KnowledgeCategory, KnowledgeTopic } from './workbenchApi'
 
-type KnowledgeLocation = { id: string; passageId?: string; version?: string | number }
+export type KnowledgeLocation = { id: string; passageId?: string; version: string | number; canonical?: boolean; section?: string }
+
+export function visiblePreview<T extends Pick<KnowledgeDocument, 'id' | 'version'>>(
+  location: KnowledgeLocation, document: T | undefined, error?: string,
+) {
+  if (error || !document || document.id !== location.id || String(document.version) !== String(location.version)) return
+  return document
+}
+
+function PreviewShell({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 999px)').matches)
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 999px)')
+    function resize() { setCompact(query.matches) }
+    query.addEventListener('change', resize)
+    return () => query.removeEventListener('change', resize)
+  }, [])
+  useLayoutEffect(() => {
+    if (!compact) heading.current?.focus({ preventScroll: true })
+  }, [compact])
+  useEffect(() => {
+    if (compact) return
+    function dismiss(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !document.querySelector('dialog[open]')) onClose()
+    }
+    window.addEventListener('keydown', dismiss)
+    return () => window.removeEventListener('keydown', dismiss)
+  }, [compact, onClose])
+
+  if (compact) return <WorkbenchDialog title={title} onClose={onClose}>{children}</WorkbenchDialog>
+  return (
+    <aside className="kb-reader" aria-label="资料原文">
+      <header>
+        <h2 tabIndex={-1} ref={heading}>{title}</h2>
+        <button type="button" className="button-secondary personal-action" aria-label="关闭原文" onClick={onClose}>
+          <X size={16} aria-hidden />
+        </button>
+      </header>
+      {children}
+    </aside>
+  )
+}
 type PersonalFilter = 'all' | 'document' | 'leader_script'
 type WorkspaceTab = 'personal' | 'team'
 type TopicFilter = 'all' | KnowledgeTopic
@@ -29,7 +70,7 @@ type UploadItem = { id: string; file: File } & (
   { state: 'uploading' } | { state: 'failed'; error: string; retryable: boolean }
 )
 
-function prepareUpload(file: File): UploadItem {
+export function prepareUpload(file: File): UploadItem {
   const item = { id: crypto.randomUUID(), file }
   if (file.size === 0) return { ...item, state: 'failed', error: '文件为空。', retryable: false }
   if (file.size > maximumUploadBytes) return { ...item, state: 'failed', error: '文件不能超过 256 KiB。', retryable: false }
@@ -37,12 +78,13 @@ function prepareUpload(file: File): UploadItem {
 }
 
 function knowledgeOrigin(visibility: KnowledgeDocument['visibility'], reviewStatus?: KnowledgeDocument['reviewStatus'], category?: KnowledgeCategory) {
-  if (category === 'leader_script') return `Leader 经验话术 · ${visibility === 'personal' ? '个人资料' : '团队资料'}`
+  if (category === 'leader_script') return `经验话术 · ${visibility === 'personal' ? '个人资料' : '团队资料'}`
   if (visibility === 'personal') return '个人资料'
   return reviewStatus ? `团队资料 · ${reviewState[reviewStatus]}` : '团队资料'
 }
 
 type FileActionTarget = {
+  version: string | number
   id: string
   title: string
   downloadable?: boolean
@@ -65,11 +107,12 @@ function KnowledgeFileActions({ document, canManage, onChanged, offerMarkdown = 
 
   return (
     <div className="grid min-w-0 gap-1">
+      {!original && canManage && <small>当前版本待补原件</small>}
       {original && <p className="m-0 text-xs text-[var(--subtle)] [overflow-wrap:anywhere]">{original.fileName} · {formatFileSize(original.size)}</p>}
       <div className="flex flex-wrap gap-1.5">
         <button type="button" className="button-secondary personal-action" disabled={fileTask.pending}
           onClick={() => download(original ? undefined : 'markdown')}><Download size={15} aria-hidden="true" />
-          {original ? '下载原件' : '下载 Markdown'}
+          {original ? '下载原件' : '下载当前正文（Markdown）'}
         </button>
         {original && offerMarkdown && <button type="button" className="button-secondary personal-action"
           disabled={fileTask.pending} onClick={() => download('markdown')}>下载 Markdown</button>}
@@ -79,7 +122,7 @@ function KnowledgeFileActions({ document, canManage, onChanged, offerMarkdown = 
             event.currentTarget.value = ''
             if (!file) return
             void fileTask.run(async () => {
-              await uploadKnowledgeFile(document.id, file)
+              await uploadKnowledgeFile(document.id, file, String(document.version))
               onChanged()
             })
           }} />
@@ -102,7 +145,8 @@ function KnowledgePreview({ location, onClose, role, onFilesChanged }: {
 }) {
   const load = useCallback((signal: AbortSignal) => knowledgeApi.detail(location.id, signal, location.version),
     [location.id, location.version])
-  const { data, error, loading, reload } = usePersonalResource(load)
+  const { data: result, error, loading, reload } = usePersonalResource(load)
+  const data = visiblePreview(location, result, error)
   const selectedPassage = useRef<HTMLElement>(null)
 
   useEffect(() => {
@@ -110,17 +154,16 @@ function KnowledgePreview({ location, onClose, role, onFilesChanged }: {
   }, [data, location.passageId])
 
   return (
-    <WorkbenchDialog title={data?.title ?? '资料原文'} onClose={onClose}>
+    <PreviewShell title={data?.title ?? '资料原文'} onClose={onClose}>
       {loading && <WorkspaceStatus notice="正在加载资料…" />}
       <WorkspaceStatus error={error} onRetry={reload} />
+      {!error && result && !data && <WorkspaceStatus error="资料版本已变化，请重新搜索后查看。" />}
       {data && (
         <div className="grid gap-3 pt-2 text-sm [overflow-wrap:anywhere]">
           <p className="m-0 text-[var(--subtle)]">版本 {data.version} · {knowledgeOrigin(data.visibility, data.reviewStatus, data.category)}</p>
           <KnowledgeFileActions document={data} canManage={data.visibility === 'personal' || role === 'leader'}
             offerMarkdown onChanged={() => { reload(); onFilesChanged() }} />
-          {location.version !== undefined && String(location.version) !== String(data.version) ? (
-            <WorkspaceStatus error="搜索结果对应的版本已更新，请重新搜索后查看。" />
-          ) : data.passages.length ? data.passages.map((passage) => {
+          {data.passages.length ? data.passages.map((passage) => {
             const selected = passage.passageId === location.passageId
             return (
               <section key={passage.passageId} ref={selected ? selectedPassage : undefined} tabIndex={selected ? -1 : undefined}
@@ -132,15 +175,17 @@ function KnowledgePreview({ location, onClose, role, onFilesChanged }: {
           }) : <p className="m-0 text-[var(--subtle)]">{data.error ?? '资料暂无可查看的段落。'}</p>}
         </div>
       )}
-    </WorkbenchDialog>
+    </PreviewShell>
   )
 }
 
-function CanonicalPreviewDialog({ id, sectionHeading, onClose, onEdit, onFilesChanged }: {
-  id: string; sectionHeading?: string; onClose: () => void; onEdit: (doc: CanonicalDocument) => void; onFilesChanged: () => void;
+function CanonicalPreview({ location, onClose, onEdit, onFilesChanged }: {
+  location: KnowledgeLocation; onClose: () => void; onEdit: (doc: CanonicalDocument) => void; onFilesChanged: () => void;
 }) {
+  const { id, section: sectionHeading } = location
   const load = useCallback((signal: AbortSignal) => canonicalKnowledgeApi.detail(id, signal), [id])
-  const { data, error, loading, reload } = usePersonalResource(load)
+  const { data: result, error, loading, reload } = usePersonalResource(load)
+  const data = visiblePreview(location, result, error)
   const targetSection = useRef<HTMLElement>(null)
 
   useEffect(() => {
@@ -148,9 +193,10 @@ function CanonicalPreviewDialog({ id, sectionHeading, onClose, onEdit, onFilesCh
   }, [data, sectionHeading])
 
   return (
-    <WorkbenchDialog title={data?.title ?? '权威手册阅读'} onClose={onClose}>
+    <PreviewShell title={data?.title ?? '权威手册阅读'} onClose={onClose}>
       {loading && <WorkspaceStatus notice="正在加载手册…" />}
       <WorkspaceStatus error={error} onRetry={reload} />
+      {!error && result && !data && <WorkspaceStatus error="资料版本已变化，请重新搜索后查看。" />}
       {data && (
         <div className="grid gap-3 pt-2 text-sm [overflow-wrap:anywhere]">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -161,7 +207,7 @@ function CanonicalPreviewDialog({ id, sectionHeading, onClose, onEdit, onFilesCh
               <span>{reviewState[data.status]}</span>
               <span>· 版本 {data.version}</span>
               <span>· {data.sectionCount} 节</span>
-              <span>· 关联后台 AI 切片 {data.linkedCorpusCount} 份</span>
+              <span>· 关联 {data.linkedCorpusCount} 份原始资料</span>
             </div>
             <button type="button" className="button-secondary personal-action" onClick={() => onEdit(data)}>
               <Pencil size={14} aria-hidden="true" />编辑分类
@@ -171,7 +217,8 @@ function CanonicalPreviewDialog({ id, sectionHeading, onClose, onEdit, onFilesCh
           <KnowledgeFileActions document={data} canManage offerMarkdown onChanged={() => { reload(); onFilesChanged() }} />
           {data.sections.length > 1 && (
             <nav aria-label="手册目录" className="flex flex-wrap gap-1.5 rounded-lg bg-[var(--wash)] p-2">
-              {data.sections.map((section, index) => (
+              {!data.sections.length && <p>手册暂无可查看的章节。</p>}
+            {data.sections.map((section, index) => (
                 <a key={`${section.heading}-${index}`} href={`#canonical-sec-${index}`}
                   className="rounded px-1.5 py-0.5 text-xs text-[var(--accent-strong)] no-underline hover:underline">
                   {section.heading}
@@ -196,7 +243,7 @@ function CanonicalPreviewDialog({ id, sectionHeading, onClose, onEdit, onFilesCh
           </div>
         </div>
       )}
-    </WorkbenchDialog>
+    </PreviewShell>
   )
 }
 
@@ -248,24 +295,28 @@ function CanonicalEditDialog({ document, onClose, onSaved }: {
   )
 }
 
-function KnowledgeSearchResults({ query, scope, onOpenDocument, onOpenCanonical }: {
+function KnowledgeSearchResults({ query, scope, onOpenDocument, clear, filter }: {
   query: string
   scope: 'personal' | 'canonical'
   onOpenDocument: (location: KnowledgeLocation) => void
-  onOpenCanonical?: (id: string, section?: string) => void
+  clear: () => void
+  filter: (match: KnowledgeMatch) => boolean
 }) {
   const load = useCallback((signal: AbortSignal) => knowledgeApi.search(query, signal, scope), [query, scope])
   const { data, error, loading, reload } = usePersonalResource(load)
+  const matches = data?.matches.filter(filter)
   return (
     <WorkspaceSection title={`搜索结果 · ${query}`}>
       <WorkspaceStatus error={error} notice={loading ? '正在搜索…' : undefined} onRetry={reload} />
-      {data && !data.matches.length && <p className="m-0 text-sm text-[var(--subtle)]">没有找到匹配内容。</p>}
+      {matches && !matches.length && <p className="m-0 text-sm text-[var(--subtle)]">没有找到匹配内容。
+        <button type="button" className="button-secondary personal-action" onClick={clear}>清除筛选</button>
+      </p>}
       {data && <ul className="m-0 grid list-none gap-1 p-0">
-        {data.matches.map((match, index) => (
+        {matches?.map((match, index) => (
           <li key={`${match.documentId}-${match.version}-${match.passageId}-${index}`}>
             <button type="button" onClick={() => {
-              if (scope === 'canonical' && match.passageId === 'canonical' && onOpenCanonical) {
-                onOpenCanonical(match.documentId, match.section)
+              if (scope === 'canonical' && match.passageId === 'canonical') {
+                onOpenDocument({ id: match.documentId, canonical: true, section: match.section, version: match.version })
               } else {
                 onOpenDocument({ id: match.documentId, passageId: match.passageId, version: match.version })
               }
@@ -305,7 +356,27 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
   const [search, setSearch] = useState('')
   const [searchRevision, setSearchRevision] = useState(0)
   const [location, setLocation] = useState<KnowledgeLocation>()
-  const [canonicalPreview, setCanonicalPreview] = useState<{ id: string; section?: string }>()
+  const [grid, setGrid] = useState(false)
+  const scroller = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLElement | null>(null)
+  const scrollBeforeOpen = useRef(0)
+
+  function openPreview(next: KnowledgeLocation) {
+    if (!location) scrollBeforeOpen.current = scroller.current?.scrollTop ?? 0
+    trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setLocation(next)
+  }
+
+  function closePreview() {
+    setLocation(undefined)
+  }
+
+  useLayoutEffect(() => {
+    if (location || !trigger.current) return
+    if (scroller.current) scroller.current.scrollTop = scrollBeforeOpen.current
+    trigger.current.focus({ preventScroll: true })
+    trigger.current = null
+  }, [location])
   const [editingCanonical, setEditingCanonical] = useState<CanonicalDocument>()
   const [removing, setRemoving] = useState<KnowledgeDocument>()
   const [scriptEditor, setScriptEditor] = useState<true | LeaderScriptDraft>()
@@ -316,6 +387,7 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
   const activeTab: WorkspaceTab = isLeader ? tab : 'personal'
 
   function switchTab(next: WorkspaceTab) {
+    closePreview()
     setTab(next)
     setQuery('')
     setSearch('')
@@ -349,12 +421,14 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
 
   function updateSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    closePreview()
     setSearch(query.trim())
     setSearchRevision((revision) => revision + 1)
   }
 
   function openRemoval(document: KnowledgeDocument) {
     task.clearError()
+    closePreview()
     setRemoving(document)
   }
 
@@ -394,215 +468,194 @@ export function KnowledgeWorkspace({ role }: { role?: AccountUser['role'] }) {
   const withdrawing = removing?.visibility === 'team'
   const removalAction = withdrawing ? '撤回' : '移除'
 
+  const personal = activeTab === 'personal'
+  const draftCount = drafts.data?.drafts.length ?? 0
+  const showDocuments = personal ? personalDocuments ?? [] : topicFilter === 'all' ? teamScripts : []
+  const count = showDocuments.length + (personal ? 0 : filteredCanonical.length)
+  const emptyLibrary = personal && list.data?.documents.length === 0 && !draftCount
+  const viewClass = grid ? 'kb-items kb-cards' : 'kb-items'
+
+  function resetFilters() {
+    closePreview()
+    setQuery('')
+    setSearch('')
+    setPersonalFilter('all')
+    setTopicFilter('all')
+  }
+
   return (
     <>
-      <header className="knowledge-header grid gap-2">
-        <p className="m-0 text-sm text-[var(--subtle)]">
-          {activeTab === 'personal'
-            ? '上传 Markdown 或 TXT 个人资料，供后续对话检索和引用；团队制度与协议可在对话中直接查阅和下载。'
-            : '按业务板块管理团队权威手册、原件附件与已发布团队话术；后台 AI 检索切片自动关联，无需逐条维护。'}
-        </p>
-        {isLeader && (
-          <div className="flex flex-wrap gap-2" role="tablist" aria-label="知识库视图">
-            <button type="button" role="tab" aria-selected={activeTab === 'personal'}
-              className={`${activeTab === 'personal' ? 'button-primary' : 'button-secondary'} personal-action`}
-              onClick={() => switchTab('personal')}>我的资料</button>
-            <button type="button" role="tab" aria-selected={activeTab === 'team'}
-              className={`${activeTab === 'team' ? 'button-primary' : 'button-secondary'} personal-action`}
-              onClick={() => switchTab('team')}>团队资料管理</button>
+      <div className="kb-shell" data-reading={Boolean(location)}>
+        <nav className="kb-categories" aria-label="资料分类">
+          <h2>资料分类</h2>
+          <button type="button" aria-pressed={personal && personalFilter === 'all'} onClick={() => {
+            switchTab('personal')
+            setPersonalFilter('all')
+          }}><Folder size={17} aria-hidden />我的资料<span>{list.data?.documents.length}</span></button>
+          {personal && !emptyLibrary && (['document', 'leader_script'] as const).map(filter => (
+            <button key={filter} type="button" aria-pressed={personalFilter === filter}
+              onClick={() => { closePreview(); setPersonalFilter(filter) }}>
+              <FileText size={16} aria-hidden />{personalFilters[filter]}
+              <span>{list.data?.documents.filter(item => (item.category === 'leader_script') === (filter === 'leader_script')).length}</span>
+            </button>
+          ))}
+          {isLeader && <button type="button" aria-pressed={!personal && topicFilter === 'all'} onClick={() => {
+            switchTab('team')
+            setTopicFilter('all')
+          }}><BookOpen size={17} aria-hidden />团队资料管理<span>{canonical.data && canonicalDocuments.length + teamScripts.length}</span></button>}
+          {!personal && topicOrder.filter(topic => topicCounts.has(topic)).map(topic => (
+            <button key={topic} type="button" aria-pressed={topicFilter === topic}
+              onClick={() => { closePreview(); setTopicFilter(topic) }}>
+              {knowledgeTopicLabels[topic]}<span>{topicCounts.get(topic)}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="kb-browser">
+          <div className="knowledge-actions flex flex-wrap gap-2">
+            {activeTab === 'personal' && <>
+              <input ref={uploadInput} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" multiple hidden onChange={(event) => {
+                const selected = Array.from(event.currentTarget.files ?? [])
+                event.currentTarget.value = ''
+                void uploadItems(selected.map(prepareUpload))
+              }} />
+              <button type="button" className="button-primary personal-action" disabled={uploadBusy}
+                onClick={() => uploadInput.current?.click()}><Upload size={15} aria-hidden="true" />上传资料</button>
+            </>}
+            {role && <button type="button" className="button-secondary personal-action" onClick={() => {
+              setNotice(undefined)
+              setScriptEditor(true)
+            }}>沉淀话术</button>}
+            <form className="flex min-w-[12rem] flex-1 gap-1.5" onSubmit={updateSearch}>
+              <input className={personalInputClass} type="search" aria-label="搜索知识库"
+                placeholder={activeTab === 'personal' ? '搜索我的个人资料与话术' : '搜索团队权威手册与话术'}
+                maxLength={500} value={query} onChange={(event) => setQuery(event.target.value)} />
+              <button type="submit" className="button-secondary personal-action"><Search size={15} aria-hidden="true" />搜索</button>
+            </form>
           </div>
-        )}
-      </header>
-
-      <div className="knowledge-actions flex flex-wrap gap-2">
-        {activeTab === 'personal' && <>
-          <input ref={uploadInput} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" multiple hidden onChange={(event) => {
-            const selected = Array.from(event.currentTarget.files ?? [])
-            event.currentTarget.value = ''
-            void uploadItems(selected.map(prepareUpload))
-          }} />
-          <button type="button" className="button-primary personal-action" disabled={uploadBusy}
-            onClick={() => uploadInput.current?.click()}><Upload size={16} aria-hidden="true" />上传资料</button>
-        </>}
-        {role && <button type="button" className="button-secondary personal-action" onClick={() => {
-          setNotice(undefined)
-          setScriptEditor(true)
-        }}>沉淀话术</button>}
-        <form className="flex min-w-[12rem] flex-1 gap-1.5" onSubmit={updateSearch}>
-          <input className={personalInputClass} type="search" aria-label="搜索知识库"
-            placeholder={activeTab === 'personal' ? '搜索我的个人资料与话术' : '搜索团队权威手册与话术'}
-            maxLength={500} value={query} onChange={(event) => setQuery(event.target.value)} />
-          <button type="submit" className="button-secondary personal-action"><Search size={16} aria-hidden="true" />搜索</button>
-        </form>
-      </div>
-      {role && <WikiReview />}
-
-      <WorkspaceStatus error={!removing ? task.error : undefined} notice={task.notice} />
-      <WorkspaceStatus notice={notice} />
-
-      {activeTab === 'personal' ? <>
-        <WorkspaceStatus error={list.error} notice={list.loading ? '正在加载我的资料…' : undefined} onRetry={list.reload} />
-        {uploads.length > 0 && <WorkspaceSection title="上传队列">
-          <ul className="m-0 grid list-none gap-2 p-0">
-            {uploads.map((item) => <li key={item.id} className="flex flex-wrap items-center gap-2 text-sm [overflow-wrap:anywhere]">
-              <span className="min-w-0 flex-1">{item.file.name} · {item.state === 'uploading' ? '正在上传' : item.error}</span>
-              {item.state === 'failed' && <>
-                {item.retryable && <button type="button" className="button-secondary personal-action" disabled={uploadBusy}
-                  onClick={() => void uploadItems([item])}>重试上传</button>}
-                <button type="button" className="button-secondary personal-action" aria-label={`移除上传条目 ${item.file.name}`}
-                  onClick={() => setUploads((current) => current.filter(({ id }) => id !== item.id))}>移除</button>
-              </>}
-            </li>)}
-          </ul>
-        </WorkspaceSection>}
-        {search && <KnowledgeSearchResults key={`personal-${searchRevision}`} query={search} scope="personal" onOpenDocument={setLocation} />}
-        {role && <WorkspaceSection title="待确认话术草稿">
-          <WorkspaceStatus error={drafts.error} notice={drafts.loading ? '正在加载草稿…' : undefined} onRetry={drafts.reload} />
-          {drafts.data?.drafts.length === 0 && <p className="m-0 text-sm text-[var(--subtle)]">暂无待确认草稿。</p>}
-          {drafts.data?.drafts.length ? <ul className="m-0 grid list-none gap-2 p-0">
-            {drafts.data.drafts.map((draft) => <li key={draft.id} className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{draft.title}</span>
-              <button type="button" className="button-secondary personal-action" onClick={() => {
-                setNotice(undefined)
-                setScriptEditor(draft)
-              }}>继续编辑</button>
-              <button type="button" className="button-secondary personal-action" disabled={task.pending}
-                onClick={() => void task.run(async () => {
-                  await leaderScriptApi.discard(draft.id)
-                  drafts.reload()
-                }, '话术草稿已丢弃。')}>丢弃</button>
-            </li>)}
-          </ul> : null}
-        </WorkspaceSection>}
-        {list.data && <>
-          <div className="flex flex-wrap gap-2" role="group" aria-label="个人资料筛选">
-            {(Object.keys(personalFilters) as PersonalFilter[]).map((value) => (
-              <button key={value} type="button" aria-pressed={personalFilter === value}
-                className={`${personalFilter === value ? 'button-primary' : 'button-secondary'} personal-action`}
-                onClick={() => setPersonalFilter(value)}>{personalFilters[value]}</button>
-            ))}
+          <div className="kb-heading">
+            <h2>{personal ? personalFilter === 'all' ? '我的资料' : personalFilters[personalFilter]
+              : topicFilter === 'all' ? '团队资料管理' : knowledgeTopicLabels[topicFilter]}</h2>
+            {search ? <button className="button-secondary personal-action" onClick={resetFilters}>清除筛选</button>
+              : <span>{count} 份</span>}
+            {!search && count > 0 && <div className="kb-switch" role="group" aria-label="资料视图">
+              <button type="button" aria-label="列表视图" aria-pressed={!grid} onClick={() => setGrid(false)}><List size={17} /></button>
+              <button type="button" aria-label="卡片视图" aria-pressed={grid} onClick={() => setGrid(true)}><LayoutGrid size={17} /></button>
+            </div>}
           </div>
-          <WorkspaceSection title="我的资料">
-            {personalDocuments?.length === 0 && (
-              <p className="m-0 py-1 text-sm text-[var(--subtle)]">暂无个人资料。可点击上方「上传资料」导入 Markdown 或 TXT。</p>
-            )}
-            {personalDocuments && personalDocuments.length > 0 && <ul className="m-0 list-none p-0">
-              {personalDocuments.map((document) => (
-                <li key={document.id} className="flex flex-wrap items-center justify-between gap-2 border-0 border-t border-solid border-[var(--line)] py-2 first:border-t-0">
-                  <div className="flex min-w-[9rem] flex-1 items-start gap-2 [overflow-wrap:anywhere]">
-                    <FileText className="mt-0.5 shrink-0 text-[var(--accent-strong)]" size={16} aria-hidden="true" />
-                    <div className="grid gap-1">
-                      <strong className="text-sm">{document.title}</strong>
-                      <p className="m-0 text-xs text-[var(--subtle)]">
-                        {document.category === 'leader_script' ? 'Leader 经验话术' : documentState[document.status]}
-                        {' · 版本 '}{document.version} · {document.passageCount} 段
-                      </p>
-                      {document.updatedAt && <p className="m-0 text-xs text-[var(--subtle)]">{displayPersonalDate(document.updatedAt)}</p>}
-                      {document.error && <p className="m-0 text-xs text-[var(--warning)]">{document.error}</p>}
-                      <KnowledgeFileActions document={document} canManage onChanged={list.reload} />
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    <button type="button" className="button-secondary personal-action" onClick={() => setLocation({ id: document.id })}>查看</button>
-                    {document.status === 'failed' && (
-                      <button type="button" className="button-secondary personal-action" disabled={task.pending} onClick={() => void task.run(async () => {
+          <div className="kb-scroll" ref={scroller}>
+            <WorkspaceStatus error={!removing ? task.error : undefined} notice={task.notice} />
+            <WorkspaceStatus notice={notice} />
+            {personal ? <>
+              <WorkspaceStatus error={list.error} notice={list.loading ? '正在加载我的资料…' : undefined} onRetry={list.reload} />
+              <WorkspaceStatus error={drafts.error} onRetry={drafts.reload} />
+              {uploads.length > 0 && <WorkspaceSection title="上传队列">
+                <ul className="m-0 grid list-none gap-2 p-0">
+                  {uploads.map((item) => <li key={item.id} className="flex flex-wrap items-center gap-2 text-sm [overflow-wrap:anywhere]">
+                    <span className="min-w-0 flex-1">{item.file.name} · {item.state === 'uploading' ? '正在上传' : item.error}</span>
+                    {item.state === 'failed' && <>
+                      {item.retryable && <button type="button" className="button-secondary personal-action" disabled={uploadBusy}
+                        onClick={() => void uploadItems([item])}>重试上传</button>}
+                      <button type="button" className="button-secondary personal-action" aria-label={`移除上传条目 ${item.file.name}`}
+                        onClick={() => setUploads((current) => current.filter(({ id }) => id !== item.id))}>移除</button>
+                    </>}
+                  </li>)}
+                </ul>
+              </WorkspaceSection>}
+              {role && draftCount > 0 && <WorkspaceSection title={`待确认话术草稿（${draftCount}）`}>
+                {drafts.data?.drafts.length ? <ul className="m-0 grid list-none gap-2 p-0">
+                  {drafts.data.drafts.map((draft) => <li key={draft.id} className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{draft.title}</span>
+                    <button type="button" className="button-secondary personal-action" onClick={() => {
+                      setNotice(undefined)
+                      setScriptEditor(draft)
+                    }}>继续编辑</button>
+                    <button type="button" className="button-secondary personal-action" disabled={task.pending}
+                      onClick={() => void task.run(async () => {
+                        await leaderScriptApi.discard(draft.id)
+                        drafts.reload()
+                      }, '话术草稿已丢弃。')}>丢弃</button>
+                  </li>)}
+                </ul> : null}
+              </WorkspaceSection>}
+            </> : <WorkspaceStatus error={canonical.error} notice={canonical.loading ? '正在加载团队权威资料…' : undefined} onRetry={canonical.reload} />}
+            {search ? <KnowledgeSearchResults key={`${activeTab}-${searchRevision}`} query={search}
+              scope={personal ? 'personal' : 'canonical'} onOpenDocument={openPreview} clear={resetFilters}
+              filter={match => personal
+                ? personalFilter === 'all' || (match.category === 'leader_script') === (personalFilter === 'leader_script')
+                : topicFilter === 'all' || match.topic === topicFilter} /> : <>
+              {count === 0 && (personal ? list.data : canonical.data) && <div className="kb-empty">
+                <div aria-hidden className="kb-mascot"><img src="/leader-assistant.png" alt="" /><span /></div>
+                {personal && list.data?.documents.length === 0 ? <>
+                  <h3>上传第一份个人资料</h3>
+                  <p>上传 Markdown 或 TXT，供后续问答检索和引用。每份不超过 256 KiB。</p>
+                  <button type="button" className="button-primary personal-action" disabled={uploadBusy}
+                    onClick={() => uploadInput.current?.click()}><Upload size={16} />上传资料</button>
+                </> : !personal && !canonicalDocuments.length && !teamScripts.length
+                  ? <p>暂无团队资料，请联系管理员导入手册。</p>
+                  : <><p>该分类暂无资料。</p><button className="button-secondary personal-action" onClick={resetFilters}>清除筛选</button></>}
+              </div>}
+              {!personal && groupedCanonical.map(({ topic, items }) => (
+                <div key={topic}>
+                  <h3>{knowledgeTopicLabels[topic]}（{items.length}）</h3>
+                  <ul className={viewClass}>
+                    {items.map(doc => (
+                      <li key={doc.id}>
+                        <button type="button" aria-pressed={location?.id === doc.id && !!location.canonical}
+                          onClick={() => openPreview({ id: doc.id, version: doc.version, canonical: true })}>
+                          <span className="kb-doc-icon"><BookOpen size={19} /></span>
+                          <span className="kb-info">
+                            <strong>{doc.title}</strong>
+                            {doc.summary && <small>{doc.summary}</small>}
+                            <small>版本 {doc.version} · {doc.sectionCount} 节 · 关联 {doc.linkedCorpusCount} 份原始资料</small>
+                          </span>
+                          <span className={doc.status === 'reviewed' ? 'ui-tag ui-tag-ok' : 'ui-tag ui-tag-warn'}>{reviewState[doc.status]}</span>
+                        </button>
+                        <button type="button" className="button-secondary personal-action"
+                          onClick={() => { closePreview(); setEditingCanonical(doc) }}>编辑分类</button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+              {!personal && showDocuments.length > 0 && <h3>已发布团队话术（{teamScripts.length}）</h3>}
+              {showDocuments.length > 0 && <ul className={viewClass}>
+                {showDocuments.map(document => (
+                  <li key={document.id}>
+                    <button type="button" aria-pressed={location?.id === document.id && !location.canonical}
+                      onClick={() => openPreview({ id: document.id, version: document.version })}>
+                      <span className="kb-doc-icon"><FileText size={19} /></span>
+                      <span className="kb-info">
+                        <strong>{document.title}</strong>
+                        <small>{document.category === 'leader_script' ? '经验话术' : '个人资料'} · 版本 {document.version} · {document.passageCount} 段
+                          {document.updatedAt && ` · ${displayPersonalDate(document.updatedAt)}`}</small>
+                        {document.error && <small>{document.error}</small>}
+                      </span>
+                      <span className={document.status === 'failed' ? 'ui-tag ui-tag-risk' : document.status === 'processing' ? 'ui-tag ui-tag-warn' : 'ui-tag ui-tag-ok'}>
+                        {documentState[document.status]}
+                      </span>
+                    </button>
+                    {personal && document.status === 'failed' && <button type="button" className="button-secondary personal-action"
+                      disabled={task.pending} onClick={() => void task.run(async () => {
                         await knowledgeApi.retry(document.id)
                         list.reload()
-                        setSearchRevision((revision) => revision + 1)
-                      }, '已重新提交导入。')}>重试导入</button>
-                    )}
+                        setSearchRevision(revision => revision + 1)
+                      }, '已重新提交导入。')}>重试导入</button>}
                     <button type="button" className="button-secondary personal-action" disabled={task.pending}
-                      onClick={() => openRemoval(document)}>移除</button>
-                  </div>
-                </li>
-              ))}
-            </ul>}
-          </WorkspaceSection>
-        </>}
-      </> : <>
-        <WorkspaceStatus error={canonical.error} notice={canonical.loading ? '正在加载团队权威资料…' : undefined} onRetry={canonical.reload} />
-        {search && <KnowledgeSearchResults key={`canonical-${searchRevision}`} query={search} scope="canonical"
-          onOpenDocument={setLocation} onOpenCanonical={(id, section) => setCanonicalPreview({ id, section })} />}
-        {canonical.data && <>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="业务板块筛选">
-            <button type="button" aria-pressed={topicFilter === 'all'}
-              className={`${topicFilter === 'all' ? 'button-primary' : 'button-secondary'} personal-action`}
-              onClick={() => setTopicFilter('all')}>全部（{canonicalDocuments.length}）</button>
-            {topicOrder.filter((topic) => (topicCounts.get(topic) ?? 0) > 0).map((topic) => (
-              <button key={topic} type="button" aria-pressed={topicFilter === topic}
-                className={`${topicFilter === topic ? 'button-primary' : 'button-secondary'} personal-action`}
-                onClick={() => setTopicFilter(topic)}>{knowledgeTopicLabels[topic]}（{topicCounts.get(topic)}）</button>
-            ))}
-          </div>
-
-          {groupedCanonical.length === 0 ? (
-            <WorkspaceSection title="团队权威手册">
-              <p className="m-0 py-1 text-sm text-[var(--subtle)]">
-                暂无已整理的团队权威手册。可在服务端运行 <code>npm run knowledge:build-canonical</code> 归拢现有语料，或用 <code>npm run knowledge:import-canonical</code> 导入正式手册。
-              </p>
-            </WorkspaceSection>
-          ) : groupedCanonical.map(({ topic, items }) => (
-            <WorkspaceSection key={topic} title={`${knowledgeTopicLabels[topic]}（${items.length}）`}>
-              <ul className="m-0 list-none p-0">
-                {items.map((doc) => (
-                  <li key={doc.id} className="flex flex-wrap items-start justify-between gap-2 border-0 border-t border-solid border-[var(--line)] py-2.5 first:border-t-0">
-                    <div className="flex min-w-[11rem] flex-1 items-start gap-2 [overflow-wrap:anywhere]">
-                      <BookOpen className="mt-0.5 shrink-0 text-[var(--accent-strong)]" size={16} aria-hidden="true" />
-                      <div className="grid gap-1">
-                        <strong className="text-sm">{doc.title}</strong>
-                        {doc.summary && <p className="m-0 text-xs text-[var(--subtle)]">{doc.summary}</p>}
-                        <p className="m-0 text-xs text-[var(--subtle)]">
-                          {reviewState[doc.status]} · 版本 {doc.version} · {doc.sectionCount} 节 · 已关联后台 AI 切片 {doc.linkedCorpusCount} 份
-                        </p>
-                        <KnowledgeFileActions document={doc} canManage onChanged={canonical.reload} />
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      <button type="button" className="button-secondary personal-action"
-                        onClick={() => setCanonicalPreview({ id: doc.id })}>阅读手册</button>
-                      <button type="button" className="button-secondary personal-action"
-                        onClick={() => setEditingCanonical(doc)}>编辑分类</button>
-                    </div>
+                      onClick={() => openRemoval(document)}>{personal ? '移除' : '撤回'}</button>
                   </li>
                 ))}
-              </ul>
-            </WorkspaceSection>
-          ))}
-
-          <WorkspaceSection title={`已发布团队话术（${teamScripts.length}）`}>
-            {teamScripts.length === 0 ? (
-              <p className="m-0 py-1 text-sm text-[var(--subtle)]">暂无已发布到团队的话术。可点上方「沉淀话术」提炼并发布。</p>
-            ) : <ul className="m-0 list-none p-0">
-              {teamScripts.map((document) => (
-                <li key={document.id} className="flex flex-wrap items-center justify-between gap-2 border-0 border-t border-solid border-[var(--line)] py-2 first:border-t-0">
-                  <div className="flex min-w-[9rem] flex-1 items-start gap-2 [overflow-wrap:anywhere]">
-                    <FileText className="mt-0.5 shrink-0 text-[var(--accent-strong)]" size={16} aria-hidden="true" />
-                    <div className="grid gap-1">
-                      <strong className="text-sm">{document.title}</strong>
-                      <p className="m-0 text-xs text-[var(--subtle)]">Leader 经验话术 · 版本 {document.version} · {document.passageCount} 段</p>
-                      <KnowledgeFileActions document={document} canManage onChanged={canonical.reload} />
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    <button type="button" className="button-secondary personal-action" onClick={() => setLocation({ id: document.id })}>查看</button>
-                    <button type="button" className="button-secondary personal-action" disabled={task.pending}
-                      onClick={() => openRemoval(document)}>撤回</button>
-                  </div>
-                </li>
-              ))}
-            </ul>}
-          </WorkspaceSection>
-        </>}
-      </>}
-
+              </ul>}
+            </>}
+          </div>
+        </div>
+        {location && (location.canonical
+          ? isLeader && <CanonicalPreview key={JSON.stringify(location)} location={location} onClose={closePreview}
+            onEdit={doc => { closePreview(); setEditingCanonical(doc) }} onFilesChanged={canonical.reload} />
+          : <KnowledgePreview key={JSON.stringify(location)} location={location} onClose={closePreview} role={role}
+            onFilesChanged={() => { list.reload(); if (isLeader) canonical.reload() }} />)}
+      </div>
       {role && scriptEditor && <LeaderScriptDialog role={role} initialDraft={scriptEditor === true ? undefined : scriptEditor}
         onChanged={scriptsChanged} onClose={() => setScriptEditor(undefined)} />}
-      {location && <KnowledgePreview location={location} onClose={() => setLocation(undefined)} role={role}
-        onFilesChanged={() => { list.reload(); if (isLeader) canonical.reload() }} />}
-      {canonicalPreview && <CanonicalPreviewDialog id={canonicalPreview.id} sectionHeading={canonicalPreview.section}
-        onClose={() => setCanonicalPreview(undefined)}
-        onEdit={(doc) => { setCanonicalPreview(undefined); setEditingCanonical(doc) }}
-        onFilesChanged={canonical.reload} />}
       {editingCanonical && <CanonicalEditDialog document={editingCanonical}
         onClose={() => setEditingCanonical(undefined)}
         onSaved={(message) => {

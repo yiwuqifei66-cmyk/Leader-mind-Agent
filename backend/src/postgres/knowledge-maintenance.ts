@@ -1,3 +1,4 @@
+import { saveBoundFile } from './file-bindings.js'
 import { DatabaseSync } from 'node:sqlite'
 import type { PoolClient } from 'pg'
 import { CanonicalKnowledgeStore } from '../canonical-knowledge.js'
@@ -30,14 +31,7 @@ export async function attachSharedFile(
         local.rows.some(row => Number(row.active) === 1 && Number(row.withdrawn) === 0)
       : (await client.query('SELECT 1 FROM canonical_documents WHERE id=$1 AND active=1 AND withdrawn=0 FOR SHARE', [id])).rowCount
     if (!available) throw new Error('找不到生效的本地共享文档或权威手册。')
-    const result = await client.query(`INSERT INTO knowledge_files
-      (document_id, owner_session, file_name, media_type, size, bytes, updated_at)
-      VALUES ($1, NULL, $2, $3, $4, $5, $6)
-      ON CONFLICT (document_id) DO UPDATE SET file_name=excluded.file_name, media_type=excluded.media_type,
-        size=excluded.size, bytes=excluded.bytes, updated_at=excluded.updated_at
-      WHERE knowledge_files.owner_session IS NULL`,
-    [id, file.fileName, file.mediaType, file.size, bytes, new Date().toISOString()])
-    if (result.rowCount !== 1) throw new Error('不能覆盖个人资料。')
+    await saveBoundFile(client, id, null, { ...file, updatedAt: new Date().toISOString() }, bytes)
     return file
   })
 }

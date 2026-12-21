@@ -22,7 +22,7 @@ test('PostgreSQL registration, feedback and conversation deletion preserve accou
   let app: Awaited<ReturnType<typeof createPostgresPilot>> | undefined
   try {
     const auth = new AccountAuth(db, '', 'member')
-    const teacher = await auth.register('teacher_ops', 'ExamplePwd123', false, undefined, undefined)
+    const teacher = await auth.register('teacher_ops', 'Training ExamplePwd123', false, undefined, undefined)
     const owner = auth.current(teacher.token)!.ownerId
     const store = new WorkbenchStore(db)
     const conversationId = randomUUID()
@@ -35,7 +35,7 @@ test('PostgreSQL registration, feedback and conversation deletion preserve accou
     owned = true
     app = await createPostgresPilot(schema)
     const register = await app.inject({ method: 'POST', url: '/api/auth/register',
-      payload: { username: 'second_ops', password: 'ExamplePwd456' } })
+      payload: { username: 'second_ops', password: 'Training ExamplePwd456' } })
     assert.equal(register.statusCode, 201)
     const otherCookie = register.cookies.find(cookie => cookie.name === accountCookie)
     assert.ok(otherCookie?.value)
@@ -66,7 +66,9 @@ test('PostgreSQL registration, feedback and conversation deletion preserve accou
     assert.equal((await app.inject({ method: 'DELETE', url: path, cookies: other })).statusCode, 404)
     assert.equal((await app.inject({ method: 'DELETE', url: path, cookies: mine })).statusCode, 200)
     assert.equal((await app.inject({ method: 'GET', url: path, cookies: mine })).statusCode, 404)
-    assert.equal((await app.inject({ method: 'GET', url: '/api/feedback', cookies: mine })).json().items[0].id, item.id)
+    const retained = (await app.inject({ method: 'GET', url: '/api/feedback', cookies: mine })).json().items[0]
+    assert.equal(retained.id, item.id)
+    assert.equal(retained.sourceDeleted, true)
   } finally {
     await app?.close()
     if (owned) await client.query(`DROP SCHEMA "${schema}" CASCADE`)

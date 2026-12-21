@@ -1,3 +1,4 @@
+import { isNumberedPolicy, policyMarkerIssue } from './policy-markers.js'
 import { getWikiTrace } from './wiki-trace.js'
 import type { DatabaseSync } from 'node:sqlite'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
@@ -81,9 +82,9 @@ export function registerWikiReviewRoutes(app: FastifyInstance, access: WikiAcces
       if (!draft) throw new RequestError(404, 'NOT_FOUND', '找不到草稿。')
       const structured = isStructuredScenarioId(draft.page.id)
       return { revision: draft.revision, trace: getWikiTrace(db, draft.page), sources: draft.page.sources.map((key, index) => {
-        const hit = knowledge.preview(key.documentId, key.version, key.passageId)
+        const hit = knowledge.reviewSource(key.documentId, key.version, key.passageId)
         const invalid = !hit || hit.category !== 'policy' || hit.visibility === 'personal'
-          || !knowledge.isCurrent(key.documentId, key.version) || (structured && hit.status !== 'reviewed')
+          || (structured && hit.status !== 'reviewed')
         if (invalid) return { ...key, ordinal: `S${index + 1}`, stale: true }
         return {
           ...key,
@@ -117,8 +118,13 @@ export function registerWikiReviewRoutes(app: FastifyInstance, access: WikiAcces
     const actor = await reviewer(request)
     return access.drafts(true, (wiki, knowledge) => {
       const draft = checkedDraft(wiki, request)
+      const issue = policyMarkerIssue(draft.page)
+      if (issue) throw new RequestError(400, 'INVALID_POLICY_MARKER', issue)
+      if (isNumberedPolicy(draft.page) && (request.body as Record<string, unknown>).meaningChecked !== true) {
+        throw new RequestError(400, 'WIKI_REVIEW_REQUIRED', '请逐条核对金额、时限、适用范围和例外，再确认发布。')
+      }
       if (draft.page.kind === 'policy' && draft.page.sources.some(key =>
-        knowledge.preview(key.documentId, key.version, key.passageId)?.status !== 'reviewed')) {
+        knowledge.reviewSource(key.documentId, key.version, key.passageId)?.status !== 'reviewed')) {
         throw new RequestError(409, 'WIKI_UNREVIEWED', '正式制度必须有已审核的原文。')
       }
       wiki.approve(draft.id, draft.revision, actor)
@@ -137,7 +143,12 @@ export function registerWikiReviewRoutes(app: FastifyInstance, access: WikiAcces
 
   app.get('/api/wiki', async request => {
     await reviewer(request)
-    return access.dashboard()
+    const dashboard = await access.dashboard() as object
+    const autoReviewEnabled = Boolean(access.retry)
+    return {
+      ...dashboard,
+      capabilities: { canScan: true, autoReviewEnabled, canRetry: autoReviewEnabled },
+    }
   })
   if (access.retry) {
     app.post('/api/wiki/auto-review/retry', async request => {

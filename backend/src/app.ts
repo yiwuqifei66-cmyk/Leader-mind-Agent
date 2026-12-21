@@ -1,3 +1,4 @@
+import { registrationInfo } from './account-access.js'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import cookie from '@fastify/cookie'
@@ -5,6 +6,8 @@ import Fastify, { LogController } from 'fastify'
 import type { PostgresPersonalStore } from './postgres/personal.js'
 import type { Conversation, ConversationSummary } from './contracts.js'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { registerSecurityRoutes } from './account-security-routes.js'
+import { credentialTransport } from './credential-transport.js'
 import { AccountAuth, accountCookie, accountSessionSeconds, legacyCookie, sessionDigest } from './account-auth.js'
 import type { ModelClient } from './agent/model-client.js'
 import { extractPersonalMemory } from './agent/memory-extraction.js'
@@ -213,7 +216,7 @@ export interface AppOptions {
   agentToken?: string
   chunkDelay?: number
   attachmentLimits?: AttachmentLimits
-  logger?: boolean
+  logger?: boolean | { write(message: string): void }
   memoryExtractor?: MemoryExtractor
   teamKnowledge?: TeamKnowledge
   accountLogin?: boolean
@@ -237,11 +240,16 @@ export async function createConfiguredApp(
 }
 
 export function createApp(options: AppOptions = {}) {
+  const transport = credentialTransport(options.trustProxy ?? (process.env.WORKBENCH_TRUST_PROXY === 'true'))
   const app = Fastify({
-    logger: options.logger ?? false,
+    logger: options.logger ? {
+      ...(typeof options.logger === 'object' ? { stream: options.logger } : {}),
+      redact: ['req.headers.cookie', 'req.headers.authorization', 'req.body', 'body', 'password',
+        'newPassword', 'currentPassword', 'invitation', 'resetCode', 'res.headers["set-cookie"]'],
+    } : false,
     logController: new LogController({ disableRequestLogging: true }),
     bodyLimit: 64 * 1024,
-    trustProxy: options.trustProxy ?? (process.env.WORKBENCH_TRUST_PROXY === 'true'),
+    trustProxy: transport.trustProxy,
   })
   const db = options.db ?? openDatabase()
   const localKnowledge = new KnowledgeStore(db)
@@ -256,7 +264,7 @@ export function createApp(options: AppOptions = {}) {
     }
   }
   const team = options.teamKnowledge
-  const files = new KnowledgeFileStore(db)
+  const files = new KnowledgeFileStore(db, team)
   const knowledge: Pick<KnowledgeStore, 'search' | 'catalog' | 'readDocument' | 'preview' | 'isCurrent'> & {
     isCurrentPassage(documentId: string, version: string, passageId: string): boolean
   } = {
@@ -368,7 +376,7 @@ export function createApp(options: AppOptions = {}) {
 
   function accountState(request: FastifyRequest) {
     const user = authenticationRequired ? accounts.current(request.cookies[accountCookie])?.user ?? null : null
-    return { authenticationRequired, user, legacyAvailable: !user && authenticationRequired
+    return { authenticationRequired, ...registrationInfo(accounts.registration), user, legacyAvailable: !user && authenticationRequired
       && Boolean(accounts.legacyOwner(request.cookies[legacyCookie])) }
   }
 
@@ -381,7 +389,11 @@ export function createApp(options: AppOptions = {}) {
     : [])
   const scripts = new LeaderScripts(db, localKnowledge, models.resolve().client)
   const memory = new PersonalMemory(db, options.memoryExtractor
-    ?? ((input) => extractPersonalMemory({ ...input, model: models.resolve().client })))
+    ?? (input => {
+      const local = db.prepare("SELECT 1 FROM messages WHERE model_id='local-rules' AND id IN (SELECT value FROM json_each(?))")
+        .get(JSON.stringify(input.messages.map(message => message.id)))
+      return extractPersonalMemory({ ...input, model: local ? undefined : models.resolve().client })
+    }))
   const autoReview = wiki && process.env.WORKBENCH_WIKI_AUTO_REVIEW === 'true'
     ? new AutoReview(db, wiki, models.choices.find(choice => choice.id === 'deepseek-flash')?.client,
       { pinned: process.env.WORKBENCH_WIKI_CONFIRMED_SHA256 })
@@ -478,6 +490,7 @@ export function createApp(options: AppOptions = {}) {
   })
   app.addHook('onRequest', async (request, reply) => {
     reply.header('Cache-Control', 'no-store')
+    transport.requireSecure(request)
     if (['POST', 'PATCH', 'DELETE'].includes(request.method) && request.url.startsWith('/api/') && !sameOrigin(request)) {
       throw new RequestError(403, 'ORIGIN_FORBIDDEN', '请从工作台页面发起请求。')
     }
@@ -538,6 +551,12 @@ export function createApp(options: AppOptions = {}) {
   })
   app.get('/api/auth/me', accountState)
   if (authenticationRequired) {
+    registerSecurityRoutes(app, accounts, requireAccount, () => {
+      const active = db.prepare('SELECT 1 FROM workbench_account_sessions WHERE digest=? AND expires_at>?')
+      for (const [close, digest] of openStreams) {
+        if (digest && !active.get(digest, Date.now())) close()
+      }
+    })
     function signIn(request: FastifyRequest, reply: FastifyReply, token: string) {
       closeAccountStreams(request.cookies[accountCookie])
       reply.setCookie(accountCookie, token, { ...accountCookieOptions(request), maxAge: accountSessionSeconds })
@@ -548,7 +567,7 @@ export function createApp(options: AppOptions = {}) {
       const claimLegacy = optionalBoolean(objectField(request.body, 'claimLegacy'), '旧会话关联') ?? false
       const { user, token } = await accounts.register(
         objectField(request.body, 'username'), objectField(request.body, 'password'), claimLegacy,
-        request.cookies[legacyCookie], request.cookies[accountCookie],
+        request.cookies[legacyCookie], request.cookies[accountCookie], objectField(request.body, 'invitation'),
       )
       signIn(request, reply, token)
       if (claimLegacy) reply.clearCookie(legacyCookie, accountCookieOptions(request))
@@ -694,7 +713,7 @@ export function createApp(options: AppOptions = {}) {
       if ((token && !accounts.current(token)) || !output.write(': keep-alive\n\n')) close()
     }, 15_000)
     const unsubscribe = runs.subscribe(run.id, ({ type, payload }) => {
-      if (type === 'closed') {
+      if (type === 'closed' || (token && !accounts.current(token))) {
         close()
         return
       }
@@ -843,7 +862,7 @@ export function createApp(options: AppOptions = {}) {
     },
   }, (request) => writeTransaction(db, () => {
     const { document: { documentId, ownerSession } } = fileTarget(request, true)
-    return { documentId, attachedFile: files.put(documentId, ownerSession, objectField(request.query, 'fileName'), request.body) }
+    return { documentId, attachedFile: files.put(documentId, ownerSession, objectField(request.query, 'fileName'), request.body, objectField(request.query, 'expectedVersion')) }
   }))
   app.delete('/api/knowledge/documents/:documentId/file', (request) => writeTransaction(db, () => {
     const { document: { documentId } } = fileTarget(request, true)

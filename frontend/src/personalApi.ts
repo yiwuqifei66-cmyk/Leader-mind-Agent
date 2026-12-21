@@ -122,8 +122,8 @@ function patch<T>(path: string, body: object) {
   })
 }
 
-export function uploadKnowledgeFile(documentId: string, file: File) {
-  const query = new URLSearchParams({ fileName: file.name })
+export function uploadKnowledgeFile(documentId: string, file: File, expectedVersion: string) {
+  const query = new URLSearchParams({ fileName: file.name, expectedVersion })
   return request<{ documentId: string; attachedFile: AttachedFileMeta }>(`${knowledge}/${segment(documentId)}/file?${query}`, {
     method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
   })

@@ -1,3 +1,5 @@
+import { isExcerpt, liveExcerpt } from './wiki-trace.js'
+import { isLinkedKnowledgeId } from './team-knowledge.js'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { isSocialAnswer, RequestError } from './contracts.js'
@@ -22,12 +24,18 @@ const attachmentLifetime = 24 * 60 * 60 * 1000
 type FeedbackActor = Partial<Pick<FeedbackItem, 'authorAccountId' | 'authorUsername'>>
 type FeedbackLinks = Pick<FeedbackItem, 'conversationId' | 'messageId' | 'answerId'>
 type FeedbackInput = Pick<FeedbackItem, 'content' | 'category'> & FeedbackActor & FeedbackLinks & { sessionId: string }
-type FeedbackRow = Omit<FeedbackItem, keyof FeedbackLinks | 'authorAccountId'> & {
+type FeedbackRow = Omit<FeedbackItem, keyof FeedbackLinks | 'authorAccountId' | 'sourceDeleted'> & {
+  sourceDeleted?: number
+} & {
   [Key in keyof FeedbackLinks | 'authorAccountId']-?: string | null
 }
 const feedbackColumns = `id, reason AS content, category, author_username AS authorUsername,
   created_at AS createdAt, updated_at AS updatedAt, conversation_id AS conversationId,
   message_id AS messageId, answer_id AS answerId, author_account_id AS authorAccountId`
+const feedbackListColumns = `${feedbackColumns},
+  conversation_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM conversations c WHERE c.id = feedback.conversation_id AND c.session_id = feedback.session_id
+  ) AS sourceDeleted`
 const feedbackInsert = `INSERT INTO feedback (id, session_id, author_account_id, author_username, category,
   reason, conversation_id, message_id, answer_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
@@ -47,9 +55,10 @@ function createFeedbackTable(table: 'feedback' | 'feedback_migrating'): string {
   )`
 }
 
-function toFeedback({ conversationId, messageId, answerId, authorAccountId, ...item }: FeedbackRow): FeedbackItem {
+function toFeedback({ sourceDeleted, conversationId, messageId, answerId, authorAccountId, ...item }: FeedbackRow): FeedbackItem {
   return {
     ...item,
+    ...(sourceDeleted ? { sourceDeleted: true } : {}),
     ...(conversationId === null ? {} : { conversationId }),
     ...(messageId === null ? {} : { messageId }),
     ...(answerId === null ? {} : { answerId }),
@@ -432,7 +441,10 @@ export class WorkbenchStore {
         WHERE id = ? AND status = 'running'`).run(answer.id, JSON.stringify(answer), id)
       if (updated.changes) {
         const publish = this.db.prepare('UPDATE run_references SET published = 1 WHERE run_id = ? AND id = ?')
-        for (const ref of referenceIds) publish.run(id, ref)
+        for (const ref of referenceIds) {
+          this.requireCurrentReference(this.reference(id, ref))
+          publish.run(id, ref)
+        }
       }
       return { run: this.run(id), changed: Boolean(updated.changes) }
     })
@@ -452,7 +464,21 @@ export class WorkbenchStore {
     return this.run(id)
   }
 
+  private requireCurrentReference(key?: PassageKey) {
+    if (key && isLinkedKnowledgeId(key.documentId)) return // checked against the external snapshot by RunService
+    if (key) {
+      const row = this.db.prepare(`SELECT d.source,d.category,d.owner_session FROM knowledge_documents d
+        JOIN knowledge_passages p USING(document_id,version)
+        WHERE d.document_id=? AND d.version=? AND p.passage_id=? AND d.active=1 AND d.withdrawn=0`)
+        .get(key.documentId, key.version, key.passageId)
+      if (row && (row.owner_session != null || row.category !== 'policy' || !isExcerpt(key.documentId, String(row.source))
+        || liveExcerpt(this.db, key.documentId, key.version, key.passageId))) return
+    }
+    throw new RequestError(409, 'WIKI_CHANGED', '原文已变化或撤回，请重新核实依据。')
+  }
+
   registerReference(runId: string, passage: PassageKey): string {
+    this.requireCurrentReference(passage)
     const reference = this.db.prepare(`INSERT INTO run_references (id, run_id, document_id, version, passage_id)
       VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id, document_id, version, passage_id)
       DO UPDATE SET id = run_references.id RETURNING id`)
@@ -518,12 +544,12 @@ export class WorkbenchStore {
   }
 
   listFeedback(sessionId: string): FeedbackItem[] {
-    return (this.db.prepare(`SELECT ${feedbackColumns} FROM feedback WHERE session_id = ?
+    return (this.db.prepare(`SELECT ${feedbackListColumns} FROM feedback WHERE session_id = ?
       ORDER BY created_at DESC, rowid DESC`).all(sessionId) as FeedbackRow[]).map(toFeedback)
   }
 
   listAllFeedback(): FeedbackItem[] {
-    return (this.db.prepare(`SELECT ${feedbackColumns} FROM feedback
+    return (this.db.prepare(`SELECT ${feedbackListColumns} FROM feedback
       ORDER BY created_at DESC, rowid DESC`).all() as FeedbackRow[]).map(toFeedback)
   }
 

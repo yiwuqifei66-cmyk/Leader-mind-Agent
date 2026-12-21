@@ -43,8 +43,8 @@ test('shared workbench routes receive committed imports and enforce Wiki reviewe
   } }
   try {
     const auth = new AccountAuth(db, '', 'member')
-    const teacher = await auth.register('teacher_flow', 'ExamplePwd123', false, undefined, undefined)
-    const member = await auth.register('member_flow', 'ExamplePwd987', false, undefined, undefined)
+    const teacher = await auth.register('teacher_flow', 'Training ExamplePwd123', false, undefined, undefined)
+    const member = await auth.register('member_flow', 'Training ExamplePwd987', false, undefined, undefined)
     const cookies = { [accountCookie]: teacher.token }
     const other = { [accountCookie]: member.token }
     await client.connect()
@@ -116,8 +116,8 @@ test('shared draft endpoints preserve source keys, require the reviewer and reje
   let app: Awaited<ReturnType<typeof createConfiguredApp>> | undefined
   try {
     const auth = new AccountAuth(db, '', 'member')
-    const reviewer = await auth.register('review_manual', 'ExamplePwd123', false, undefined, undefined)
-    const member = await auth.register('ordinary_user', 'ExamplePwd987', false, undefined, undefined)
+    const reviewer = await auth.register('review_manual', 'Training ExamplePwd123', false, undefined, undefined)
+    const member = await auth.register('ordinary_user', 'Training ExamplePwd987', false, undefined, undefined)
     const cookies = { [accountCookie]: reviewer.token }
     const other = { [accountCookie]: member.token }
     new KnowledgeStore(db).importMarkdown(policy())

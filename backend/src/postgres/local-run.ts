@@ -1,3 +1,4 @@
+import { quoteGuidance, quoteRequest } from '../agent/wiki-quote.js'
 import { runProgress } from './run-progress.js'
 import { sanitizeWebUrl, type WebSearchProvider } from '../web-search.js'
 import { prepareContext } from '../agent/context.js'
@@ -65,17 +66,24 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
     cancellation?.throwIfAborted()
     const { modelId } = await workbench.ownedRun(owner, job.runId)
     const model = models.resolve(modelId ?? "local-rules").client
+    if (!model) input.webSearch = false
     const prior = input.history.at(-1)?.answer?.title
-    const followUp = /^(线上|线下)课程报价$/u.test(prior ?? '') &&
-      /^(?:那|那么|换成|改成)?(?:线上|线下|优惠价?|价格|原价|学费)(?:班|课|课程)?(?:呢|怎么样|是多少|多少钱|怎么算)?[？?。！!]*$/u.test(input.question)
-    const direct = /线上|线下/u.test(input.question) && /多少钱|价格|原价|优惠价|学费|报价/u.test(input.question)
-      && !(/分期|特批|连报|退|转课|减免|叠加|延期|例外|活动|过期|能否|能不能|还可以|还能|话术|回复|家长|怎么说|[0-9]/u.test(input.question)
-        || (/线上/u.test(input.question) && /线下/u.test(input.question)))
-    if (!input.attachment && !isDraftRequest(input.question) && (direct || followUp)) {
+    const quote = quoteRequest(input.question, prior)
+    if (!input.attachment && !isDraftRequest(input.question) && quote) {
       progress.phase('retrieving')
       progress.phase('verifying_citations')
       await progress.finish()
-      await evidence.answerQuote(owner, job.runId, sequence)
+      if (quote.channel && !quote.exception && wikiEnabled) {
+        try {
+          await evidence.answerQuote(owner, job.runId, sequence)
+          return
+        } catch (error) {
+          if (!(error instanceof RequestError && error.code === 'WIKI_CHANGED')) throw error
+        }
+      }
+      const { referenceIds, ...guidance } = quoteGuidance(!quote.channel && !quote.exception)
+      const answer = { ...guidance, id: randomUUID(), citations: [] }
+      await workbench.complete(owner, job.runId, sequence, answer.id, answer)
       return
     }
     const observed = new Map<string, SearchMatch>()
@@ -87,7 +95,7 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
     }
     let guides: WikiGuide[] = []
     const agent = createAcademicAgent({
-      webSearch,
+      webSearch: model ? webSearch : undefined,
       catalog: (_runId, signal) => {
         signal.throwIfAborted()
         return store.knowledge.catalog(owner)

@@ -387,11 +387,13 @@ export class PostgresPersonalStore {
         const script = await client.query(`UPDATE knowledge_documents SET active=0, withdrawn=1
           WHERE document_id=$1 AND owner_session=$2 AND active=1 AND category='leader_script'`, [id, owner])
         if (!script.rowCount) throw notFound()
+        await client.query('DELETE FROM knowledge_file_history WHERE document_id=$1 AND owner_session=$2', [id, owner])
         await client.query('DELETE FROM knowledge_files WHERE document_id=$1 AND owner_session=$2', [id, owner])
         await rebuildSearchIndexes(client)
         return { ok: true }
       }
-      await client.query('DELETE FROM knowledge_files WHERE document_id = $1 AND owner_session = $2', [id, owner])
+      await client.query('DELETE FROM knowledge_file_history WHERE document_id=$1 AND owner_session=$2', [id, owner])
+      await client.query('DELETE FROM knowledge_files WHERE document_id=$1 AND owner_session=$2', [id, owner])
       await client.query(`DELETE FROM knowledge_passages p USING knowledge_documents d
         WHERE p.document_id = d.document_id AND p.version = d.version AND d.document_id = $1 AND d.owner_session = $2`,
         [id, owner])

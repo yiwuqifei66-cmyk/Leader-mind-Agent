@@ -1,4 +1,4 @@
-import { targetSql } from './profile.js'
+import { profile, targetSql } from './profile.js'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { RequestError } from '../contracts.js'
@@ -13,7 +13,7 @@ type Attempt = {
 
 export async function retryFailed(pool: Pool, schema: string, owner: string, runId: string): Promise<SubmitResult> {
   validateSchemaName(schema)
-  if (process.env.NODE_ENV === 'production') throw new Error('Rehearsal only')
+  if (process.env.NODE_ENV === 'production' && !profile.production) throw new Error('Rehearsal only')
   const client = await pool.connect()
   let discard = false
   try {

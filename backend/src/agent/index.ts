@@ -18,7 +18,7 @@ import type { EvidenceRanker, Search, SearchMatch } from './retrieval.js'
 import { classifyRoute, hasFixedBusinessPath } from './router.js'
 import type { WikiContext } from '../wiki-query.js'
 import type { AgentContext } from './context.js'
-import { courseQuote } from './wiki-quote.js'
+import { courseQuote, quoteGuidance, quoteRequest } from './wiki-quote.js'
 import { priceDraftTopic, safePriceDraft } from './wiki-draft.js'
 import { guardPolicyClaims, refundFallback } from './policy-guard.js'
 
@@ -43,6 +43,14 @@ export function createAcademicAgent(options: {
       const observed = attachment ? await readAttachment(attachment, input.question, options.model, signal, previous) : undefined
       let context = prepareContext(input, observed)
       const knowledgeLoopEnabled = Boolean(options.model && (options.catalog || options.readDocument))
+      const last = input.history.at(-1)?.answer
+      const previousQuote = last?.citations.some(hit => hit.documentId === 'team-edu-v1-course-pricing') ? last.title : undefined
+      const request = !attachment && context.intent === 'method' && !isDraftRequest(input.question)
+        ? quoteRequest(input.question, previousQuote) : undefined
+      if (request?.channel && !request.exception) {
+        context = { ...context, topicQuestion: request.channel + '课程价格是多少？',
+          format: request.channel === '线上' ? 'online' : 'offline' }
+      }
       const guide = context.continuation ? undefined : businessEvidenceGuide(context)
       const askAppointmentChange = context.intent !== 'actual_record' && context.appointmentChange?.action === 'clarify'
       const hasChecklistTopic = Boolean(checklistTopic(context.question, input.history))
@@ -74,7 +82,12 @@ export function createAcademicAgent(options: {
       const activeWiki = wiki && (wiki.guides.length > 0 || wiki.passages.length > 0 || priceTopic) ? wiki : undefined
       const quote = !priceTopic && route !== 'draft' && !isDraftRequest(input.question)
         ? courseQuote(context, activeWiki) : undefined
-      if (quote) {
+      const priorMatches = !request?.followUp || last?.citations.some(hit => activeWiki?.passages.some(source =>
+        source.documentId === 'team-edu-v1-course-pricing' && source.documentId === hit.documentId &&
+        source.version === hit.version && source.passageId === hit.passageId))
+      if (request && !priceTopic && !fileCatalog && (!quote || !priorMatches || request.exception || !request.channel)) {
+        answer = quoteGuidance(!request.channel && !request.exception)
+      } else if (quote) {
         answer = quote
         for (const passage of activeWiki!.passages) observedSources.set(passage.referenceId, passage)
       } else if (fileCatalog) {

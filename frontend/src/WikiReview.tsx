@@ -1,3 +1,4 @@
+import { navigateReview, reviewLeave, reviewTarget } from './reviewNavigation'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { BookOpenCheck, ChevronDown, FileText, RefreshCw, Search, Plus } from 'lucide-react'
 import { personalInputClass } from './PersonalWorkspace'
@@ -11,6 +12,7 @@ import {
 import { WikiCatalogPanel } from './WikiCatalogPanel'
 import { WikiGapPanel } from './WikiGapPanel'
 import { WikiSourceReader } from './WikiSourceReader'
+import { isNumberedPolicy, policyMarkerIssue } from '../../backend/src/policy-markers'
 import { traceProblem, type Trace } from './wikiTrace'
 import { WikiScenarioCreator } from './WikiScenarioCreator'
 import { post, request } from './workbenchApi'
@@ -21,6 +23,7 @@ type Published = Page & { version: number; stale: boolean }
 type Draft = { id: string; revision: number; baseVersion: number; page: Page }
 type Suggestion = Pick<Page, 'body' | 'aliases' | 'links'> & { issues: string[] }
 type Review = {
+  capabilities?: { canScan: boolean; autoReviewEnabled: boolean; canRetry: boolean }
   drafts: Draft[]
   pages: Published[]
   issues: { id?: number; pageId: string; message: string }[]
@@ -185,7 +188,10 @@ function History({
   </div>
 }
 
-function Editor({ draft, review, reload, sourceRefresh }: { sourceRefresh: number; draft: Draft; review: Review; reload: () => void }) {
+function Editor({ draft, review, reload, sourceRefresh, visible, onEdit, conflicted }: {
+  sourceRefresh: number; draft: Draft; review: Review; reload: () => void; visible: boolean
+  conflicted: boolean; onEdit: (draft?: Draft) => void
+}) {
   const task = usePersonalTask()
   const base = '/api/wiki/drafts/' + draft.id
   const evidence = usePersonalResource(useCallback(signal => request<{ sources: Evidence[]; trace: Trace; revision: number }>(base + '/sources', { signal }), [base, sourceRefresh]))
@@ -201,14 +207,18 @@ function Editor({ draft, review, reload, sourceRefresh }: { sourceRefresh: numbe
     if (reading.current) reading.current.scrollTop = advice.current?.offsetTop ?? 0
   }, [suggestion, editing])
   const saved = draft.page
+  const [meaningChecked, setMeaningChecked] = useState(false)
+  const numbered = isNumberedPolicy(saved)
+  const markerIssue = policyMarkerIssue({ ...saved, body }, numbered)
+  useEffect(() => setMeaningChecked(false), [draft.id, draft.revision, evidence.data, body])
   const previous = review.pages.find(page => page.id === saved.id)
   const linkedTask = review.maintenance?.tasks.find(item => item.draftId === draft.id)
   const dirty = title !== saved.title || body !== saved.body || aliases !== saved.aliases.join('、') || links !== saved.links.join('、')
   const revision = { revision: draft.revision }
   const stale = evidence.data?.sources.some(source => source.stale)
-  const outdated = evidence.data && evidence.data.revision !== draft.revision
+  const outdated = conflicted || (evidence.data && evidence.data.revision !== draft.revision)
   const trace = outdated ? undefined : evidence.data?.trace
-  const blocked = stale || evidence.error || traceProblem(trace, saved.sources.length) || !saved.sources.length ||
+  const blocked = !visible || outdated || evidence.loading || stale || evidence.error || traceProblem(trace, saved.sources.length) || !saved.sources.length ||
     evidence.data?.sources.length !== saved.sources.length ||
     (saved.kind === 'policy' && evidence.data?.sources.some(s => s.status !== 'reviewed'))
   const issues = [...new Set([
@@ -216,12 +226,61 @@ function Editor({ draft, review, reload, sourceRefresh }: { sourceRefresh: numbe
     ...(review.autoReview?.exceptions.filter(item => item.pageId === saved.id).map(item => item.question) ?? []),
     ...(linkedTask?.conflicts ?? []),
   ])]
+  const [leaving, setLeaving] = useState<() => void>()
+  const cannotSave = stale || outdated || !!markerIssue || !title.trim() || !body.trim()
+  useEffect(() => {
+    if (!dirty && !task.pending) return
+    onEdit(draft)
+    function protect(event: Event) {
+      event.preventDefault()
+      if (!task.pending) setLeaving(() => (event as CustomEvent<() => void>).detail)
+    }
+    function beforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener(reviewLeave, protect)
+    window.addEventListener('beforeunload', beforeUnload)
+    return () => {
+      window.removeEventListener(reviewLeave, protect)
+      window.removeEventListener('beforeunload', beforeUnload)
+      onEdit(undefined)
+    }
+  }, [dirty, draft.id, draft.revision, onEdit, task.pending])
+  function discard() {
+    setTitle(saved.title)
+    setBody(saved.body)
+    setAliases(saved.aliases.join('、'))
+    setLinks(saved.links.join('、'))
+    setLeaving(undefined)
+    onEdit(undefined)
+  }
+  function save(then?: () => void) {
+    if (cannotSave || task.pending) return
+    void task.run(async () => {
+      await request(base, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...revision, title, body, aliases: split(aliases), links: split(links) }) })
+      discard()
+      reload()
+      then?.()
+    })
+  }
   function decide(action: 'approve' | 'reject') {
-    const label = action === 'approve' ? '发布后，老师提问时可以使用此页。确认发布？' : '确认驳回当前草稿？'
-    if (window.confirm(label)) void task.run(async () => { await post(base + '/' + action, revision); reload() })
+    if (dirty || !visible || outdated || task.pending) return
+    const label = `确认${action === 'approve' ? '发布' : '驳回'}《${saved.title}》修订 ${draft.revision}（${saved.id}）？`
+    if (window.confirm(label)) void task.run(async () => {
+      await post(base + '/' + action, action === 'approve' && numbered ? { ...revision, meaningChecked } : revision)
+      reload()
+    })
   }
 
   return <fieldset disabled={task.pending} className="m-0 grid min-w-0 gap-3 border-0 p-0">
+    {leaving && <section role="alertdialog" aria-label="未保存的草稿" className={panel}>
+      <p>《{title}》有未保存的修改。</p>
+      <button className={primary} disabled={cannotSave} onClick={() => save(leaving)}>保存并切换</button>
+      <button className={secondary} onClick={() => { discard(); leaving() }}>放弃并切换</button>
+      <button className={secondary} onClick={() => setLeaving(undefined)}>留在此页</button>
+    </section>}
     <div className="wiki-columns">
       <WikiSourceReader {...evidence} trace={trace} />
       <section className="wiki-pane">
@@ -255,103 +314,136 @@ function Editor({ draft, review, reload, sourceRefresh }: { sourceRefresh: numbe
         </div>
       </section>
     </div>
-    {outdated ? <p role="alert">草稿版本已更新，请刷新后核对。</p> :
+    {outdated ? <p role="alert">草稿已更新或被处理。本地编辑已保留，请复制核对后再放弃修改。</p> :
       !evidence.loading && blocked && <p className="wiki-note">原文尚未核实，已暂停发布。</p>}
+    {markerIssue && <p className="wiki-note" role="alert">{markerIssue}</p>}
+    {numbered && !blocked && !outdated && !markerIssue && <label className="flex items-start gap-2">
+      <input type="checkbox" checked={meaningChecked} disabled={dirty} onChange={event => setMeaningChecked(event.target.checked)} />
+      <span>来源可定位。我已逐条核对正文含义、金额、时限、适用条件与例外，确认与原文一致。</span>
+    </label>}
     {task.error && <span role="alert">{task.error}</span>}
     <div className="wiki-decisions flex flex-wrap gap-2">
-      <button className={secondary} onClick={() => decide('reject')}>驳回</button>
+      <button className={secondary} disabled={!visible || dirty || outdated} onClick={() => decide('reject')}>驳回</button>
       {review.modelAvailable && <button className={secondary} disabled={dirty || Boolean(blocked)}
         onClick={() => void task.run(async () => { setSuggestion(await post<Suggestion>(base + '/suggest', revision)) })}>
         获取修改建议
       </button>}
-      {dirty && <button className={primary} disabled={stale || outdated || !title.trim() || !body.trim()} onClick={() => void task.run(async () => {
-        await request(base, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...revision, title, body, aliases: split(aliases), links: split(links) }) })
-        reload()
-      })}>保存草稿</button>}
-      <button className={primary} disabled={dirty || Boolean(blocked)} onClick={() => decide('approve')}>确认发布</button>
+      {dirty && <>
+        <button className={primary} disabled={cannotSave} onClick={() => save()}>保存草稿</button>
+        <button className={secondary} onClick={() => {
+          if (window.confirm(`放弃《${title}》的本地修改并重新读取？`)) { discard(); reload() }
+        }}>放弃修改</button>
+      </>}
+      <button className={primary} disabled={dirty || Boolean(blocked) || !!markerIssue || (numbered && !meaningChecked)} onClick={() => decide('approve')}>确认发布</button>
       {dirty && <span className={muted}>有未保存的修改</span>}
     </div>
   </fieldset>
 }
 
-function ReviewBoard() {
+function ReviewBoard({ onPendingCount }: { onPendingCount?: (count: number) => void }) {
   const task = usePersonalTask()
   const loadReview = useCallback((signal: AbortSignal) => request<Review>('/api/wiki', { signal }), [])
   const shouldPoll = useCallback((value: Review) =>
     Boolean(value.autoReview?.running || (value.maintenance && (value.maintenance.running || value.maintenance.counts.pending > 0))), [])
   const { data, reload, error } = usePersonalResource(loadReview, shouldPoll)
   const [sourceRefresh, setSourceRefresh] = useState(0)
+  const [editingDraft, setEditingDraft] = useState<Draft>()
   const [selected, setSelected] = useState('')
   const [queue, setQueue] = useState<'published' | 'drafts'>()
   const [query, setQuery] = useState('')
   const [creating, setCreating] = useState(false)
   const [history, setHistory] = useState('')
   const [summary, setSummary] = useState('')
+  useEffect(() => {
+    if (!data || !onPendingCount) return
+    const ids = new Set([...data.drafts.map(d => d.page.id), ...data.pages.map(p => p.id)])
+    const checks = data.autoReview?.exceptions.filter(item => ids.has(item.pageId)).length ?? 0
+    onPendingCount(data.drafts.length + checks)
+  }, [data, onPendingCount])
   if (!data) return error
     ? <div role="alert" className="p-3">{error} <button className={secondary} onClick={reload}>重新加载</button></div>
     : <p role="status" className="p-3">正在读取知识库…</p>
-  const published = queue === 'published' || (queue === undefined && !data.drafts.length && data.pages.length > 0)
+  const published = !editingDraft && (queue === 'published' || (queue === undefined && !data.drafts.length && data.pages.length > 0))
   const items = published ? data.pages : data.drafts.map(item => item.page)
   const keyword = query.trim().toLowerCase()
   const matches = items.filter(item =>
     [item.title, item.id, kinds[item.kind], ...item.aliases].some(value => value.toLowerCase().includes(keyword)))
-  const page = items.find(p => p.id === selected) ?? items[0]
+  const target = reviewTarget(items, matches, selected, editingDraft?.page.id)
+  const page = editingDraft?.page ?? target.page
   const current = data.pages.find(p => p.id === page?.id)
-  const draft = data.drafts.find(d => d.page.id === page?.id)
+  const currentDraft = data.drafts.find(d => d.page.id === page?.id)
+  const draft = editingDraft ?? currentDraft
+  const conflicted = !!editingDraft && (currentDraft?.id !== editingDraft.id || currentDraft.revision !== editingDraft.revision)
   const pendingDraftIds = new Set(data.drafts.map(d => d.id))
   const pageIds = new Set([...data.drafts.map(d => d.page.id), ...data.pages.map(p => p.id)])
   const pageChecks = data.autoReview?.exceptions.filter(item => pageIds.has(item.pageId)) ?? []
   const sourceChecks = data.autoReview?.exceptions.filter(item => !pageIds.has(item.pageId)) ?? []
   function openQueue(next: 'published' | 'drafts', id = selected) {
-    setCreating(false)
-    setQuery('')
-    setQueue(next)
-    setSelected(id)
+    navigateReview(() => {
+      setCreating(false)
+      setQuery('')
+      setQueue(next)
+      setSelected(id)
+    })
   }
   function openDraft(id: string) {
     openQueue('drafts', id)
   }
   function update(action: 'withdraw' | 'revise') {
-    if (!current || (action === 'withdraw' && !window.confirm('撤回后立即停止用于问答。确认撤回？'))) return
+    if (!current || (action === 'withdraw' && !window.confirm(`撤回《${current.title}》第 ${current.version} 版（${current.id}）后立即停止用于问答。确认撤回？`))) return
     void task.run(async () => {
       await post('/api/wiki/pages/' + current.id + '/' + action, { version: current.version })
       if (action === 'revise') openDraft(current.id)
       reload()
     })
   }
-  const directory = page ? <nav aria-label="选择知识页" className="wiki-directory">
+  const directory = <nav aria-label="选择知识页" className="wiki-directory">
     <label>
       <Search size={15} aria-hidden />
       <input type="search" aria-label="筛选知识页" placeholder="搜索标题、别名或编号"
         value={query} onChange={event => setQuery(event.target.value)} />
     </label>
-    {keyword && !matches.includes(page) && <p className={muted}>当前打开的页面不在筛选结果中。</p>}
+    {keyword && page && !target.visible && <p className={muted}>当前打开的页面不在筛选结果中。</p>}
     <div className="wiki-list">
-      {matches.map(item => <button key={item.id} aria-current={item.id === page.id ? 'page' : undefined}
-        onClick={() => setSelected(item.id)}>
+      {matches.map(item => <button key={item.id} aria-current={item.id === page?.id ? 'page' : undefined}
+        onClick={() => navigateReview(() => setSelected(item.id))}>
         <FileText size={15} aria-hidden />
         <span>{item.title}<small>{kinds[item.kind]}</small></span>
       </button>)}
       {!matches.length && <p className={muted}>没有匹配的知识页。</p>}
     </div>
-  </nav> : null
+  </nav>
   return <div className="wiki-board">
     <div className="wiki-toolbar">
       <div className="wiki-queues" role="group" aria-label="审核队列">
         <button aria-pressed={!creating && !published} onClick={() => openQueue('drafts')}>待审核 <span>{data.drafts.length}</span></button>
         <button aria-pressed={!creating && published} onClick={() => openQueue('published')}>已发布 <span>{data.pages.length}</span></button>
       </div>
-      <button className={primary} aria-pressed={creating} disabled={task.pending} onClick={() => setCreating(value => !value)}>
+      <button className={primary} aria-pressed={creating} disabled={task.pending} onClick={() => navigateReview(() => setCreating(value => !value))}>
         <Plus size={16} aria-hidden />从原文创建场景
       </button>
-      {!data.autoReview && <button className={secondary} disabled={task.pending} onClick={() => void task.run(async () => {
+      {data.autoReview && !data.capabilities?.autoReviewEnabled && <span>自动审核已关闭，可手动扫描。</span>}
+      {data.capabilities?.canScan && !data.capabilities.autoReviewEnabled && <button className={secondary} disabled={task.pending} onClick={() => void task.run(async () => {
         const result = await post<{ documents: number; passages: number; created: number }>('/api/wiki/scan')
         setSummary('扫描了 ' + result.documents + ' 份共享资料，共 ' + result.passages + ' 段，新增 ' + result.created + ' 份草稿。')
         reload()
       })}>扫描共享资料</button>}
       <button className={secondary} onClick={() => { reload(); setSourceRefresh(n => n + 1) }}><RefreshCw size={14} aria-hidden />刷新</button>
     </div>
+    {data.autoReview && (data.autoReview.failure || pageChecks.length > 0) && (
+      <div className="wiki-auto-banner" role="status">
+        <div>
+          <strong>自动审核提醒</strong>
+          {data.autoReview.failure
+            ? ` · ${data.autoReview.failure}`
+            : ` · 有 ${pageChecks.length} 个页面需要人工核实后才能自动发布（已自动发布 ${data.autoReview.published} 页）。`}
+        </div>
+        {data.capabilities?.canRetry && <button className={secondary} disabled={task.pending || data.autoReview.running} onClick={() => void task.run(async () => {
+          await post('/api/wiki/auto-review/retry', {})
+          reload()
+        })}>重新核对异常项</button>}
+      </div>
+    )}
     <details className="wiki-admin"><summary>资料维护与操作记录</summary><div className="wiki-tools">
       {data.autoReview && <details open={Boolean(data.autoReview.failure || pageChecks.length || sourceChecks.length)}>
         <summary>自动审核{data.autoReview.running ? '进行中' : ''} · 已自动发布 {data.autoReview.published} 页 · 待核 {pageChecks.length + sourceChecks.length} 项</summary>
@@ -377,10 +469,10 @@ function ReviewBoard() {
               {sourceChecks.map(item => <p key={item.pageId} className={muted}><strong>{item.title}</strong>　{item.question}</p>)}
             </div>
           </details>}
-          <button className={secondary} disabled={task.pending || data.autoReview.running} onClick={() => void task.run(async () => {
+          {data.capabilities?.canRetry && <button className={secondary} disabled={task.pending || data.autoReview.running} onClick={() => void task.run(async () => {
             await post('/api/wiki/auto-review/retry', {})
             reload()
-          })}>重新核对异常项</button>
+          })}>重新核对异常项</button>}
         </div>
       </details>}
       {data.maintenance && <WikiMaintenancePanel
@@ -426,11 +518,13 @@ function ReviewBoard() {
     />}
     {summary && <p role="status" className={muted}>{summary}</p>}
     {(task.error || error) && <span role="alert">{task.error || error}</span>}
-    {!creating && !page && <p className={muted}>{published ? '还没有已发布的页面。' : '暂无待审草稿。扫描只创建草稿，不会自动发布。'}</p>}
+    {!creating && !page && directory}
+    {!creating && !page && !keyword && <p className={muted}>{published ? '还没有已发布的页面。' : '暂无待审草稿。扫描只创建草稿，不会自动发布。'}</p>}
     {!creating && page && !published && draft && <div className="wiki-review-layout">
       {directory}
       <div className="wiki-detail">
-        <Editor key={draft.id + ':' + draft.revision} draft={draft} sourceRefresh={sourceRefresh} review={data} reload={reload} />
+        <Editor key={draft.id + ':' + draft.revision} draft={draft}
+          conflicted={conflicted} visible={target.visible} onEdit={setEditingDraft} sourceRefresh={sourceRefresh} review={data} reload={reload} />
       </div>
     </div>}
     {!creating && page && published && current && <PublishedReader
@@ -460,14 +554,23 @@ function ReviewBoard() {
   </div>
 }
 
-export function WikiReview() {
+export function WikiReview({ standalone = false, onPendingCount }: { standalone?: boolean; onPendingCount?: (count: number) => void } = {}) {
   const access = usePersonalResource(useCallback(signal => request<{ canReview: boolean }>('/api/wiki/access', { signal }), []))
-  const [open, setOpen] = useState(false)
-  if (!access.data?.canReview) return null
+  const [open, setOpen] = useState(standalone)
+  if (!access.data?.canReview) return standalone ? (
+    <div className="wiki-review p-5 text-sm text-[var(--subtle)]">
+      {access.loading ? '正在核验审核权限…' : '当前账号未开通知识审核权限。'}
+    </div>
+  ) : null
+  if (standalone) {
+    return <div className="wiki-review wiki-review-standalone">
+      <ReviewBoard onPendingCount={onPendingCount} />
+    </div>
+  }
   return <div className="wiki-review">
-    <button className="wiki-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <button className="wiki-toggle" aria-expanded={open} onClick={() => navigateReview(() => setOpen(!open))}>
       <BookOpenCheck size={16} aria-hidden />知识页审核<ChevronDown size={16} aria-hidden />
     </button>
-    {open && <ReviewBoard />}
+    {open && <ReviewBoard onPendingCount={onPendingCount} />}
   </div>
 }

@@ -1,4 +1,4 @@
-import { verifiedWikiVersions } from './trace-check.js';
+import { liveSources, verifiedWikiVersions } from './trace-check.js';
 import { createHash } from 'node:crypto';
 import type { Client, PoolClient } from 'pg';
 import {
@@ -425,9 +425,9 @@ export async function searchKnowledge(
       FETCH_PAGE_SIZE,
       offset,
     ]);
-    for (const row of page.rows) {
-      if (!isUsableKnowledgePassage(row.text)) continue;
-      results.push(toKnowledgePassage(row));
+    const hits = page.rows.filter(row => isUsableKnowledgePassage(row.text)).map(toKnowledgePassage);
+    for (const hit of await liveSources(client, hits, row => row)) {
+      results.push(hit);
       if (results.length >= MAX_RESULTS) break;
     }
     if (page.rows.length < FETCH_PAGE_SIZE) break;

@@ -278,3 +278,35 @@ test('result validation requires structured file metadata and forbids files on c
   assert.throws(() => validateResult({ ...result, files: {} as AgentResult['files'] }), /Invalid downloadable files/u)
   assert.throws(() => validateResult({ ...result, files: [{ ...result.files![0], downloadUrl: '/untrusted' }] }), /Invalid downloadable files/u)
 })
+
+test('K03 周一换周二后目录、文件卡和默认下载均停止返回旧原件', async t => {
+  const { app, db, knowledge, files } = setup(t)
+  const id = 'training-example'
+  const headers = await register(app, 'files.leader')
+  new AccountAuth(db).setRole('files.leader', 'leader')
+  const ask = await conversation(app, headers)
+  const upload = (expectedVersion: string, day: string) => app.inject({
+    method: 'POST', url: `${documents}/${id}/file?${new URLSearchParams({ expectedVersion, fileName: day + '.txt' })}`,
+    headers: { ...headers, 'content-type': 'application/octet-stream' }, payload: Buffer.from(day + '办理资料交接。'),
+  })
+  const get = () => app.inject({ url: download(id), headers })
+  const detail = async () => (await app.inject({ url: documents + '/' + id, headers })).json()
+  const card = async () => (await ask('把《星桥试听协议》文件发我')).files?.[0]
+  knowledge.importMarkdown(markdown(id, '星桥试听协议') + '周一办理。')
+  assert.equal((await upload('1', '周一')).statusCode, 200)
+  assert.equal((await card())?.fileName, '周一.txt')
+  knowledge.importMarkdown(markdown(id, '星桥试听协议', 2) + '周二办理。')
+  assert.equal((await upload('1', '周一')).statusCode, 409)
+  assert.equal((await detail()).attachedFile, undefined)
+  assert.equal((await card())?.source, 'markdown')
+  assert.match((await get()).body, /周二办理/)
+  assert.equal((await upload('2', '周二')).statusCode, 200)
+  assert.equal((await detail()).attachedFile.fileName, '周二.txt')
+  assert.equal((await card())?.fileName, '周二.txt')
+  assert.equal((await get()).body, '周二办理资料交接。')
+  assert.equal(db.prepare('SELECT file_name FROM knowledge_file_history').get()?.file_name, '周一.txt')
+  db.exec("UPDATE knowledge_documents SET markdown=markdown||'更新' WHERE active=1")
+  assert.equal(files.meta(id), undefined)
+  db.exec('UPDATE knowledge_files SET body_digest=NULL,body_version=NULL')
+  assert.equal(files.get(id), undefined)
+})

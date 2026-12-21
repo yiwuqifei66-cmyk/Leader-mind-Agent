@@ -65,9 +65,9 @@ test(
       const auth = new AccountAuth(source, '', 'member');
 
       const userOneName = 'pilot_a_' + randomUUID().slice(0, 8);
-      const userOnePass = 'PilotPass12!';
+      const userOnePass = 'Training PilotPass12!';
       const userTwoName = 'pilot_b_' + randomUUID().slice(0, 8);
-      const userTwoPass = 'SecondPw123!';
+      const userTwoPass = 'Training SecondPw123!';
 
       const reg1 = await auth.register(userOneName, userOnePass, false, undefined, undefined);
       const reg2 = await auth.register(userTwoName, userTwoPass, false, undefined, undefined);

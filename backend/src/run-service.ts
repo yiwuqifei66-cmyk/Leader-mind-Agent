@@ -74,7 +74,7 @@ export class RunService {
       },
       fileCatalog: fileCatalog && ((runId) => fileCatalog(this.store.runOwner(runId, true).owner)),
       model: client, chunkDelay: options.chunkDelay, rankEvidence: options.rankEvidence,
-      webSearch: this.webSearch,
+      webSearch: id === 'local-rules' ? undefined : this.webSearch,
       wikiLookup: wiki && ((runId, context) => {
         const data = wiki(context)
         return { ...data, passages: this.registerReferences(runId, data.passages) }
@@ -168,6 +168,9 @@ export class RunService {
       const passage = this.knowledge.preview(cite.documentId, cite.version, cite.passageId, owner)
       return passage ? [this.citationDownload(owner, { ...cite, category: passage.category ?? 'policy' })] : []
     })
+    if (citations.length !== answer.citations.length) {
+      answer.notices = ['原引用已失效或不可用，请重新核实。', ...(answer.notices ?? [])]
+    }
     const current = usedMemories?.filter((item) => this.memory.stillCurrent(owner, item))
     const downloads = this.visibleFiles(owner, files, citations)
     return { ...run, answer: { ...answer, citations, ...(downloads.length ? { files: downloads } : {}),
@@ -243,6 +246,7 @@ export class RunService {
         removeAbortListener = () => signal.removeEventListener('abort', onAbort)
       })
       const { modelId, ...input } = this.store.agentInput(id)
+      if (modelId === 'local-rules') input.webSearch = false
       const timeoutMs = input.webSearch && Boolean(this.webSearch) ? 60_000 : 45_000
       timeout = setTimeout(() => controller.abort(new RequestError(504, 'AGENT_TIMEOUT', '回复超时，请重试。')), timeoutMs)
       const { owner, temporary } = this.store.runOwner(id)
@@ -306,7 +310,7 @@ export class RunService {
         const reference = this.store.reference(id, referenceId)
         if (!reference) continue
         const passage = this.knowledge.preview(reference.documentId, reference.version, reference.passageId, owner)
-        if (!passage) continue
+        if (!passage) throw new RequestError(502, 'UNVERIFIED_ANSWER', '原文已变化或撤回，请重新核实依据。')
         const { documentId, version, passageId, title, section, status } = passage
         const highlights = [...new Set((excerpts ?? []).filter(({ referenceId: id, quote }) => id === referenceId
           && typeof quote === 'string' && quote.trim() && passage.text.includes(quote)).map(({ quote }) => quote))]

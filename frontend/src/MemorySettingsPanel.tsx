@@ -33,6 +33,7 @@ export function MemorySettingsPanel({ onStartTemporary }: { onStartTemporary: ()
           </label>
         </>
       )}
+      <p>临时对话不读写个人记忆。消息和附件会保留在历史记录中，可手动删除。已提交的反馈单独保存。</p>
       <button type="button" className="button-secondary personal-action" disabled={!value} onClick={onStartTemporary}>开始临时对话</button>
     </fieldset>
   )

@@ -28,8 +28,8 @@ test('PG documents enforce account visibility, current versions, download owners
     let app: Awaited<ReturnType<typeof createPostgresPilot>> | undefined
     try {
       const auth = new AccountAuth(db, '', 'member')
-      const teacher = await auth.register('pg_documents', 'DemoPass123!', false, undefined, undefined)
-      const leader = await auth.register('pg_manager', 'DemoPass456!', false, undefined, undefined)
+      const teacher = await auth.register('pg_documents', 'Training DemoPass123!', false, undefined, undefined)
+      const leader = await auth.register('pg_manager', 'Training DemoPass456!', false, undefined, undefined)
       auth.setRole(leader.user.username, 'leader')
       const owner = auth.current(teacher.token)!.ownerId
       const knowledge = new KnowledgeStore(db)
@@ -47,7 +47,11 @@ test('PG documents enforce account visibility, current versions, download owners
       ].join('\n'))
       new CanonicalKnowledgeStore(db).linkRetrieval('handbook-source', 'pg-handbook', 'quartz')
       files.put('shared-0', null, 'public.txt', Buffer.from('public original'))
-      files.put('shared-1', owner, 'private.txt', Buffer.from('private original'))
+      assert.throws(() => files.put('shared-1', owner, 'private.txt', Buffer.from('private original')),
+        { code: 'FILE_VERSION_CHANGED' })
+      // Simulate a pre-migration file with incorrect ownership. Current readers must ignore it.
+      db.prepare(`INSERT INTO knowledge_files (document_id,owner_session,file_name,media_type,size,bytes,updated_at)
+        VALUES ('shared-1',?,'private.txt','text/plain',16,?,'')`).run(owner, Buffer.from('private original'))
       await client.connect()
       await migrateSqliteToPostgres(db, client, schema, { apply: true, withSearch: true })
       owned = true

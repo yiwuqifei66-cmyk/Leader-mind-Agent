@@ -1,3 +1,4 @@
+import { currentFiles } from './file-bindings.js'
 import { DatabaseSync } from 'node:sqlite'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
@@ -9,7 +10,7 @@ type Account = { user: { role: string }; ownerId: string }
 
 async function fileMetadata(client: PoolClient, ids: string[]) {
   const { rows } = await client.query(`SELECT document_id, file_name AS "fileName", media_type AS "mediaType",
-    size::int AS size, updated_at AS "updatedAt" FROM knowledge_files
+    size::int AS size, updated_at AS "updatedAt" FROM ${currentFiles} bound_files
     WHERE owner_session IS NULL AND document_id = ANY($1::text[])`, [ids])
   return new Map(rows.map(({ document_id, ...file }) => [document_id, file]))
 }

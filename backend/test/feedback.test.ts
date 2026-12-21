@@ -136,7 +136,7 @@ test('lists both feedback sources and retains entries after deleting their conve
   assert.equal(all[0]?.answerId, source.answerId)
 
   assert.equal((await app.inject({ method: 'DELETE', url: `/api/conversations/${source.conversationId}`, headers })).statusCode, 200)
-  assert.deepEqual(await ownFeedback(app, headers), all)
+  assert.deepEqual(await ownFeedback(app, headers), all.map(entry => ({ ...entry, sourceDeleted: true })))
   assert.equal((await oldRoute('旧答复已删除')).statusCode, 404)
   assert.equal((await createFeedback(app, headers, { content: '已删除来源', ...source })).statusCode, 404)
 })
@@ -229,5 +229,5 @@ test('migrates old feedback once, backfills ownership and links, and keeps rows 
   assert.equal(updated?.createdAt, updatedAt)
   assert.equal(updated?.content, '更新旧纠错')
   migrated.deleteConversation(ownerId, source.conversationId)
-  assert.deepEqual(migrated.listFeedback(ownerId), [updated])
+  assert.deepEqual(migrated.listFeedback(ownerId), [{ ...updated, sourceDeleted: true }])
 })

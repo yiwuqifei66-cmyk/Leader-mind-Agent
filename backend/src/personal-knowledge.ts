@@ -51,7 +51,7 @@ export class PersonalKnowledge {
     `).all(owner) as Omit<Upload, 'owner' | 'bytes'>[]
     const published = (this.db.prepare(`
       ${publishedDocuments} GROUP BY d.document_id, d.version ORDER BY d.category = 'leader_script', d.title
-    `).all(owner) as PublishedDocument[]).map(describePublished)
+    `).all(owner) as PublishedDocument[]).filter(row => this.knowledge.isCurrent(row.id, row.version)).map(describePublished)
     return [...personal.map(describe), ...published]
   }
 
@@ -62,7 +62,7 @@ export class PersonalKnowledge {
       GROUP BY d.document_id, d.version ORDER BY d.category = 'leader_script', d.title LIMIT 1`)
       .get(owner, id) as PublishedDocument | undefined
     const document = upload ? describe(upload) : published && describePublished(published)
-    if (!document) throw notFound()
+    if (!document || (published && !this.knowledge.isCurrent(id, published.version))) throw notFound()
     if (document.status !== 'ready') return { ...document, passages: [] }
     const passages = this.db.prepare(`
       SELECT passage_id AS passageId FROM knowledge_passages WHERE document_id = ? AND version = ? ORDER BY row_id

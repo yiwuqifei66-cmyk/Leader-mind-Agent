@@ -18,6 +18,7 @@ export const APPROVED_TABLES: ReadonlySet<string> = new Set([
   'knowledge_canonical_links',
   'knowledge_change_events',
   'knowledge_documents',
+  'knowledge_file_history',
   'knowledge_files',
   'knowledge_passages',
   'leader_script_drafts',
@@ -55,6 +56,8 @@ export const APPROVED_TABLES: ReadonlySet<string> = new Set([
   'wiki_pages',
   'wiki_source_assessments',
   'wiki_sources',
+  'workbench_account_events',
+  'workbench_account_grants',
   'workbench_account_sessions',
   'workbench_accounts',
 ]);

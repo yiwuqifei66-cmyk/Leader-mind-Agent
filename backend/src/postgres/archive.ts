@@ -74,6 +74,11 @@ async function image(client: Client, schema: string): Promise<Image> {
     const fields = await client.query<{ column_name: string; type: string; identity: boolean }>(
       `SELECT attname AS column_name, format_type(atttypid,atttypmod) AS type, attidentity<>'' AS identity
        FROM pg_attribute WHERE attrelid=$1::regclass AND attnum>0 AND NOT attisdropped ORDER BY attnum`, [table])
+    // A repaired legacy link table appends rowid. Match the migration's logical
+    // order for its fingerprint. Restore maps the JSON fields by name.
+    if (name === 'wiki_origin_links') {
+      fields.rows.sort((a, b) => Number(b.column_name === 'rowid') - Number(a.column_name === 'rowid'))
+    }
     const ids = fields.rows.filter(row => row.identity)
     if (ids.length !== 1) throw new Error('Expected one identity per migrated table')
     const identity = ids[0]!.column_name

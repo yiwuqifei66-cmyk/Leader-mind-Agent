@@ -1,4 +1,7 @@
-import { targetSql } from './profile.js'
+import { currentFiles, saveBoundFile } from './file-bindings.js'
+import { linkedBinding } from '../knowledge-files.js'
+import { liveSources } from './trace-check.js'
+import { profile, targetSql } from './profile.js'
 import type { AccountSession } from './auth.js'
 import { workspaceTransaction } from './workbench-routes.js'
 import { createHash } from 'node:crypto'
@@ -71,11 +74,12 @@ async function documents(client: PoolClient, owner: string, id?: string) {
        d.updated_at AS "updatedAt", d.amount::int AS "passageCount", d.source, d.review_status AS "reviewStatus", d.error,
        CASE WHEN f.document_id IS NOT NULL THEN json_build_object('fileName', f.file_name, 'mediaType', f.media_type,
          'size', f.size, 'updatedAt', f.updated_at) END AS "attachedFile"
-     FROM docs d LEFT JOIN knowledge_files f ON f.document_id=d.id AND d.status='ready'
+     FROM docs d LEFT JOIN ${currentFiles} f ON f.document_id=d.id AND d.status='ready'
        AND f.owner_session IS NOT DISTINCT FROM d.owner_session
      ORDER BY d.category='leader_script', d.updated_at DESC, d.title, d.id`, [owner, id ?? null],
   )
-  return rows.map(({ source, reviewStatus, error, attachedFile, ...doc }) => ({
+  const active = await liveSources(client, rows, row => ({ ...row, documentId: row.id }))
+  return active.map(({ source, reviewStatus, error, attachedFile, ...doc }) => ({
     ...doc, ...(error ? { error } : {}), ...(doc.status === 'ready' ? { downloadable: true } : {}),
     ...(attachedFile ? { attachedFile } : {}),
     ...(doc.visibility === 'team' || doc.category === 'leader_script' ? { source, reviewStatus } : {}),
@@ -89,7 +93,7 @@ export function registerDocumentRoutes(
   canonicalSearch: (request: FastifyRequest, query: string) => Promise<unknown[]>,
 ) {
   validateSchemaName(schema)
-  if (process.env.NODE_ENV === 'production') throw new Error('Document rehearsal disabled in production')
+  if (process.env.NODE_ENV === 'production' && !profile.production) throw new Error('Document rehearsal disabled in production')
   async function read<T>(work: (client: PoolClient) => Promise<T>) {
     const client = await pool.connect()
     let discard = false
@@ -137,7 +141,7 @@ export function registerDocumentRoutes(
   app.post<{ Params: { id: string } }>('/api/knowledge/documents/:id/retry', async request =>
     store.personal.retryUpload(await requireOwner(request), request.params.id))
 
-  type FileRequest = { Params: { documentId: string }; Querystring: { fileName?: string } }
+  type FileRequest = { Params: { documentId: string }; Querystring: { fileName?: string; expectedVersion?: string } }
   app.post<FileRequest>('/api/knowledge/documents/:documentId/file', {
     bodyLimit: knowledgeFileLimit,
     async onRequest(request) {
@@ -158,13 +162,7 @@ export function registerDocumentRoutes(
     return transaction(async client => {
       const owner = await fileOwner(client, actor, documentId)
       const updatedAt = new Date().toISOString()
-      const result = await client.query(`INSERT INTO knowledge_files
-        (document_id,owner_session,file_name,media_type,size,bytes,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7)
-        ON CONFLICT (document_id) DO UPDATE SET file_name=excluded.file_name, media_type=excluded.media_type,
-          size=excluded.size, bytes=excluded.bytes, updated_at=excluded.updated_at
-        WHERE knowledge_files.owner_session IS NOT DISTINCT FROM excluded.owner_session`,
-      [documentId, owner, meta.fileName, meta.mediaType, meta.size, bytes, updatedAt])
-      if (!result.rowCount) throw missing()
+      await saveBoundFile(client, documentId, owner, { ...meta, updatedAt }, bytes, request.query.expectedVersion, store.team)
       return { documentId, attachedFile: { ...meta, updatedAt } }
     })
   })
@@ -226,8 +224,10 @@ export function registerDocumentRoutes(
         const title = store.team?.detail(id)?.title
         if (markdown === undefined || !title) throw missing()
         if (!format) {
+          const binding = linkedBinding(store.team, id)
           const original = await read(client => client.query(
-            'SELECT file_name,bytes FROM knowledge_files WHERE document_id=$1 AND owner_session IS NULL', [id]))
+            'SELECT file_name,bytes FROM knowledge_files WHERE document_id=$1 AND owner_session IS NULL AND body_version=$2 AND body_digest=$3',
+            [id, binding?.version, binding?.digest]))
           if (original.rows[0]) {
             const file = validateKnowledgeFile(original.rows[0].file_name, original.rows[0].bytes)
             return reply.type(file.mediaType).header('X-Content-Type-Options', 'nosniff')
@@ -240,18 +240,21 @@ export function registerDocumentRoutes(
       const file = await read(async client => {
         const { rows } = await client.query(
           `WITH target AS (
-             SELECT d.title,d.markdown,d.owner_session,false AS canonical FROM knowledge_documents d
+             SELECT d.title,d.markdown,d.owner_session,d.version,d.category,d.source,false AS canonical FROM knowledge_documents d
              WHERE ${visible} AND d.document_id=$2
-             UNION ALL SELECT title,markdown,NULL,true FROM canonical_documents
+             UNION ALL SELECT title,markdown,NULL,'','canonical',NULL,true FROM canonical_documents
              WHERE id=$2 AND active=1 AND withdrawn=0
                AND NOT EXISTS (SELECT 1 FROM knowledge_documents WHERE document_id=$2)
            )
-           SELECT t.*,f.file_name,f.bytes FROM target t LEFT JOIN knowledge_files f
+           SELECT t.*,f.file_name,f.bytes FROM target t LEFT JOIN ${currentFiles} f
              ON f.document_id=$2 AND f.owner_session IS NOT DISTINCT FROM t.owner_session AND $3::boolean`,
           [owner, id, format === undefined],
         )
         const row = rows[0]
         if (!row || rows.length !== 1) throw missing()
+        if (!row.canonical && !row.owner_session && !(await liveSources(client, [row], item => ({
+          documentId: id, version: item.version, category: item.category, source: item.source,
+        }))).length) throw missing()
         if (row.bytes) return validateKnowledgeFile(row.file_name, row.bytes)
         let markdown = row.markdown as string
         if (row.canonical) {

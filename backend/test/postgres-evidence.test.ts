@@ -60,8 +60,8 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
       }, 'test')
       wiki.approve(draft.id, 1, 'test')
       const accounts = new AccountAuth(db, '', 'member')
-      const teacher = await accounts.register('pg_teacher', 'Synthetic_234', false, undefined, undefined)
-      const observer = await accounts.register('pg_observer', 'Synthetic_345', false, undefined, undefined)
+      const teacher = await accounts.register('pg_teacher', 'Training Synthetic_234', false, undefined, undefined)
+      const observer = await accounts.register('pg_observer', 'Training Synthetic_345', false, undefined, undefined)
       await client.connect()
       await migrateSqliteToPostgres(db, client, schema, { apply: true, withSearch: true })
       owned = true
@@ -120,7 +120,7 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
       assert.match(second.deliverable!.text, /800 元.+600 元[\s\S]+试听结束 3 小时/u)
       assert.doesNotMatch(second.deliverable!.text, /添加老师后/u)
 
-      pilot = await createPostgresPilot(schema)
+      pilot = await createPostgresPilot(schema, { wikiEnabled: true })
       const cookies = { [accountCookie]: teacher.token }
       const otherCookies = { [accountCookie]: observer.token }
       const id = randomUUID()

@@ -1,3 +1,4 @@
+import { isExcerpt, liveExcerpt } from './wiki-trace.js';
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import type { KnowledgeCategory, KnowledgeScope, SearchConditions } from './contracts.js';
 import { writeTransaction } from './database.js';
@@ -421,12 +422,17 @@ export class KnowledgeStore {
     return { documentId, version, imported: true, passageCount: passages.length };
   }
 
+  private live(row: Record<string, SQLOutputValue>) {
+    return row.ownerSession != null || row.category !== 'policy' || !isExcerpt(String(row.documentId), String(row.source))
+      || liveExcerpt(this.db, String(row.documentId), String(row.version), row.passageId as string | undefined)
+  }
+
   search(query: string, conditions: SearchConditions = {}, owner?: string): KnowledgePassage[] {
     const terms = tokenize(query.slice(0, 500)).slice(0, 32);
     if (terms.length === 0) return [];
 
     const match = terms.map((term) => `"${term}"`).join(" OR ");
-    return this.db.prepare(`
+    const rows = this.db.prepare(`
       SELECT ${selectedPassage}, d.scope_json AS scopeJson, d.owner_session AS ownerSession
       FROM knowledge_search
       JOIN knowledge_passages p ON p.row_id = knowledge_search.rowid
@@ -437,8 +443,14 @@ export class KnowledgeStore {
           OR EXISTS (SELECT 1 FROM json_each(d.scope_json, '$.campus.names') WHERE value = ?))
         AND (? IS NULL OR COALESCE(json_extract(d.scope_json, '$.format'), 'unknown') IN ('unknown', 'any', ?))
       ORDER BY d.category = 'leader_script', bm25(knowledge_search, 3.0, 2.0, 1.0), p.row_id
-      LIMIT 6
-    `).all(match, owner ?? null, conditions.campus ?? null, conditions.campus ?? null, conditions.format ?? null, conditions.format ?? null).map(toPassage);
+    `).iterate(match, owner ?? null, conditions.campus ?? null, conditions.campus ?? null, conditions.format ?? null, conditions.format ?? null);
+    const results: KnowledgePassage[] = []
+    for (const row of rows) {
+      if (!this.live(row) || !isUsableKnowledgePassage(String(row.text))) continue
+      results.push(toPassage(row))
+      if (results.length === 6) break
+    }
+    return results
   }
 
   searchPersonal(query: string, owner: string): KnowledgePassage[] {
@@ -474,7 +486,7 @@ export class KnowledgeStore {
 
   catalog(owner?: string): KnowledgeCatalogEntry[] {
     const rows = this.db.prepare(`
-      SELECT d.document_id AS documentId, d.version, d.title, d.status, d.category,
+      SELECT d.document_id AS documentId, d.version, d.title, d.status, d.category, d.source,
         d.scope_json AS scopeJson, d.owner_session AS ownerSession,
         (SELECT json_group_array(section) FROM (
           SELECT substr(p.section, 1, ?) AS section
@@ -488,7 +500,7 @@ export class KnowledgeStore {
       ORDER BY d.category = 'leader_script', d.owner_session IS NULL, d.title, d.document_id
       LIMIT ?
     `).all(catalogLabelLimit, catalogLabelLimit, catalogSectionsLimit, owner ?? null, catalogEntryLimit);
-    return capKnowledgeCatalog(rows.map((row) => ({
+    return capKnowledgeCatalog(rows.filter(row => this.live(row)).map((row) => ({
       documentId: row.documentId as string,
       version: row.version as string,
       title: row.title as string,
@@ -513,11 +525,22 @@ export class KnowledgeStore {
     `).iterate(documentId, owner ?? null, section);
     const passages: KnowledgePassage[] = [];
     for (const row of rows) {
-      if (!isUsableKnowledgePassage(row.text as string)) continue;
+      if (!isUsableKnowledgePassage(row.text as string) || !this.live(row)) continue;
       passages.push(toPassage(row));
       if (passages.length === documentPassageLimit) break;
     }
     return passages;
+  }
+
+  // Only the reviewer route may inspect a draft before the first publication pin.
+  reviewSource(documentId: string, version: string, passageId: string): KnowledgePassage | null {
+    const row = this.db.prepare(`
+      SELECT ${selectedPassage}, d.scope_json AS scopeJson, d.owner_session AS ownerSession
+      FROM knowledge_passages p JOIN knowledge_documents d USING(document_id, version)
+      WHERE p.document_id=? AND p.version=? AND p.passage_id=? AND d.active=1 AND d.withdrawn=0
+        AND d.owner_session IS NULL AND d.category='policy' AND d.source_conversation_id IS NULL AND d.source_message_id IS NULL
+    `).get(documentId, version, passageId);
+    return row && isUsableKnowledgePassage(String(row.text)) ? toPassage(row) : null
   }
 
   preview(documentId: string, version: string, passageId: string, owner?: string): KnowledgePassage | null {
@@ -529,30 +552,32 @@ export class KnowledgeStore {
         AND (d.owner_session IS NULL OR d.owner_session = ?)
     `).get(documentId, version, passageId, owner ?? null);
 
-    return row ? toPassage(row) : null;
+    return row && this.live(row) ? toPassage(row) : null;
   }
 
   fileDocuments(owner?: string, documentId?: string): KnowledgeFileDocument[] {
     const byId = documentId === undefined ? '' : 'AND document_id = ?';
     return this.db.prepare(`
-      SELECT document_id AS documentId, title, status, owner_session AS ownerSession,
+      SELECT document_id AS documentId, title, status, version, category, source, owner_session AS ownerSession,
         length(CAST(markdown AS BLOB)) AS markdownSize
       FROM knowledge_documents
       WHERE active = 1 AND withdrawn = 0 AND (owner_session IS NULL OR owner_session = ?) ${byId}
       ORDER BY document_id
-    `).all(owner ?? null, ...(documentId === undefined ? [] : [documentId])) as KnowledgeFileDocument[];
+    `).all(owner ?? null, ...(documentId === undefined ? [] : [documentId])).filter(row => this.live(row)).map(({ version, category, source, ...doc }) => doc) as KnowledgeFileDocument[];
   }
 
   downloadMarkdown(documentId: string, owner?: string): string | undefined {
     const row = this.db.prepare(`
-      SELECT markdown FROM knowledge_documents
+      SELECT document_id AS documentId, version, category, source, owner_session AS ownerSession, markdown FROM knowledge_documents
       WHERE document_id = ? AND active = 1 AND withdrawn = 0 AND (owner_session IS NULL OR owner_session = ?)
     `).get(documentId, owner ?? null);
-    return row?.markdown as string | undefined;
+    return row && this.live(row) ? row.markdown as string : undefined;
   }
 
   isCurrent(documentId: string, version: string): boolean {
-    return Boolean(this.db.prepare('SELECT 1 FROM knowledge_documents WHERE document_id = ? AND version = ? AND active = 1').get(documentId, version));
+    const row = this.db.prepare(`SELECT document_id AS documentId, version, category, source, owner_session AS ownerSession
+      FROM knowledge_documents WHERE document_id = ? AND version = ? AND active = 1 AND withdrawn = 0`).get(documentId, version);
+    return !!row && this.live(row);
   }
 
   withdraw(documentId: string, version: string): boolean {

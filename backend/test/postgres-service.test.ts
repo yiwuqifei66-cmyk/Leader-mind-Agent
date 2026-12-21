@@ -37,8 +37,8 @@ test('server.ts serves PG snapshots, deltas, resume, retries and session revocat
     let store: Awaited<ReturnType<typeof openPostgresRehearsal>> | undefined
     try {
       const accounts = new AccountAuth(db, '', 'member')
-      const teacher = await accounts.register('teacher_sse', 'ExamplePw456', false, undefined, undefined)
-      const other = await accounts.register('observer_sse', 'ExamplePw789', false, undefined, undefined)
+      const teacher = await accounts.register('teacher_sse', 'Training ExamplePw456', false, undefined, undefined)
+      const other = await accounts.register('observer_sse', 'Training ExamplePw789', false, undefined, undefined)
       const owner = accounts.current(teacher.token)!.ownerId
       await client.connect()
       await migrateSqliteToPostgres(db, client, schema, { apply: true, withSearch: true })

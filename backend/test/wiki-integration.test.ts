@@ -64,6 +64,15 @@ test('报价按现行表头选列，线上线下分别引用正式原文，不�
   const page = wiki.propose({ id:'edu-review-pricing', title:'报价核对', body:'仅用于导航', aliases:[], links:[], kind:'policy',
     sources:[{documentId:priceId,version:'1',passageId:'p1'}] }, 'tester')
   wiki.approve(page.id, 1, 'tester')
+  for (const question of ['线下呢？', '那线下多少钱？', '线下课是多少？', '线上优惠从什么时候开始算？',
+    '优惠从什么时候开始算？', '学费多少？', '那原价呢？']) {
+    const start = await ask('线上课多少钱？')
+    assert.equal(start.kind, 'answered')
+    const result = await ask(question)
+    assert.equal(result.kind, 'answered', question + JSON.stringify(result))
+    assert.match(result.deliverable!.text, question.includes('线下') ? /800 元.+600 元[\s\S]+3 小时/u : /700 元.+500 元[\s\S]+24 小时/u)
+    assert.equal(result.citations[0]?.documentId, priceId)
+  }
   for (const [query, pattern] of [['线上课多少钱，优惠从什么时候开始算？', /700 元.+500 元[\s\S]+24 小时/u],
     ['线下班的价格是多少？', /800 元.+600 元[\s\S]+3 小时/u]] as const) {
     const result = await ask(query)
@@ -71,6 +80,18 @@ test('报价按现行表头选列，线上线下分别引用正式原文，不�
     assert.match(result.deliverable!.text, pattern)
     assert.deepEqual(result.citations.map(hit => [hit.documentId, hit.version, hit.passageId]), [[priceId,'1','p1']])
   }
+  for (const question of ['线上活动优惠价多少？', '线下课程特批分期价格？']) {
+    const reply = await ask(question)
+    assert.doesNotMatch(JSON.stringify(reply), /[5678]00 元/)
+  }
+  knowledge.withdraw(priceId, '1')
+  assert.equal((await ask('线上课多少钱？')).kind, 'needs_verification')
+})
+
+test('K04 关闭知识页不报价格，渠道不明先补问', async t => {
+  const { ask } = await setup(t, undefined, false)
+  assert.equal((await ask('学费多少？')).kind, 'needs_more_info')
+  assert.equal((await ask('线上课多少钱？')).kind, 'needs_verification')
 })
 
 test('仅指定审核员可查看异常并重试自动审核', async t => {

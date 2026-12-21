@@ -54,8 +54,12 @@ function resolve(db: DatabaseSync, key: WikiSource) {
   return { metadata, text, start, quote: passage.text, hash: digest(row.markdown) }
 }
 
+export function isExcerpt(documentId: string, source: string) {
+  return /摘录/u.test(source) || documentId.startsWith('edu-verified-')
+}
+
 function origins(key: WikiSource, source: string): WikiSource[] | Problem {
-  if (!/摘录/.test(source) && !key.documentId.startsWith('edu-verified-')) return [key]
+  if (!isExcerpt(key.documentId, source)) return [key]
   const list = /^教务共享资料逐条核对摘录\s*·\s*(.+)$/u.exec(source)?.[1]
   if (!list) return 'missing'
   const items = list.split('、')
@@ -69,7 +73,7 @@ function origins(key: WikiSource, source: string): WikiSource[] | Problem {
   return keys
 }
 
-function inspect(db: DatabaseSync, page: Page, links: string[][]): WikiTrace {
+function inspect(db: DatabaseSync, page: Page, links: string[][], published = false): WikiTrace {
   const fail = (status: Problem): WikiTrace => ({ status, sources: [] })
   if (!page.sources.length) return fail('missing')
   const docs = new Map<string, TraceSource>()
@@ -81,13 +85,14 @@ function inspect(db: DatabaseSync, page: Page, links: string[][]): WikiTrace {
     if (typeof targets === 'string') return fail(targets)
     const from = [key.documentId, key.version, key.passageId]
     const previous = pinned.all(...from)
+    if (published && isExcerpt(key.documentId, source.metadata.source) && !previous.length) return fail('missing')
     if (previous.length && previous.length !== targets.length) return fail('changed')
     for (const target of targets) {
       const doc = target === key ? source : resolve(db, target)
       if (typeof doc === 'string') return fail(doc)
       if (target !== key) {
-        if (/摘录/u.test(doc.metadata.source) || target.documentId.startsWith('edu-verified-')) return fail('missing')
-        if (!db.prepare('SELECT 1 FROM wiki_source_assessments WHERE document_id=? AND version=? AND content_sha256=?')
+        if (isExcerpt(target.documentId, doc.metadata.source)) return fail('missing')
+        if (!db.prepare("SELECT 1 FROM wiki_source_assessments WHERE document_id=? AND version=? AND content_sha256=? AND disposition='reference'")
           .get(target.documentId, target.version, doc.hash)) return fail('changed')
       }
       const link = [...from, source.hash, target.documentId, target.version, target.passageId, doc.hash]
@@ -109,7 +114,18 @@ export function getWikiTrace(db: DatabaseSync, page: Page) {
 }
 
 export function isWikiTraceVerified(db: DatabaseSync, page: Page) {
-  return getWikiTrace(db, page).status === 'verified'
+  return inspect(db, page, [], true).status === 'verified'
+}
+
+// Publication can establish a pin. Readers can only validate an existing one.
+// Old read-only snapshots without the review tables cannot verify extracts.
+export function liveExcerpt(db: DatabaseSync, documentId: string, version: string, passageId?: string) {
+  if (db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('wiki_origin_links','wiki_source_assessments')")
+    .get()?.n !== 2) return false
+  const sources = passageId ? [{ documentId, version, passageId }] :
+    db.prepare("SELECT passage_id AS passageId FROM knowledge_passages WHERE document_id=? AND version=?")
+      .all(documentId, version).map(row => ({ documentId, version, passageId: String(row.passageId) }))
+  return isWikiTraceVerified(db, { sources })
 }
 
 // Caller owns the publication transaction. Pins may be added but never overwritten.

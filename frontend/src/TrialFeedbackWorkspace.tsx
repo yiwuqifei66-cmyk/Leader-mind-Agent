@@ -84,6 +84,7 @@ export function TrialFeedbackWorkspace({ conversations }: { conversations: Conve
           <article key={item.id} className="border-0 border-t border-solid border-[var(--line)] py-3">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--subtle)]">
               <span className="rounded-md bg-[var(--bubble)] px-2 py-1 font-medium">{categoryLabels[item.category]}</span>
+              {item.sourceDeleted && <span>来源对话已删除</span>}
               <time dateTime={item.createdAt}>{displayPersonalDate(item.createdAt)}</time>
               {item.answerId ? <span>关联答复</span> : item.conversationId && <span>关联对话</span>}
             </div>

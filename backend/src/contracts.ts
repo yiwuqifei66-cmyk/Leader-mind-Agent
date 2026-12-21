@@ -9,6 +9,7 @@ export type AccountRole = 'leader' | 'member'
 export type AccountUser = { id: string; username: string; role: AccountRole }
 export type FeedbackCategory = 'wrong_answer' | 'missing_knowledge' | 'bad_copy' | 'want_file' | 'other'
 export type FeedbackItem = {
+  sourceDeleted?: boolean
   id: string
   content: string
   category: FeedbackCategory

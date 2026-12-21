@@ -340,7 +340,10 @@ export class PostgresWorkbench {
         `SELECT json_strip_nulls(json_build_object(
           'id', id, 'category', category, 'content', reason, 'authorUsername', author_username,
           'createdAt', created_at, 'updatedAt', updated_at, 'authorAccountId', author_account_id,
-          'conversationId', conversation_id, 'messageId', message_id, 'answerId', answer_id
+          'conversationId', conversation_id, 'messageId', message_id, 'answerId', answer_id,
+          'sourceDeleted', CASE WHEN conversation_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM conversations c WHERE c.id = feedback.conversation_id AND c.session_id = feedback.session_id
+          ) THEN TRUE END
         )) AS item FROM feedback WHERE ($1::text IS NULL OR session_id = $1)
         ORDER BY created_at DESC, rowid DESC`, [ownerId],
       );

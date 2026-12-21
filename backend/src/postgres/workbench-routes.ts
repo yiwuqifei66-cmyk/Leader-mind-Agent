@@ -119,7 +119,7 @@ export function registerRemainingWorkbenchRoutes(
     const claimLegacy = field(request.body, 'claimLegacy')
     if (claimLegacy !== undefined && typeof claimLegacy !== 'boolean') badInput('旧会话关联')
     const { user, token } = await store.auth.register(field(request.body, 'username'), field(request.body, 'password'),
-      claimLegacy === true, request.cookies[legacyCookie], request.cookies[accountCookie])
+      claimLegacy === true, request.cookies[legacyCookie], request.cookies[accountCookie], field(request.body, 'invitation'))
     const options = { path: '/api', httpOnly: true, sameSite: 'strict' as const, secure: request.protocol === 'https' }
     reply.setCookie(accountCookie, token, { ...options, maxAge: accountSessionSeconds })
     if (claimLegacy) reply.clearCookie(legacyCookie, options)

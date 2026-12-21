@@ -1,3 +1,4 @@
+import { isNumberedPolicy, policyMarkerIssue } from './policy-markers.js';
 import { ensureWikiTraceSchema, isWikiTraceVerified, pinWikiTrace } from './wiki-trace.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -276,6 +277,15 @@ function normalizeAndValidatePage(input: unknown): WikiPage {
   return { id, title, kind, body, aliases, links, sources };
 }
 
+function checkPolicy(page: WikiPage, previous?: WikiPage) {
+  const required = previous && isNumberedPolicy(previous);
+  if (required && (page.kind !== previous.kind || JSON.stringify(page.sources) !== JSON.stringify(previous.sources))) {
+    throw new RequestError(409, 'WIKI_CHANGED', '制度来源或顺序已变化，请重新建立条款与原文的对应关系。');
+  }
+  const issue = policyMarkerIssue(page, required);
+  if (issue) throw new RequestError(400, 'INVALID_POLICY_MARKER', issue);
+}
+
 function canonicalizePage(page: WikiPage): string {
   return JSON.stringify({
     id: page.id,
@@ -464,12 +474,12 @@ export class WikiStore {
   }
 
   private assertValidSources(sources: WikiSource[]): void {
-    for (const source of sources) {
+    for (const [position, source] of sources.entries()) {
       if (!this.isSourceActiveSharedPolicy(source)) {
         throw new RequestError(
           400,
           'INVALID_SOURCE_PASSAGE',
-          `引用来源不存在或不是现行有效的共享制度片段：${source.documentId}@${source.version}#${source.passageId}。`,
+          `[S${position + 1}] 引用来源不存在或不是现行有效的共享制度片段 ${source.documentId}@${source.version}#${source.passageId}。`,
         );
       }
     }
@@ -640,6 +650,7 @@ export class WikiStore {
       }
 
       beforeWrite?.();
+      checkPolicy(validPage);
       this.assertValidSources(validPage.sources);
       if (isStructuredScenarioId(validPage.id)) {
         validateStructuredScenarioPage(this.db, validPage);
@@ -699,6 +710,7 @@ export class WikiStore {
   }
 
   private proposeValidatedInTransaction(validPage: WikiPage, validActor: string): WikiDraft {
+    checkPolicy(validPage);
     const canonical = canonicalizePage(validPage);
 
     this.assertValidSources(validPage.sources);
@@ -813,6 +825,7 @@ export class WikiStore {
         throw new RequestError(409, 'REVISION_CONFLICT', '草稿已被其他人更新，请刷新后重试。');
       }
 
+      checkPolicy(validPage, normalizeAndValidatePage(JSON.parse(existing.payload_json)));
       this.assertValidSources(validPage.sources);
       if (isStructuredScenarioId(validPage.id)) {
         validateStructuredScenarioPage(this.db, validPage);
@@ -874,6 +887,10 @@ export class WikiStore {
 
       const page = normalizeAndValidatePage(JSON.parse(existing.payload_json));
 
+      checkPolicy(page);
+      if (isNumberedPolicy(page) && existing.canonical_json !== canonicalizePage(page)) {
+        throw new RequestError(409, 'WIKI_CHANGED', '草稿与保存时的来源或正文不一致，请重新核实。');
+      }
       if (SOURCE_REQUIRED_KINDS.has(page.kind) && page.sources.length === 0) {
         throw new RequestError(
           400,

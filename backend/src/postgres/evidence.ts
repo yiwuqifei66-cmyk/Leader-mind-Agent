@@ -1,8 +1,8 @@
-import { verifiedWikiVersions } from './trace-check.js'
+import { liveSources, verifiedWikiVersions } from './trace-check.js'
 import type { WikiGuide } from '../wiki-query.js'
 import { digest } from '../wiki-auto-sources.js'
 import { noticesForReferences } from '../agent/answer.js'
-import { confirmedDigest, targetSql } from './profile.js'
+import { profile, confirmedDigest, targetSql } from './profile.js'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { prepareContext, type AgentContext } from '../agent/context.js'
@@ -10,7 +10,7 @@ import { isDraftRequest } from '../agent/dialogue.js'
 import { fitsKnownScope } from '../agent/evidence.js'
 import { guardPolicyClaims } from '../agent/policy-guard.js'
 import type { SearchMatch } from '../agent/retrieval.js'
-import { courseQuote } from '../agent/wiki-quote.js'
+import { courseQuote, quoteRequest } from '../agent/wiki-quote.js'
 import { RequestError, validateResult, type Answer, type PassageKey } from '../contracts.js'
 import { decodeScope, isUsableKnowledgePassage, parseMarkdown, type KnowledgePassage } from '../knowledge.js'
 import { isLinkedKnowledgeId, type TeamKnowledge } from '../team-knowledge.js'
@@ -42,7 +42,7 @@ export class PostgresEvidenceStore {
     work: (client: PoolClient, run: RunRow, context: AgentContext) => Promise<T>,
     strictQuote = false,
   ): Promise<T> {
-    if (process.env.NODE_ENV === 'production') throw new Error('Rehearsal only')
+    if (process.env.NODE_ENV === 'production' && !profile.production) throw new Error('Rehearsal only')
     const client = await this.pool.connect()
     let discard = false
     try {
@@ -84,10 +84,15 @@ export class PostgresEvidenceStore {
   // amount is never copied into the new answer. Unrelated turns stop inheritance.
   private async quoteContext(client: PoolClient, runId: string, run: RunRow, strict: boolean): Promise<AgentContext> {
     const question = run.question.trim()
-    const followUp = /^(?:那|那么|换成|改成)?(线上|线下)(?:班|课|课程)?(?:呢|怎么样)?[？?。！!]*$/u.exec(question)
-    const sameFormat = /^(?:那|那么)?(?:优惠价|优惠|原价|学费|价格)(?:呢|是多少|多少钱|怎么算|从什么时候开始算)?[？?。！!]*$/u.test(question)
     const direct = prepareContext({ runId, question, history: [] })
-    if (!followUp && !sameFormat) return direct
+    const request = quoteRequest(question, '线上课程报价')
+    if (!request || request.exception) return direct
+    if (!request.followUp && request.channel) {
+      const explicit = prepareContext({ runId, question: request.channel + '课程价格是多少？', history: [] })
+      if (direct.campus) explicit.campus = direct.campus
+      return explicit
+    }
+    if (!strict) return direct
 
     const prior = await client.query<{ question: string; title: string; run_id: string }>(
       `SELECT m.question, r.answer::jsonb ->> 'title' AS title, r.id AS run_id
@@ -104,7 +109,8 @@ export class PostgresEvidenceStore {
       return direct
     }
     const scope = prepareContext({ runId: previous.run_id, question: previous.question, history: [] })
-    const format = followUp?.[1] ?? previous.title.slice(0, 2)
+    const format = quoteRequest(question, previous.title)?.channel
+    if (!format) throw stale()
     const resolved = prepareContext({ runId, question: format + '课程价格是多少？', history: [] })
     if (scope.campus) resolved.campus = scope.campus
 
@@ -146,7 +152,8 @@ export class PostgresEvidenceStore {
       [key.documentId, key.version, key.passageId],
     )
     const row = rows[0]
-    if (!row || !isUsableKnowledgePassage(row.text)) throw stale()
+    if (!row || !isUsableKnowledgePassage(row.text) ||
+        !(await liveSources(client, [{ ...key, source: row.source }], item => item, true)).length) throw stale()
     const scope = row.scope_json ? decodeScope(row.scope_json) : undefined
     if (!scope) {
       // The legacy pricing page was reviewed against a pinned source before
@@ -192,7 +199,8 @@ export class PostgresEvidenceStore {
       FOR SHARE OF d,p`, [key.documentId, key.version, key.passageId, owner])
     const row = rows[0]
     if (!row || row.status !== expected.status || row.category !== (expected.category ?? 'policy') ||
-        (row.owner_session !== null) !== (expected.visibility === 'personal') || !isUsableKnowledgePassage(row.text)) throw stale()
+        (row.owner_session !== null) !== (expected.visibility === 'personal') || !isUsableKnowledgePassage(row.text) ||
+        !(await liveSources(client, [{ ...key, ...expected, source: row.source }], item => item, true)).length) throw stale()
     const passage: KnowledgePassage = { documentId: key.documentId, version: key.version, passageId: key.passageId,
       title: row.title, source: row.source, status: row.status, category: row.category, section: row.section, text: row.text,
       ...(row.owner_session ? { visibility: 'personal' } : row.category === 'leader_script' ? { visibility: 'team' } : {}),
@@ -259,7 +267,8 @@ export class PostgresEvidenceStore {
             AND d.active=0 AND d.withdrawn=0 FOR SHARE OF d,p`,
         [key.documentId, key.version, key.passageId])
         const row = retired.rows[0]
-        if (row && row.title === expected.title && row.section === expected.section && isUsableKnowledgePassage(row.text)) {
+        if (row && row.title === expected.title && row.section === expected.section && isUsableKnowledgePassage(row.text) &&
+            (await liveSources(client, [{ ...key, source: row.source }], item => item, true)).length) {
           const passage: KnowledgePassage = {
             documentId: key.documentId, version: key.version, passageId: key.passageId, title: row.title,
             section: row.section, text: row.text, source: row.source, status: 'sample', category: 'policy',
@@ -325,7 +334,7 @@ export class PostgresEvidenceStore {
       if (!Number.isSafeInteger(expectedSequence) || Number(run.sequence) !== expectedSequence) {
         throw new RequestError(409, 'RUN_CONFLICT', '这轮回答已变化。')
       }
-      if (run.attachment_id || context.intent !== 'method' || isDraftRequest(run.question)) throw stale()
+      if (quoteRequest(run.question, '线上课程报价')?.exception || run.attachment_id || context.intent !== 'method' || isDraftRequest(run.question)) throw stale()
       const page = await client.query<{ version: string; title: string; body: string }>(
         `SELECT v.version, v.title, v.body FROM wiki_pages p JOIN wiki_page_versions v
            ON v.page_id = p.page_id AND v.version = p.current_version

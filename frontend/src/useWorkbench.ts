@@ -30,7 +30,7 @@ import {
 import type { AttachmentInfo, CitationReference, ConversationDetail, ConversationSummary, ModelCatalog, Run, RunAnswer } from "./workbenchApi";
 
 export function availableReplyModels(models: ModelCatalog["models"] | undefined) {
-  return models?.some(({ id }) => id !== "local-rules") ? models.filter(({ id }) => id !== "local-rules") : models;
+  return models;
 }
 
 export function canResendWithModel(
@@ -222,13 +222,11 @@ export function useWorkbench(accountId?: string) {
   const webSearchKey = `workbench.webSearch:${accountId ?? "anonymous"}`;
   const [webSearchPreferred, setWebSearchPreferred] = useState(() => {
     try {
-      return localStorage.getItem(webSearchKey) !== "false";
+      return localStorage.getItem(webSearchKey) === "true";
     } catch {
-      return true;
+      return false;
     }
   });
-  const webSearchAvailable = modelCatalog?.webSearchAvailable === true;
-  const webSearchEnabled = webSearchAvailable && webSearchPreferred;
   const [modelCatalogError, setModelCatalogError] = useState("");
   const [modelCatalogAttempt, setModelCatalogAttempt] = useState(0);
   const [modelPreferences, setModelPreferences] = useState(() => readConversationModelPreferences(accountId));
@@ -264,6 +262,8 @@ export function useWorkbench(accountId?: string) {
   const selectedModelId = preferredModelId === "local-rules" && !availableModels?.some(({ id }) => id === "local-rules")
     ? modelCatalog?.defaultModelId : preferredModelId;
   const selectedModel = availableModels?.find(({ id }) => id === selectedModelId);
+  const webSearchAvailable = modelCatalog?.webSearchAvailable === true && !!selectedModel && selectedModel.id !== "local-rules";
+  const webSearchEnabled = webSearchAvailable && webSearchPreferred;
   const needsDetail = knownConversation && !currentDetail && !currentSend;
   const runningRun = currentDetail?.exchanges.find((exchange) => exchange.run.status === "running")?.run;
   const runningRunId = runningRun?.id;
