@@ -1,0 +1,51 @@
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
+    restart: unless-stopped
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "shared_buffers=64MB"]
+    environment:
+      POSTGRES_DB: leader_production
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_admin
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    secrets: [pg_admin]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # Only the application port is published. Both services share loopback.
+    ports: ["127.0.0.1:${APP_PORT:-13001}:3001"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "leader_production"]
+      interval: 3s
+      retries: 20
+  leader-workbench:
+    build: .
+    image: leader-workbench:production-pg
+    container_name: ${APP_CONTAINER:-leader-workbench}
+    network_mode: service:postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
+    secrets: [workbench_pg]
+    environment:
+      NODE_ENV: production
+      WORKBENCH_STORAGE: postgres-production
+      WORKBENCH_PG_SCHEMA: leader_live
+      WORKBENCH_HOST: 0.0.0.0
+      WORKBENCH_PORT: 3001
+      WORKBENCH_TRUST_PROXY: "true"
+      WORKBENCH_DEFAULT_ROLE: ${WORKBENCH_DEFAULT_ROLE:-member}
+      WORKBENCH_WIKI_ENABLED: "${WORKBENCH_WIKI_ENABLED:-false}"
+      WORKBENCH_WIKI_CONFIRMED_SHA256: "${WORKBENCH_WIKI_CONFIRMED_SHA256:-}"
+      WORKBENCH_WIKI_REVIEWER_IDS: "${WORKBENCH_WIKI_REVIEWER_IDS:-}"
+    volumes:
+      - ${WORKBENCH_DATA_DIR:-/opt/leader-workbench/data}:/app/.data:ro
+secrets:
+  pg_admin:
+    file: ../pg-secrets/admin
+  workbench_pg:
+    file: ../pg-secrets/runner
+volumes:
+  pgdata:

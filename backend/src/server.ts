@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createConfiguredApp } from './app.js'
 import { storageTarget } from './database.js'
-import { localAddress, rehearsalAddress } from './postgres/address.js'
+import { localAddress, productionAddress, rehearsalAddress } from './postgres/address.js'
 import { activeLocalSchema, assertLocalServingTarget, localWikiSettings } from './postgres/profile.js'
 import { loadWorkbenchModels } from './model-config.js'
 import { loadTeamKnowledge } from './team-knowledge.js'
@@ -48,13 +48,15 @@ try {
   const target = storageTarget()
   postgres = target.driver !== 'sqlite'
   const local = target.driver === 'postgres-local'
-  const address = local ? localAddress(process.env) : postgres ? rehearsalAddress(process.env) : sqliteAddress()
+  const production = target.driver === 'postgres-production'
+  const address = production ? productionAddress(process.env)
+    : local ? localAddress(process.env) : postgres ? rehearsalAddress(process.env) : sqliteAddress()
   if (local) assertLocalServingTarget(target.schema, address.port, activeLocalSchema(process.env))
   const wiki = local ? localWikiSettings(process.env) : {}
   const built = resolve(workspaceRoot, 'frontend/dist')
   const staticDir = resolveStaticDir() ?? (postgres && existsSync(resolve(built, 'index.html')) ? built : undefined)
-  const models = local && process.env.WORKBENCH_LOCAL_OFFLINE !== 'true' ? loadWorkbenchModels() : undefined
-  if (local) teamKnowledge = await loadTeamKnowledge()
+  const models = production || (local && process.env.WORKBENCH_LOCAL_OFFLINE !== 'true') ? loadWorkbenchModels() : undefined
+  if (local || production) teamKnowledge = await loadTeamKnowledge()
   const review = postgres ? {
     models,
     webSearch: models ? loadWorkbenchWebSearch() : undefined,
@@ -75,7 +77,8 @@ try {
   }, review)
   app = service
   await service.listen(address)
-  if (local) console.info('PostgreSQL 本机工作台已启动，端口', address.port)
+  if (production) console.info('PostgreSQL production workbench ready')
+  else if (local) console.info('PostgreSQL 本机工作台已启动，端口', address.port)
   else if (postgres) console.info('PostgreSQL 本机演练已启动，仅使用本地规则。')
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)

@@ -2,7 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { storageTarget } from '../src/database.js'
 import { assertLocalServingTarget, localWikiSettings, pgProfile } from '../src/postgres/profile.js'
-import { localAddress, rehearsalAddress, workbenchHosts } from '../src/postgres/address.js'
+import { localAddress, productionAddress, rehearsalAddress, workbenchHosts } from '../src/postgres/address.js'
+
+test('production uses a dedicated target and refuses rehearsal settings and offline writers', () => {
+  const env = { NODE_ENV: 'production', WORKBENCH_STORAGE: 'postgres-production', WORKBENCH_PG_SCHEMA: 'leader_live',
+    WORKBENCH_HOST: '0.0.0.0', WORKBENCH_PORT: '3001', WORKBENCH_TRUST_PROXY: 'true' }
+  assert.equal(storageTarget(env).driver, 'postgres-production')
+  assert.equal(pgProfile(env).database, 'leader_production')
+  assert.equal(productionAddress(env).port, 3001)
+  assert.throws(() => productionAddress({ ...env, WORKBENCH_TRUST_PROXY: 'false' }))
+  assert.throws(() => storageTarget({ ...env, WORKBENCH_PG_TEST_URL: 'test' }))
+  assert.throws(() => storageTarget({ ...env, WORKBENCH_PG_SCHEMA: 'leader_test_mock' }))
+  assert.throws(() => storageTarget({ ...env, NODE_ENV: 'development' }))
+  assert.throws(() => storageTarget({ ...env, WORKBENCH_STORAGE: 'postgres-offline-copy', NODE_ENV: 'migration' }))
+})
 
 test('local workbench and disposable rehearsals use disjoint targets and ports', () => {
   const env = { WORKBENCH_STORAGE: 'postgres-local', WORKBENCH_PG_SCHEMA: 'leader_local_ready' }

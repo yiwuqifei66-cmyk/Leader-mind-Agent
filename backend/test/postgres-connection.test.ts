@@ -208,7 +208,7 @@ test(
         assert.deepEqual(searchResult.pages, []);
         assert.deepEqual(searchResult.passages, []);
         assert.equal((await rehearsal.workbench.listFeedback(ownerId)).length, 1);
-        const registration = await rehearsal.auth.register('testrole', 'synthetic1234', false, undefined, undefined);
+        const registration = await rehearsal.auth.register('testrole', 'Training synthetic1234', false, undefined, undefined);
         const previous = process.env;
         process.env = { ...previous, WORKBENCH_STORAGE: 'postgres-rehearsal', WORKBENCH_PG_SCHEMA: schema };
         try {

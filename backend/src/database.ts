@@ -30,6 +30,9 @@ export function storageTarget(env: NodeJS.ProcessEnv = process.env) {
   }
   const driver = env.WORKBENCH_STORAGE ?? (active ? 'postgres-local' : 'sqlite')
   const schema = env.WORKBENCH_PG_SCHEMA ?? active
+  if (driver === 'postgres-production' && schema && pgProfile(env).production) {
+    return { driver, schema } as const
+  }
   if (driver === 'postgres-local' && schema && pgProfile(env).local && pgProfile(env).pattern.test(schema)) {
     if (active && active !== schema) throw new Error('工作库架构与本机切换记录不一致。')
     return { driver, schema } as const

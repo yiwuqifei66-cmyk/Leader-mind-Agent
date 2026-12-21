@@ -40,6 +40,15 @@ export function localWikiSettings(env: NodeJS.ProcessEnv) {
 }
 
 export function pgProfile(env: NodeJS.ProcessEnv) {
+  const production = env.WORKBENCH_STORAGE === 'postgres-production'
+  const offline = env.WORKBENCH_STORAGE === 'postgres-offline-copy'
+  if (production || offline) {
+    if (env.NODE_ENV !== (production ? 'production' : 'migration') || env.WORKBENCH_PG_TEST_URL ||
+        env.NODE_TEST_CONTEXT || env.WORKBENCH_PG_SCHEMA !== 'leader_live') {
+      throw new Error('Invalid isolated PostgreSQL deployment profile')
+    }
+    return { production, offline, local: false, database: 'leader_production', port: 5432, pattern: /^leader_live$/ }
+  }
   const local = env.WORKBENCH_STORAGE === 'postgres-local' ||
     (!env.WORKBENCH_STORAGE && !env.WORKBENCH_PG_TEST_URL && !!activeLocalSchema(env))
   if (local && (env.NODE_ENV === 'production' || env.NODE_ENV === 'test' || env.NODE_TEST_CONTEXT || env.WORKBENCH_PG_TEST_URL)) {
@@ -57,6 +66,11 @@ export const targetSql = `current_database()='${profile.database}' AND inet_serv
   AND host(inet_server_addr())='127.0.0.1' AND current_setting('server_version_num')::int / 10000=17`
 
 export function connectionUrl(env: NodeJS.ProcessEnv) {
+  if (profile.production || profile.offline) {
+    const password = readFileSync('/run/secrets/workbench_pg', 'utf8').trim()
+    if (!password) throw new Error('Missing database configuration')
+    return `postgresql://workbench_app:${encodeURIComponent(password)}@127.0.0.1:${profile.port}/${profile.database}`
+  }
   if (!profile.local) return env.WORKBENCH_PG_TEST_URL
   const password = readFileSync(resolve(root, '.data/pg-local/runner.local'), 'utf8').trim()
   if (!password) throw new Error('本机数据库缺少应用连接配置。')

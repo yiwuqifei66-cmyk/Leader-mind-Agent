@@ -1,3 +1,4 @@
+import { prepareFileBindings } from './file-bindings.js'
 import { AgentKnowledge } from './agent-knowledge.js'
 import { confirmedDigest, connectionUrl, profile } from './profile.js'
 import pg from 'pg';
@@ -75,6 +76,7 @@ function assertValidSchemaName(schema: string): void {
 }
 
 function resolveRehearsalConnectionString(): string {
+  if (profile.production) return connectionUrl(process.env)!
   if (process.env.NODE_ENV === 'production') {
     throw new Error('PostgreSQL rehearsal connection is disallowed when NODE_ENV=production.');
   }
@@ -200,6 +202,7 @@ export async function openPostgresRehearsal(schema: string, reviewModel?: ModelC
     let discardPreflight = false;
     try {
       await verifyServerAndSchema(client, schema);
+      await prepareFileBindings(client, schema);
     } catch (error) {
       discardPreflight = true;
       throw error;

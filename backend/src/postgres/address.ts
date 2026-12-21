@@ -1,3 +1,11 @@
+export function productionAddress(env: NodeJS.ProcessEnv) {
+  if (env.NODE_ENV !== 'production' || env.WORKBENCH_STORAGE !== 'postgres-production' ||
+      env.WORKBENCH_HOST !== '0.0.0.0' || env.WORKBENCH_PORT !== '3001' || env.WORKBENCH_TRUST_PROXY !== 'true') {
+    throw new Error('Invalid production listener configuration')
+  }
+  return { host: '0.0.0.0', port: 3001 } as const
+}
+
 export function rehearsalAddress(env: NodeJS.ProcessEnv) {
   const host = env.WORKBENCH_HOST ?? '127.0.0.1'
   const port = env.WORKBENCH_PORT ?? '56548'
