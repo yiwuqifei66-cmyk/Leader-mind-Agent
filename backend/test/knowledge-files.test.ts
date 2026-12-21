@@ -1,9 +1,9 @@
+import { fixtureModel, plan } from './structured-fixture.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import test, { type TestContext } from 'node:test'
-import { isFileRequest } from '../src/agent/file-request.js'
+
 import { AccountAuth, accountCookie } from '../src/account-auth.js'
 import { createApp, type AppOptions } from '../src/app.js'
 import { validateResult, type AgentResult, type Run, type Submission } from '../src/contracts.js'
@@ -25,7 +25,7 @@ function markdown(id: string, title: string, version = 1, status = 'sample') {
 function setup(t: TestContext, options: AppOptions = {}) {
   const db = openDatabase(':memory:')
   const knowledge = new KnowledgeStore(db)
-  const app = createApp({ ...options, db, accountLogin: true, chunkDelay: 0 })
+  const app = createApp({ model: fixtureModel('file', '星桥试听协议'), ...options, db, accountLogin: true, chunkDelay: 0 })
   t.after(async () => { await app.close(); db.close() })
   return { app, db, knowledge, files: new KnowledgeFileStore(db) }
 }
@@ -63,8 +63,12 @@ async function conversation(app: App, headers: Awaited<ReturnType<typeof registe
 }
 
 test('named file requests return byte-identical originals with verified citations and sample notices', async (t) => {
+  const model = fixtureModel('file', '星桥试听协议')
   let modelCalls = 0
-  const { app, knowledge, files } = setup(t, { model: { async generate() { modelCalls++; throw new Error('Unexpected model call') } } })
+  const { app, knowledge, files } = setup(t, { model: { async generate(request, signal) {
+    modelCalls++
+    return model.generate(request, signal)
+  } } })
   knowledge.importMarkdown(markdown('example-agreement', '星桥试听协议'))
   const meta = files.put('example-agreement', null, '星桥试听协议原件.pdf', pdf)
   const headers = await register(app, 'file.reader')
@@ -75,14 +79,14 @@ test('named file requests return byte-identical originals with verified citation
     documentId: 'example-agreement', fileName: meta.fileName, mediaType: 'application/pdf', size: pdf.length,
     source: 'attachment', title: '星桥试听协议', status: 'sample', visibility: 'team', downloadUrl: download('example-agreement'),
   }])
-  assert.match(answer.notices?.join('') ?? '', /待核\/演示/u)
+  assert.match(answer.notices?.join('') ?? '', /脱敏演示资料/u)
   assert.doesNotMatch(answer.deliverable?.text ?? '', /待核|演示/u)
   assert.equal(answer.citations[0]?.documentId, 'example-agreement')
   assert.equal(answer.citations[0]?.downloadable, true)
   assert.equal(answer.citations[0]?.fileName, meta.fileName)
   assert.deepEqual((await ask('导出给我')).files, answer.files)
   assert.deepEqual((await ask('发我《星桥试听协议原件.pdf》')).files, answer.files)
-  assert.equal(modelCalls, 0)
+  assert.equal(modelCalls, 9)
   const response = await app.inject({ url: answer.files![0].downloadUrl, headers })
   assert.equal(response.statusCode, 200)
   assert.deepEqual(response.rawPayload, pdf)
@@ -99,7 +103,11 @@ test('named file requests return byte-identical originals with verified citation
 })
 
 test('downloads current Markdown even while an original is associated, and never returns a nearby file for a missing title', async (t) => {
-  const { app, knowledge, files } = setup(t)
+  const queries = ['退费参考协议', '退费正式协议', '退费正式协议']
+  const { app, knowledge, files } = setup(t, { model: { async generate(request, signal) {
+    if ('tasks' in request.schema.properties) return { tasks: [plan(queries.shift()!, 'file')] }
+    return fixtureModel().generate(request, signal)
+  } } })
   knowledge.importMarkdown(markdown('refund-sample', '退费参考协议'))
   const current = markdown('refund-sample', '退费参考协议', 2)
   knowledge.importMarkdown(current)
@@ -118,16 +126,14 @@ test('downloads current Markdown even while an original is associated, and never
 
   for (const question of ['把《退费正式协议》文件发我', '给我一份退费正式协议']) {
     const missing = await ask(question)
-    assert.equal(missing.kind, 'insufficient')
-    assert.match(missing.title, /没有找到/u)
-    assert.match(missing.steps.join(' '), /知识库页搜索.*不会编造/u)
+    assert.equal(missing.kind, 'needs_verification')
     assert.equal(missing.files, undefined)
     assert.deepEqual(missing.citations, [])
   }
 })
 
 test('file access follows account isolation and Leader permissions, with replacement and removal', async (t) => {
-  const { app, db, knowledge, files } = setup(t)
+  const { app, db, knowledge, files } = setup(t, { model: fixtureModel('file', '私有表格.pdf') })
   const shared = markdown('shared', '共享参考资料', 1, 'reviewed')
   knowledge.importMarkdown(shared)
   const [owner, visitor, leader] = await Promise.all([
@@ -151,7 +157,7 @@ test('file access follows account isolation and Leader permissions, with replace
   assert.equal((await upload(id, visitor)).statusCode, 404)
   assert.equal((await remove(id, leader)).statusCode, 404)
   assert.equal((await app.inject({ url: download('missing'), headers: owner })).statusCode, 404)
-  assert.equal((await (await conversation(app, visitor))('把《私有表格.pdf》文件发我')).kind, 'insufficient')
+  assert.equal((await (await conversation(app, visitor))('把《私有表格.pdf》文件发我')).kind, 'needs_verification')
   assert.equal((await (await conversation(app, owner))('把《私有表格.pdf》文件发我')).files?.[0]?.visibility, 'personal')
   const denied = await upload('shared', owner)
   assert.equal(denied.statusCode, 403)
@@ -196,36 +202,6 @@ test('rejects unsafe names or contents and keeps the previous original on a reje
   assert.deepEqual((await app.inject({ url: download('validate'), headers })).rawPayload, pdf)
 })
 
-test('file intent preserves checklist, parent reply, trial rule, real-time verification, and writing routes', async (t) => {
-  const { app, knowledge } = setup(t)
-  for (const name of ['consultation-review.v1', 'notes.v1', 'training.v1']) {
-    knowledge.importMarkdown(readFileSync(new URL(`../fixtures/knowledge/${name}.md`, import.meta.url), 'utf8'))
-  }
-  knowledge.importMarkdown(markdown('trial-checklist', '预约试听前核对表'))
-  const headers = await register(app, 'file.guardrails')
-  const checklist = await conversation(app, headers)
-  for (const question of ['预约试听前要核对什么？', '给我一份空白核对表，每项单独一行。']) {
-    const answer = await checklist(question)
-    assert.equal(answer.deliverable?.kind, 'checklist', question)
-    assert.equal(answer.files, undefined)
-  }
-
-  knowledge.importMarkdown(`---\nid: parent-outcome\nversion: 1\ntitle: 不确定课堂效果 · 报名沟通案例\nsource: 合成测试资料\nstatus: sample\n---\n\n- 顾问示例：您最希望先看到孩子出现什么变化？\n\n- 顾问示例：如果您愿意，我先核实试听安排，请老师在试听时重点观察，结束后反馈。`)
-  const parent = await (await conversation(app, headers))('家长说不知道学了以后效果怎么样，我下一句怎么回？给我一句能直接发到微信的。')
-  assert.equal(parent.deliverable?.kind, 'parent_message')
-  assert.equal(parent.files, undefined)
-
-  for (const [question, expected] of [
-    ['线上试听能直接安排吗？孩子只有周日上午有空。', 'needs_more_info'],
-    ['这笔试听退款到哪一步了？今天能到账吗？', 'needs_verification'],
-    ['帮我写一条朋友圈文案，介绍我们校区的试听活动。', 'conversation'],
-  ] as const) {
-    const answer = await (await conversation(app, headers))(question)
-    assert.equal(answer.kind, expected, question)
-    assert.equal(answer.files, undefined)
-  }
-})
-
 test('downloads only the current public sections of read-only team knowledge', async (t) => {
   const snapshot = openDatabase(':memory:')
   snapshot.exec(`
@@ -250,7 +226,7 @@ test('downloads only the current public sections of read-only team knowledge', a
       isCurrent() { return true }
     },
   }, (items) => [...items], () => {})
-  const { app } = setup(t, { teamKnowledge })
+  const { app } = setup(t, { teamKnowledge, model: fixtureModel('file', '快照协议') })
   const headers = await register(app, 'file.snapshot')
   const response = await app.inject({ url: download('linked-team.agreement'), headers })
   assert.equal(response.statusCode, 200, response.body)
@@ -258,15 +234,6 @@ test('downloads only the current public sections of read-only team knowledge', a
   const answer = await (await conversation(app, headers))('把《快照协议》文件发我')
   assert.equal(answer.files?.[0]?.size, response.rawPayload.length)
   assert.equal(answer.files?.[0]?.downloadUrl, download('linked-team.agreement'))
-})
-
-test('file intent distinguishes requesting a copy from questions about agreements or downloads', () => {
-  for (const prompt of ['需要哪些退款文件？', '退费协议写了什么？', '我要签署退费协议', '给我解释退费协议', '支持下载吗？']) {
-    assert.equal(isFileRequest(prompt), false, prompt)
-  }
-  for (const prompt of ['帮我找续班统计表.xlsx', '下载新人入职手册', '有《退费协议》吗？', '请把《示例协议》发我']) {
-    assert.equal(isFileRequest(prompt), true, prompt)
-  }
 })
 
 test('result validation requires structured file metadata and forbids files on conversation answers', () => {

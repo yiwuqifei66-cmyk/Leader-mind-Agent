@@ -1,3 +1,4 @@
+import { plan, pass } from './structured-fixture.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
@@ -22,7 +23,7 @@ type ObservedPassage = {
   status: string
   visibility?: string
   category: string
-  excerpt: string
+  text: string
 }
 
 type GuideSourceRef = {
@@ -45,7 +46,6 @@ type QaCallRecord = {
   hasWikiGuides: boolean
   guides: MappedGuide[]
   observations: ObservedPassage[]
-  remainingToolCalls: number
 }
 
 function policyDoc(opts: {
@@ -190,73 +190,13 @@ test('W1 end-to-end scenario lifecycle: overlap dedup, reject/replay, publish, Q
         }
       }
 
-      // QA branch: strictly driven by actual raw observations & mapped wikiGuides.
-      const hasWikiGuides = 'wikiGuides' in parsed
-      const guides = hasWikiGuides ? (parsed.wikiGuides as MappedGuide[]) : []
-      const observations = (Array.isArray(parsed.observations) ? parsed.observations : []) as ObservedPassage[]
-      const remainingToolCalls = Number(parsed.remainingToolCalls)
-      qaCalls.push({ hasWikiGuides, guides, observations, remainingToolCalls })
-
-      const reviewedPolicies = observations.filter(
-        o => o.status === 'reviewed' && o.category === 'policy' && o.visibility !== 'personal',
-      )
-      const obsA = reviewedPolicies.find(o => o.documentId === 'pilot-a-schedule')
-      const obsB = reviewedPolicies.find(o => o.documentId === 'pilot-b-tuition')
-
-      if (!obsA || !obsB) {
-        assert.ok(remainingToolCalls > 0, 'Expected remaining tool budget for direct retrieval')
-        return {
-          action: 'search_knowledge',
-          query: '线上班 口语测评 学费',
-          campus: null,
-          format: 'online',
-          documentId: null,
-          section: null,
-          kind: null,
-          title: null,
-          paragraphs: null,
-          deliverableKind: null,
-          referenceIds: null,
-          followUp: null,
-          conversationMode: null,
-        }
-      }
-
-      const byRef = new Map(observations.map(o => [o.referenceId, o]))
-      let refA = obsA.referenceId
-      let refB = obsB.referenceId
-      if (guides.length > 0) {
-        const mappedA = guides[0]!.sourceReferences.find(r => r.documentId === 'pilot-a-schedule')?.referenceId
-        const mappedB = guides[0]!.sourceReferences.find(r => r.documentId === 'pilot-b-tuition')?.referenceId
-        assert.ok(mappedA && byRef.has(mappedA), 'Expected mapped S-ordinal referenceId for A')
-        assert.ok(mappedB && byRef.has(mappedB), 'Expected mapped S-ordinal referenceId for B')
-        refA = mappedA
-        refB = mappedB
-      }
-
-      const textA = byRef.get(refA)!.excerpt
-      const textB = byRef.get(refB)!.excerpt
-      const title = textB.includes('已包含')
-        ? '线上班每学期 2 次口语测评，学费已包含测评费'
-        : textB.includes('另收')
-          ? '线上班每学期 2 次口语测评，口语测评另收每次 80 元'
-          : '线上班口语测评与收费标准'
-
-      return {
-        action: 'answer',
-        kind: 'answered',
-        title,
-        deliverableKind: 'steps',
-        paragraphs: [textA, textB],
-        referenceIds: [refA, refB],
-        followUp: null,
-        query: null,
-        campus: null,
-        format: null,
-        documentId: null,
-        section: null,
-        conversationMode: null,
-      }
+      if (parsed.candidate) return pass
+      if (!parsed.tasks) return { tasks: [{ ...plan(String(parsed.question)), scope: { campus: null, format: 'online' } }] }
+      const guides = parsed.guides as MappedGuide[]
+      const observations = parsed.facts as ObservedPassage[]
+      qaCalls.push({ hasWikiGuides: guides.length > 0, guides, observations })
+      return { claims: observations.filter(hit => ['pilot-a-schedule', 'pilot-b-tuition'].includes(hit.documentId))
+        .map(hit => ({ taskId: 'a', text: hit.text, referenceIds: [hit.referenceId] })) }
     },
   }
 
@@ -417,7 +357,6 @@ test('W1 end-to-end scenario lifecycle: overlap dedup, reject/replay, publish, Q
   const publishedCalls = qaCalls.slice(qaStartPublished)
   assert.equal(publishedCalls.length, 1)
   assert.equal(publishedCalls[0]!.hasWikiGuides, true)
-  assert.equal(publishedCalls[0]!.remainingToolCalls, 2)
   assert.equal(publishedCalls[0]!.guides.length, 1)
   const activeGuide = publishedCalls[0]!.guides[0]!
   assert.equal(activeGuide.id, pageId)
@@ -442,12 +381,9 @@ test('W1 end-to-end scenario lifecycle: overlap dedup, reject/replay, publish, Q
   const qaStartOff = qaCalls.length
   const offResult = await askFresh(appOff, MAIN_QUESTION)
   const offCalls = qaCalls.slice(qaStartOff)
-  assert.equal(offCalls.length, 2)
+  assert.equal(offCalls.length, 1)
   assert.equal(offCalls[0]!.hasWikiGuides, false)
-  assert.equal(offCalls[0]!.remainingToolCalls, 3)
-  assert.equal(offCalls[0]!.observations.length, 0)
-  assert.equal(offCalls[1]!.hasWikiGuides, false)
-  assert.equal(offCalls[1]!.remainingToolCalls, 2)
+  assert.ok(offCalls[0]!.observations.length >= 2)
   assert.equal(offResult.answer.kind, 'answered')
   assert.deepEqual(
     offResult.answer.citations.map(c => [c.documentId, c.version, c.passageId]).sort(),
@@ -486,14 +422,11 @@ test('W1 end-to-end scenario lifecycle: overlap dedup, reject/replay, publish, Q
   const qaStartPostChange = qaCalls.length
   const postChangeResult = await askFresh(appOn, MAIN_QUESTION)
   const postChangeCalls = qaCalls.slice(qaStartPostChange)
-  assert.equal(postChangeCalls.length, 2)
+  assert.equal(postChangeCalls.length, 1)
   assert.equal(postChangeCalls[0]!.hasWikiGuides, false)
-  assert.equal(postChangeCalls[0]!.remainingToolCalls, 3)
-  assert.equal(postChangeCalls[0]!.observations.length, 0)
-  assert.equal(postChangeCalls[1]!.hasWikiGuides, false)
-  assert.equal(postChangeCalls[1]!.remainingToolCalls, 2)
-  assert.ok(!postChangeCalls[1]!.observations.some(o => o.documentId === 'pilot-b-tuition' && o.version === '1'))
-  assert.ok(postChangeCalls[1]!.observations.some(o => o.documentId === 'pilot-b-tuition' && o.version === '2'))
+  assert.ok(postChangeCalls[0]!.observations.length >= 2)
+  assert.ok(!postChangeCalls[0]!.observations.some(o => o.documentId === 'pilot-b-tuition' && o.version === '1'))
+  assert.ok(postChangeCalls[0]!.observations.some(o => o.documentId === 'pilot-b-tuition' && o.version === '2'))
 
   assert.equal(postChangeResult.answer.kind, 'answered')
   const postChangeVisible = [

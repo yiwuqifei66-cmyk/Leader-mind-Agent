@@ -1,4 +1,3 @@
-import { trialSubject, words } from './agent/terms.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -29,24 +28,6 @@ type LinkedStore = {
 type LinkedPackage = {
   KnowledgeService: new (db: DatabaseSync) => LinkedService
   KnowledgeStore: new (db: DatabaseSync) => LinkedStore
-}
-
-const scenarios = {
-  refund: words('退费', '退款', '返款'),
-  trial: trialSubject,
-}
-const trialTasks = {
-  reschedule: words('改约', '改期', '调期', '时间冲突', '冲突了'),
-  booking: words('预约', '安排', '排课', '留位', '名额', '能直接排', '直接约'),
-}
-
-function rankHint(query: string): RankHint {
-  if (scenarios.refund.test(query)) return { query, scenario: 'refund' }
-  if (scenarios.trial.test(query)) {
-    if (trialTasks.reschedule.test(query)) return { query, scenario: 'trial', task: 'reschedule' }
-    if (trialTasks.booking.test(query)) return { query, scenario: 'trial', task: 'booking' }
-  }
-  return { query }
 }
 
 function linkedPassage(citation: LinkedCitation): KnowledgePassage | null {
@@ -115,12 +96,12 @@ export class TeamKnowledge {
       passage, citationId: passage.documentId, title: passage.title,
       text: `${passage.section}\n${passage.text}`,
     }))
-    return this.prefer(items, rankHint(query)).map(({ passage }) => passage)
+    return this.prefer(items, { query }).map(({ passage }) => passage)
       .sort((left, right) => Number(left.category === 'leader_script') - Number(right.category === 'leader_script'))
   }
 
   search(query: string, conditions: SearchConditions = {}): KnowledgePassage[] {
-    const reviewed = this.service.retrieve({ ...rankHint(query), viewer: employee, conditions, purpose: 'mixed' })
+    const reviewed = this.service.retrieve({ query, viewer: employee, conditions, purpose: 'mixed' })
     const formal = reviewed.documents.map(linkedPassage).filter((passage) => passage !== null)
     const samples = this.samples.searchSamples(query, conditions).flatMap((passage) => {
       const visible = this.preview(idPrefix + passage.documentId, passage.version, passage.passageId)

@@ -1,7 +1,5 @@
-import { createHash, randomBytes } from 'node:crypto'
+﻿import { createHash, randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { isConditionReply, isRefundStageReply, prepareContext } from './agent/context.js'
-import { isBusinessProcedureRequest, isDraftRequest, isUnknownReply, isVagueRequest } from './agent/dialogue.js'
 import { RequestError } from './contracts.js'
 import type { Answer, Run } from './contracts.js'
 import { writeTransaction } from './database.js'
@@ -161,14 +159,11 @@ function isExcludedAnswerContext(answer: Answer | undefined): boolean {
 function isExcludedQuestionText(text: string): boolean {
   if (SOCIAL_RE.test(text)) return true
   if (isSensitiveOrPrivateQuestion(text)) return true
-  if (isDraftRequest(text) && !SHARED_POLICY_SIGNAL_RE.test(text) && !isBusinessProcedureRequest(text)) return true
   return false
 }
 
 function mightDependOnHistory(question: string): boolean {
   if (HISTORY_CUE_RE.test(question)) return true
-  if (isConditionReply(question) || isRefundStageReply(question)
-    || isUnknownReply(question) || isVagueRequest(question)) return true
   return question.length <= 40 && !NEW_QUESTION_RE.test(question)
 }
 
@@ -415,7 +410,6 @@ export class WikiGapStore {
     const dedupKey = hashMessageKey(run.messageId)
     if (this.db.prepare('SELECT 1 FROM wiki_gap_events WHERE dedup_key = ?').get(dedupKey)) return
 
-    let history: Array<{ question: string; answer?: Answer }> = []
     if (needsHistory) {
       const earlierRows = this.db.prepare(
         'SELECT id, question, attachment_id FROM messages WHERE conversation_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 12',
@@ -427,49 +421,21 @@ export class WikiGapStore {
         const latestAnswerStmt = this.db.prepare(
           'SELECT answer FROM runs WHERE message_id = ? ORDER BY rowid DESC LIMIT 1',
         )
-        const earlierTurnsNewestFirst: Array<{ question: string; answer?: Answer }> = []
         for (const entry of earlierRows) {
           const latest = latestAnswerStmt.get(entry.id) as { answer: string | null } | undefined
           const priorAnswer = safeParseAnswer(latest?.answer)
           if (isExcludedAnswerContext(priorAnswer)) {
             return
           }
-          earlierTurnsNewestFirst.push({
-            question: entry.question,
-            answer: priorAnswer,
-          })
         }
-        history = [...earlierTurnsNewestFirst].reverse().map(({ question, answer: priorAnswer }) => ({
-          question,
-          ...(priorAnswer ? { answer: priorAnswer } : {}),
-        }))
       }
     }
 
-    const context = prepareContext({
-      runId: run.id,
-      question: trimmedQuestion,
-      history,
-    })
-
-    if (context.intent === 'actual_record') return
-    if (context.cannotSupplyDetails || context.hasOrphanedConditions) return
-    if (context.intent === 'refund_case' && context.refundStage === 'submitted') return
-
-    const combinedText = context.topicQuestion === trimmedQuestion
-      ? trimmedQuestion
-      : `${context.topicQuestion}\n${trimmedQuestion}`
-    if (isExcludedQuestionText(combinedText)) return
-
-    const topic = classifyTopic(context.scene, combinedText)
-    if (!isEligibleSharedPolicyGap(topic, context.intent, combinedText)) return
-
-    const gapType = classifyGapType(topic, context.intent, answer)
-    const scope: WikiGapScope = context.format === 'online'
-      ? 'online'
-      : context.format === 'offline'
-        ? 'offline'
-        : 'general'
+    const topic = classifyTopic('general', trimmedQuestion)
+    if (!isEligibleSharedPolicyGap(topic, 'method', trimmedQuestion)) return
+    const gapType = classifyGapType(topic, 'method', answer)
+    // No structured campus/channel metadata on historical answers.
+    const scope: WikiGapScope = 'general'
 
     const sourceRef = hashConversationRef(run.conversationId)
     const now = new Date().toISOString()

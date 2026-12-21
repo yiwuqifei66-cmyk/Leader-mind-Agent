@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import { canonicalPreference, classifyPreference, preferenceScope } from '../agent/memory-preferences.js'
+import { isPresentationPreference } from '../agent/memory-preferences.js'
 import { RequestError } from '../contracts.js'
 import type { MemoryExtractor } from '../personal-memory.js'
 import { notFound } from '../workbench-store.js'
@@ -44,9 +44,7 @@ function supported(result: Extraction, entries: Entry[]): Extraction {
 }
 
 function lowRisk({ kind, confidence, quote, text, scope }: Candidate) {
-  const format = classifyPreference(quote)
-  return kind === 'preference' && confidence === 'explicit' && format && text === canonicalPreference[format]
-    && scope === preferenceScope(format, quote) && /以后|今后|长期|一直|每次|默认|通常|习惯|偏好|从来|一贯/u.test(quote)
+  return kind === 'preference' && confidence === 'explicit' && isPresentationPreference(text, scope) && /以后|今后|长期|一直|每次|默认|通常|习惯|偏好|从来|一贯/u.test(quote)
     && !/仅这次|这一次|本次|今天|临时|只在这次/u.test(quote)
     && !/审批|授权|免审|账号|密钥|密码|身份证|手机号|退款|转账|凭据/u.test(quote)
 }

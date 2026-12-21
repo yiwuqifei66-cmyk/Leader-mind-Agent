@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import pg from 'pg'
-import { extractPersonalMemory } from '../src/agent/memory-extraction.js'
+import { extractPersonalMemory as extract } from '../src/agent/memory-extraction.js'
 import { createApp } from '../src/app.js'
 import { openDatabase } from '../src/database.js'
 import type { MemoryExtractor } from '../src/personal-memory.js'
@@ -13,6 +13,14 @@ import { PostgresPersonalStore } from '../src/postgres/personal.js'
 import { WorkbenchStore } from '../src/workbench-store.js'
 
 const rawUrl = process.env.WORKBENCH_PG_TEST_URL
+
+const extractPersonalMemory: MemoryExtractor = input => extract({ ...input, model: {
+  async generate(request) {
+    const [{ sourceId, quotes: [quote] }] = JSON.parse(request.input)
+    const text = quote === '以后我希望先交代背景。' ? '先交代背景' : '先讲结论'
+    return { summary: quote, candidates: [{ sourceId, text, scope: '通用', quote, kind: 'preference', confidence: 'explicit' }] }
+  },
+} })
 
 function gate() {
   let open!: () => void

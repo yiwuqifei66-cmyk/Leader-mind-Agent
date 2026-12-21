@@ -1,3 +1,5 @@
+import { plan, pass } from './structured-fixture.js'
+import { reject } from './structured-fixture.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
@@ -10,6 +12,18 @@ import { KnowledgeStore } from '../src/knowledge.js'
 import { formatStructuredScenarioBody, scenarioPageIdFor } from '../src/wiki-scenario.js'
 import { WikiStore, type WikiDraft } from '../src/wiki-store.js'
 import { WorkbenchStore } from '../src/workbench-store.js'
+
+function scenarioReply(data: any, docs: string[]) {
+  if (data.candidate) return pass
+  if (!data.tasks) {
+    const format = data.question === '线下班请假怎么补课？' ? 'offline' : 'online'
+    const intent = data.question === '这位学员的报名费到账了吗？' ? 'actual_record' : 'method'
+    return { tasks: [{ ...plan(data.question, intent), scope: { campus: null, format } }] }
+  }
+  return { claims: data.facts.filter(hit => docs.includes(hit.documentId))
+    .map(hit => ({ taskId: 'a', text: hit.text, referenceIds: [hit.id] })) }
+}
+
 
 const ONLINE_SCOPE = '{"campus":{"kind":"all"},"format":"online"}'
 const OFFLINE_SCOPE = '{"campus":{"kind":"all"},"format":"offline"}'
@@ -237,29 +251,7 @@ test('positive lifecycle: create A+B scenario, inspect/edit/approve, answer main
           issues: [],
         }
       }
-      // QA call
-      const guides = parsed.wikiGuides as Array<{ id: string; version: number; sourceReferences: Array<{ ordinal: string; referenceId: string }> }>
-      assert.ok(Array.isArray(guides) && guides.length === 1)
-      const ref1 = guides[0]!.sourceReferences.find(r => r.ordinal === 'S1')!.referenceId
-      const ref2 = guides[0]!.sourceReferences.find(r => r.ordinal === 'S2')!.referenceId
-      return {
-        action: 'answer',
-        kind: 'answered',
-        title: '线上班每学期 2 次口语测评，学费已包含测评费',
-        deliverableKind: 'steps',
-        paragraphs: [
-          '线上班每学期有 12 次常规课，另安排 2 次口语测评。',
-          '线上班每学期学费 1,200 元，已包含当学期口语测评费用。',
-        ],
-        referenceIds: [ref1, ref2],
-        followUp: null,
-        query: null,
-        campus: null,
-        format: null,
-        documentId: null,
-        section: null,
-        conversationMode: null,
-      }
+      return scenarioReply(parsed, ['pilot-a-schedule', 'pilot-b-tuition'])
     },
   })
   seedPilotCorpus(db, knowledge)
@@ -335,19 +327,16 @@ test('positive lifecycle: create A+B scenario, inspect/edit/approve, answer main
   })
   assert.equal(postApproveReplay.statusCode, 409)
 
-  // Main question hits published scenario with ordinary wiki prompt (NOT price prompt) and remainingToolCalls === 2
   const ans1 = await ask('线上班每学期几次口语测评，学费包含测评费吗？')
   assert.equal(ans1.kind, 'answered')
   assert.deepEqual(
     ans1.citations.map(c => [c.documentId, c.version, c.passageId]).sort(),
     [['pilot-a-schedule', '1', 'p1'], ['pilot-b-tuition', '1', 'p1']],
   )
-  const qaReq = seenRequests.at(-1)!
-  assert.equal(qaReq.input.remainingToolCalls, 2)
+  const qaReq = seenRequests.filter(item => item.input.guides).at(-1)!
   assert.equal('priceTopic' in qaReq.input, false)
   assert.doesNotMatch(qaReq.instructions, /priceTopic 是当前用户的价格异议写作需求/u)
-  assert.match(qaReq.instructions, /sourceReferences/u)
-  const guide = (qaReq.input.wikiGuides as Array<{ id: string; version: number; sourceReferences: unknown[] }>)[0]!
+  const guide = (qaReq.input.guides as Array<{ id: string; version: number; sourceReferences: unknown[] }>)[0]!
   assert.equal(guide.id, draft.page.id)
   assert.equal(guide.version, 1)
   assert.equal(guide.sourceReferences.length, 2)
@@ -355,58 +344,15 @@ test('positive lifecycle: create A+B scenario, inspect/edit/approve, answer main
   // Unseen synonymous phrasing also matches the scenario without hardcoding
   const ans2 = await ask('线上班一学期安排多少次口语测评，另外学费里含不含测评费？')
   assert.equal(ans2.kind, 'answered')
-  assert.equal((seenRequests.at(-1)!.input.wikiGuides as unknown[]).length, 1)
+  assert.equal((seenRequests.filter(item => item.input.guides).at(-1)!.input.guides as unknown[]).length, 1)
 })
 
-test('T02: when assessment count moves from A to E, scenario supplements gap via normal search_knowledge tool', async t => {
+test('T02: when assessment count moves from A to E, scenario supplements gap via full-text retrieval', async t => {
   let step = 0
   const { db, knowledge, ask } = await setup(t, {
-    async generate(request: ModelRequest) {
-      step += 1
-      const parsed = JSON.parse(request.input) as {
-        remainingToolCalls: number
-        observations: Array<{ referenceId: string; documentId: string; text?: string }>
-      }
-      if (step === 1) {
-        assert.equal(parsed.remainingToolCalls, 2)
-        // Only B is preloaded; model supplements missing assessment count via normal tool
-        return {
-          action: 'search_knowledge',
-          query: '线上班 口语测评 次数',
-          campus: null,
-          format: 'online',
-          documentId: null,
-          section: null,
-          kind: null,
-          title: null,
-          paragraphs: null,
-          deliverableKind: null,
-          referenceIds: null,
-          followUp: null,
-          conversationMode: null,
-        }
-      }
-      assert.equal(parsed.remainingToolCalls, 1)
-      const refB = parsed.observations.find(o => o.documentId === 'pilot-b-tuition')!.referenceId
-      const refE = parsed.observations.find(o => o.documentId === 'pilot-e-process')!.referenceId
-      return {
-        action: 'answer',
-        kind: 'answered',
-        title: '线上班每学期 2 次口语测评，学费已含测评费',
-        deliverableKind: 'steps',
-        paragraphs: [
-          '线上班每学期安排 2 次口语测评，由任课老师安排。',
-          '线上班每学期学费 1,200 元，已包含当学期口语测评费用。',
-        ],
-        referenceIds: [refE, refB],
-        followUp: null,
-        query: null,
-        campus: null,
-        format: null,
-        documentId: null,
-        section: null,
-        conversationMode: null,
-      }
+    async generate(request) {
+      step++
+      return scenarioReply(JSON.parse(request.input), ['pilot-b-tuition', 'pilot-e-process'])
     },
   })
 
@@ -458,7 +404,7 @@ test('T02: when assessment count moves from A to E, scenario supplements gap via
   wiki.approve(draft.id, draft.revision, 'reviewer')
 
   const answer = await ask('线上班每学期几次口语测评，学费包含测评费吗？')
-  assert.equal(step, 2)
+  assert.equal(step, 3)
   assert.equal(answer.kind, 'answered')
   assert.deepEqual(
     answer.citations.map(c => c.documentId).sort(),
@@ -467,70 +413,19 @@ test('T02: when assessment count moves from A to E, scenario supplements gap via
 })
 
 test('T03 & wrong evidence: drops unsupported fee inclusion claim, preserves supported count, blocks fabricated/case evidence', async t => {
+  let reviews = 0
   let mode: 't03-overclaim' | 'wrong-evidence' | 'docid-fallback' = 't03-overclaim'
   const { db, knowledge, ask, askRun } = await setup(t, {
-    async generate(request: ModelRequest) {
-      const parsed = JSON.parse(request.input) as {
-        observations: Array<{ referenceId: string; documentId: string }>
+    async generate(request) {
+      const data = JSON.parse(request.input)
+      if (data.candidate) {
+        reviews++
+        return mode === 't03-overclaim' ? pass : reject
       }
-      const refA = parsed.observations.find(o => o.documentId === 'pilot-a-schedule')!.referenceId
-      const refB = parsed.observations.find(o => o.documentId === 'pilot-b-tuition')!.referenceId
-      const refE = parsed.observations.find(o => o.documentId === 'pilot-e-process')!.referenceId
-      if (mode === 't03-overclaim') {
-        // Model erroneously claims tuition includes oral assessment fee even though T03 B removed that sentence and E only says 现场不收款
-        return {
-          action: 'answer',
-          kind: 'answered',
-          title: '线上班每学期 2 次口语测评，学费已包含测评费',
-          deliverableKind: 'steps',
-          paragraphs: [
-            '线上班每学期安排 2 次口语测评。',
-            '线上班学费已包含当学期口语测评费用，现场不另收钱。',
-          ],
-          referenceIds: [refA, refB, refE],
-          followUp: null,
-          query: null,
-          campus: null,
-          format: null,
-          documentId: null,
-          section: null,
-          conversationMode: null,
-        }
-      }
-      if (mode === 'wrong-evidence') {
-        // Model hallucinates 50元 from expired C while citing A
-        return {
-          action: 'answer',
-          kind: 'answered',
-          title: '每次测评另收 50 元',
-          deliverableKind: 'steps',
-          paragraphs: ['每次口语测评另收 50 元。'],
-          referenceIds: [refA],
-          followUp: null,
-          query: null,
-          campus: null,
-          format: null,
-          documentId: null,
-          section: null,
-          conversationMode: null,
-        }
-      }
-      // docid-fallback: model passes documentId instead of run-scoped referenceId
-      return {
-        action: 'answer',
-        kind: 'answered',
-        title: '线上班每学期 2 次口语测评',
-        deliverableKind: 'steps',
-        paragraphs: ['线上班每学期安排 2 次口语测评。'],
-        referenceIds: ['pilot-a-schedule'],
-        followUp: null,
-        query: null,
-        campus: null,
-        format: null,
-        documentId: null,
-        section: null,
-        conversationMode: null,
-      }
+      if (!data.tasks) return scenarioReply(data, [])
+      const hit = data.facts.find(item => item.documentId === 'pilot-a-schedule')
+      return { claims: [{ taskId: 'a', text: mode === 'wrong-evidence' ? '收费50元' : hit.text,
+        referenceIds: [mode === 'docid-fallback' ? hit.documentId : hit.id] }] }
     },
   })
 
@@ -593,20 +488,22 @@ test('T03 & wrong evidence: drops unsupported fee inclusion claim, preserves sup
   assert.match(partial.steps[0]!, /2\s*次口语测评/u)
   assert.doesNotMatch(partial.steps.join('\n'), /已包含.*测评费|不另收钱/u)
   assert.doesNotMatch(partial.title, /已包含.*测评费/u)
-  assert.match(partial.followUp ?? '', /核实/u)
   assert.deepEqual(partial.citations.map(c => c.documentId), ['pilot-a-schedule'])
 
   // 2. Wrong / fabricated evidence (50元 from expired C) -> downgraded to insufficient with no citations
   mode = 'wrong-evidence'
   const wrong = await ask('线上班每学期几次口语测评，学费包含测评费吗？')
-  assert.equal(wrong.kind, 'insufficient')
+  assert.equal(wrong.kind, 'needs_verification')
   assert.deepEqual(wrong.citations, [])
   assert.doesNotMatch(wrong.steps.join('\n'), /50/u)
 
   // 3. Passing documentId instead of run-scoped referenceId is rejected in scenario mode
   mode = 'docid-fallback'
   const badRefRun = await askRun('线上班每学期几次口语测评，学费包含测评费吗？')
-  assert.equal(badRefRun.status, 'failed')
+  assert.equal(badRefRun.answer?.kind, 'needs_verification')
+  assert.deepEqual(badRefRun.answer?.citations, [])
+  assert.equal(badRefRun.text, '')
+  assert.equal(reviews, 2)
 })
 
 test('creation guards: no model, fabricated ordinal/quote, mixed/missing scope, source change during generation', async t => {
@@ -737,102 +634,35 @@ test('creation guards: no model, fabricated ordinal/quote, mixed/missing scope, 
 
 test('stale replacement, mid-generation withdrawal, empty-wiki parity, >6 distractors specificity, and regression', async t => {
   // Compare wiki disabled vs wiki enabled with no published pages: identical prompt & budget
-  const prompts: Array<{ instructions: string; hasWikiGuides: boolean; remaining: number }> = []
+  const prompts: string[] = []
   for (const enabled of [false, true]) {
     const { db, knowledge, ask } = await setup(t, {
-      async generate(request: ModelRequest) {
-        const parsed = JSON.parse(request.input) as Record<string, unknown>
-        if (!Array.isArray(parsed.observations) || parsed.observations.length === 0) {
-          prompts.push({
-            instructions: request.instructions,
-            hasWikiGuides: 'wikiGuides' in parsed,
-            remaining: Number(parsed.remainingToolCalls),
-          })
-          return {
-            action: 'search_knowledge',
-            query: '线上班 口语测评',
-            campus: null,
-            format: 'online',
-            documentId: null,
-            section: null,
-            kind: null,
-            title: null,
-            paragraphs: null,
-            deliverableKind: null,
-            referenceIds: null,
-            followUp: null,
-            conversationMode: null,
-          }
+      async generate(request) {
+        const data = JSON.parse(request.input)
+        if (data.tasks && !data.candidate) {
+          prompts.push(request.instructions)
+          assert.deepEqual(data.guides, [])
         }
-        const obs = parsed.observations as Array<{ referenceId: string }>
-        return {
-          action: 'answer',
-          kind: 'answered',
-          title: '线上班每学期 2 次口语测评',
-          deliverableKind: 'steps',
-          paragraphs: ['线上班每学期安排 2 次口语测评。'],
-          referenceIds: [obs[0]!.referenceId],
-          followUp: null,
-          query: null,
-          campus: null,
-          format: null,
-          documentId: null,
-          section: null,
-          conversationMode: null,
-        }
+        return scenarioReply(data, ['pilot-a-schedule'])
       },
     }, enabled)
     seedPilotCorpus(db, knowledge)
     await ask('线上班每学期几次口语测评？')
   }
-  assert.equal(prompts[0]!.hasWikiGuides, false)
-  assert.equal(prompts[1]!.hasWikiGuides, false)
-  assert.equal(prompts[0]!.remaining, 3)
-  assert.equal(prompts[1]!.remaining, 3)
-  assert.equal(prompts[0]!.instructions, prompts[1]!.instructions)
+  assert.equal(prompts.length, 2)
+  assert.equal(prompts[0], prompts[1])
 
   // Specificity > 6 distractors, wrong format skip, mid-generation withdrawal, source replacement, and regression
   let withdrawDuringAnswer: (() => void) | undefined
   let lastSeenInput: Record<string, unknown> | undefined
   const { db, knowledge, ask, askRun } = await setup(t, {
-    async generate(request: ModelRequest) {
-      const parsed = JSON.parse(request.input) as Record<string, unknown>
-      lastSeenInput = parsed
-      withdrawDuringAnswer?.()
-      withdrawDuringAnswer = undefined
-      const obs = parsed.observations as Array<{ referenceId: string; documentId: string; version: string }>
-      if (!obs.length) {
-        return {
-          action: 'search_knowledge',
-          query: '请假 补课',
-          campus: null,
-          format: 'online',
-          documentId: null,
-          section: null,
-          kind: null,
-          title: null,
-          paragraphs: null,
-          deliverableKind: null,
-          referenceIds: null,
-          followUp: null,
-          conversationMode: null,
-        }
-      }
-      return {
-        action: 'answer',
-        kind: 'answered',
-        title: '线上班请假可预约 1 次录播补课',
-        deliverableKind: 'steps',
-        paragraphs: ['线上班请假需提前 24 小时报备，可预约 1 次录播补课。'],
-        referenceIds: [obs[0]!.referenceId],
-        followUp: null,
-        query: null,
-        campus: null,
-        format: null,
-        documentId: null,
-        section: null,
-        conversationMode: null,
-      }
+    async generate(request) {
+      const data = JSON.parse(request.input)
+      if (data.candidate) {
+        withdrawDuringAnswer?.()
+        withdrawDuringAnswer = undefined
+      } else if (data.tasks) lastSeenInput = data
+      return scenarioReply(data, ['topic2-leave-policy'])
     },
   })
 
@@ -904,27 +734,27 @@ test('stale replacement, mid-generation withdrawal, empty-wiki parity, >6 distra
   // Specific scenario wins despite 8 broad distractors, and skips the inapplicable offline linked page!
   const topic2Ans = await ask('线上班请假怎么补课？')
   assert.equal(topic2Ans.kind, 'answered')
-  const matchedGuides = lastSeenInput!.wikiGuides as Array<{ id: string }>
+  const matchedGuides = lastSeenInput!.guides as Array<{ id: string }>
   assert.equal(matchedGuides.length, 1)
   assert.equal(matchedGuides[0]!.id, topic2PageId)
 
   // Asking about 线下班 skips the 线上班 scenario completely (no wikiGuides injected)
   await ask('线下班请假怎么补课？')
-  assert.equal('wikiGuides' in lastSeenInput!, false)
+  assert.deepEqual(lastSeenInput!.guides.map(item => item.id), ['policy-offline-makeup'])
 
-  // Mid-generation withdrawal aborts run with WIKI_CHANGED and publishes no stale answer
+  // Withdrawal during verification must prevent publication.
   withdrawDuringAnswer = () => {
     wiki.withdraw(topic2PageId, 1, 'reviewer')
   }
   const abortedRun = await askRun('线上班请假怎么补课？')
-  assert.equal(abortedRun.status, 'failed')
-  assert.equal(abortedRun.error?.code, 'WIKI_CHANGED')
+  assert.equal(abortedRun.answer?.kind, 'needs_verification')
+  assert.deepEqual(abortedRun.answer?.citations, [])
   assert.equal(abortedRun.text, '')
 
   // After withdrawal, next question falls back cleanly to normal retrieval without wikiGuides
   const afterWithdraw = await ask('线上班请假怎么补课？')
   assert.equal(afterWithdraw.kind, 'answered')
-  assert.equal('wikiGuides' in lastSeenInput!, false)
+  assert.deepEqual(lastSeenInput!.guides, [])
 
   // Regression: actual_record still routes to deterministic needs_verification
   const record = await ask('这位学员的报名费到账了吗？')

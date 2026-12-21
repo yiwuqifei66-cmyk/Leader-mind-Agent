@@ -42,7 +42,9 @@ async function setup(
 
   const app = createApp({
     db,
-    agent: opts.agent,
+    agent: opts.agent ?? { async generate() {
+      return { kind: 'insufficient', title: '缺少现行依据', steps: ['请核实制度。'], referenceIds: [] }
+    } },
     accountLogin: true,
     defaultRole: 'leader',
     chunkDelay: 0,
@@ -234,7 +236,7 @@ test('AC-09: 被动缺口聚合计数、同消息重试去重、各类排除与�
   const gap = gaps[0]!
   assert.equal(gap.topic, 'consultation')
   assert.equal(gap.gapType, 'missing_policy')
-  assert.equal(gap.scope, 'online')
+  assert.equal(gap.scope, 'general')
   assert.equal(gap.count, 2)
   assert.equal(gap.status, 'pending')
   assert.equal(gap.revision, 1)

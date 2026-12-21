@@ -1,3 +1,4 @@
+import { publishQuote, quoteModels } from './quote-fixture.js'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import test from 'node:test'
@@ -73,21 +74,21 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
 
       const online = await submit('线上课多少钱，优惠从什么时候开始算？')
       await assert.rejects(evidence.register(other, online.runId, key), missing)
-      await assert.rejects(evidence.answerQuote(other, online.runId, 0), missing)
+      await assert.rejects(publishQuote(evidence, key, other, online.runId, 0), missing)
       await assert.rejects(evidence.register(owner, online.runId, { ...key, version: '999' }), stale)
       const hit = await evidence.register(owner, online.runId, key)
       assert.equal((await evidence.register(owner, online.runId, key)).referenceId, hit.referenceId)
       await assert.rejects(evidence.preview(owner, online.runId, key), missing)
-      await assert.rejects(evidence.answerQuote(owner, online.runId, 5), stale)
+      await assert.rejects(publishQuote(evidence, key, owner, online.runId, 5), stale)
 
       // Fail after publishing the reference to exercise the same-transaction rollback.
       await client.query("ALTER TABLE runs ADD CONSTRAINT reject_completion CHECK (status <> 'completed')")
-      await assert.rejects(evidence.answerQuote(owner, online.runId, 0), { code: '23514' })
+      await assert.rejects(publishQuote(evidence, key, owner, online.runId, 0), { code: '23514' })
       const rolledBack = await client.query('SELECT published::int FROM run_references WHERE run_id=$1', [online.runId])
       assert.deepEqual(rolledBack.rows, [{ published: 0 }])
       await client.query('ALTER TABLE runs DROP CONSTRAINT reject_completion')
 
-      const answer = await evidence.answerQuote(owner, online.runId, 0)
+      const answer = await publishQuote(evidence, key, owner, online.runId, 0)
       assert.match(answer.deliverable!.text, /700 元.+500 元[\s\S]+添加老师后 24 小时/u)
       assert.doesNotMatch(answer.deliverable!.text, /试听结束/u)
       assert.deepEqual(answer.citations.map(({ documentId, version, passageId }) => ({ documentId, version, passageId })), [key])
@@ -95,7 +96,7 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
       assert.ok(preview.text.includes('优惠有效规则'))
       await assert.rejects(evidence.preview(other, online.runId, key), missing)
       await assert.rejects(evidence.preview(owner, online.runId, { ...key, passageId: 'p2' }), missing)
-      await assert.rejects(evidence.answerQuote(owner, online.runId, 0), stale)
+      await assert.rejects(publishQuote(evidence, key, owner, online.runId, 0), stale)
       const history = await workbench.history(owner, conversation.id)
       assert.deepEqual(history.items[0]?.latestRun?.answer, answer)
 
@@ -109,18 +110,18 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
       ] as const
       for (const [change, reset] of invalidStates) {
         await client.query(`UPDATE knowledge_documents SET ${change} WHERE document_id=$1`, [key.documentId])
-        await assert.rejects(evidence.register(owner, offline.runId, key), stale)
-        await assert.rejects(evidence.answerQuote(owner, offline.runId, 0), stale)
+        await assert.rejects(evidence.register(owner, offline.runId, key, { format: 'offline' }), stale)
+        await assert.rejects(publishQuote(evidence, key, owner, offline.runId, 0, 'offline'), stale)
         await client.query(`UPDATE knowledge_documents SET ${reset} WHERE document_id=$1`, [key.documentId])
       }
       await client.query("UPDATE knowledge_passages SET text='如下。' WHERE passage_id='p1'")
-      await assert.rejects(evidence.answerQuote(owner, offline.runId, 0), stale)
+      await assert.rejects(publishQuote(evidence, key, owner, offline.runId, 0, 'offline'), stale)
       await client.query("UPDATE knowledge_passages SET text=$1 WHERE passage_id='p1'", [preview.text])
-      const second = await evidence.answerQuote(owner, offline.runId, 0)
+      const second = await publishQuote(evidence, key, owner, offline.runId, 0, 'offline')
       assert.match(second.deliverable!.text, /800 元.+600 元[\s\S]+试听结束 3 小时/u)
       assert.doesNotMatch(second.deliverable!.text, /添加老师后/u)
 
-      pilot = await createPostgresPilot(schema, { wikiEnabled: true })
+      pilot = await createPostgresPilot(schema, { wikiEnabled: true, models: quoteModels })
       const cookies = { [accountCookie]: teacher.token }
       const otherCookies = { [accountCookie]: observer.token }
       const id = randomUUID()
@@ -195,7 +196,7 @@ test('PG quotes publish the exact reviewed source with the answer and recheck sc
         documentId: key.documentId, expectedVersion: '1', markdown,
         approvedSha256: createHash('sha256').update(markdown).digest('hex'),
       })
-      await assert.rejects(evidence.answerQuote(owner, pending.runId, 0), stale)
+      await assert.rejects(publishQuote(evidence, key, owner, pending.runId, 0), stale)
       await assert.rejects(evidence.preview(owner, online.runId, key), stale)
       const replaced = await pilot.inject({ method: 'GET', url: historyUrl, cookies })
       assert.doesNotMatch(replaced.body, /700 元/)

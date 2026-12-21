@@ -1,3 +1,5 @@
+import { fixtureModel, plan, pass } from './structured-fixture.js'
+import { reject } from './structured-fixture.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
@@ -16,7 +18,7 @@ const priceId = 'team-edu-v1-course-pricing'
 const concern = '家长嫌贵，想讲价，怎么回？'
 function quote(version = '1', status = 'reviewed') {
   return ['---', 'id: ' + priceId, 'version: ' + version, 'title: 课程报价', 'source: 合成测试',
-    'status: ' + status, '---', '', '## 班型', '课程统一标价，线下班共24次面授，线上班共12次授课。'].join('\n')
+    'status: ' + status, 'scope: {"campus":{"kind":"all"},"format":"any"}', '---', '', '## 班型', '课程统一标价，线下班共24次面授，线上班共12次授课。'].join('\n')
 }
 
 async function setup(t: TestContext, model?: ModelClient, wikiEnabled = true) {
@@ -55,7 +57,20 @@ async function setup(t: TestContext, model?: ModelClient, wikiEnabled = true) {
 }
 
 test('报价按现行表头选列，线上线下分别引用正式原文，不能套错起算点', async t => {
-  const { knowledge, db, ask } = await setup(t)
+  const { knowledge, db, ask } = await setup(t, { async generate(request) {
+    const data = JSON.parse(request.input)
+    if (data.candidate) return pass
+    if (!data.tasks) {
+      const format = data.question.includes('线下') ? 'offline' : 'online'
+      return { tasks: [{ ...plan('课程报价'), scope: { campus: null, format } }] }
+    }
+    if (['线上活动优惠价多少？', '线下课程特批分期价格？'].includes(data.question)) return { claims: [] }
+    const hit = data.facts.find(item => item.documentId === priceId)
+    if (!hit) return { claims: [] }
+    const column = data.tasks[0].scope.format === 'online' ? 3 : 2
+    const text = hit.text.split('\n').slice(2).map(row => row.split('|')[column]).join('，')
+    return { claims: [{ taskId: 'a', text, referenceIds: [hit.id] }] }
+  } })
   const table = ['| 项目 | 线下课程 | 线上课程 |','| --- | --- | --- |',
     '| 课程原价 | 800 元 | 700 元 |','| 试听优惠价 | 600 元 | 500 元 |',
     '| 优惠有效规则 | 试听结束 3 小时内报名享受优惠价 | 添加老师后 24 小时内报名享受优惠价 |'].join('\n')
@@ -89,7 +104,12 @@ test('报价按现行表头选列，线上线下分别引用正式原文，不�
 })
 
 test('K04 关闭知识页不报价格，渠道不明先补问', async t => {
-  const { ask } = await setup(t, undefined, false)
+  const { ask } = await setup(t, { async generate(request) {
+    const data = JSON.parse(request.input)
+    if (data.candidate) return pass
+    if (data.tasks) return { claims: [] }
+    return { tasks: [{ ...plan('课程报价'), missing: data.question === '学费多少？' ? ['渠道'] : [] }] }
+  } }, false)
   assert.equal((await ask('学费多少？')).kind, 'needs_more_info')
   assert.equal((await ask('线上课多少钱？')).kind, 'needs_verification')
 })
@@ -117,10 +137,11 @@ test('自动制度发布后老师问答仅引用现行原文，换版更新引�
   const calls: string[] = []
   const { knowledge, db, ask } = await setup(t, { async generate(request) {
     const data = JSON.parse(request.input)
-    const hit = data.observations[0]
-    calls.push(data.wikiGuides?.[0]?.id)
-    return { action: 'answer', kind: 'answered', title: hit.excerpt, deliverableKind: 'steps',
-      paragraphs: [hit.excerpt], referenceIds: [hit.referenceId] }
+    if (data.candidate) return pass
+    if (!data.tasks) return { tasks: [{ ...plan(data.question), scope: { campus: null, format: 'online' } }] }
+    const hit = data.facts[0]
+    calls.push(data.guides[0]?.id)
+    return { claims: [{ taskId: 'a', text: hit.text, referenceIds: [hit.id] }] }
   } })
   const wiki = new WikiStore(db)
   const service = new AutoReview(db, wiki, { async generate(request) {
@@ -221,10 +242,11 @@ test('AI suggestions use medium effort, keep originals fixed and record resolvab
 test('published links guide the model, citations bind to original reviewed passages and expire on replacement', async t => {
   let seen: any
   const { db, knowledge, ask } = await setup(t, { async generate(request) {
-    seen = JSON.parse(request.input)
-    return { action: 'answer', kind: 'answered', title: '可以这样回复', deliverableKind: 'parent_message',
-      paragraphs: ['学费是统一标价，线下班一共24次面授。您可以来试听一下，看看孩子能不能跟上老师的思路。'],
-      referenceIds: [seen.observations[0].referenceId] }
+    const data = JSON.parse(request.input)
+    if (data.candidate) return pass
+    if (!data.tasks) return { tasks: [plan('课程报价', 'parent_message')] }
+    seen = data
+    return { claims: [{ taskId: 'a', text: seen.facts[0].text, referenceIds: [seen.facts[0].id] }] }
   } })
   knowledge.importMarkdown(quote())
   const wiki = new WikiStore(db)
@@ -235,10 +257,9 @@ test('published links guide the model, citations bind to original reviewed passa
   }
   assert.ok(wiki.search('顾虑').some(p => p.id === priceScenarioId))
   const answer = await ask('线下班，' + concern)
-  assert.equal(seen.wikiGuides.length, 3)
-  assert.ok(!seen.wikiGuides.some((guide: { id: string }) => guide.id === 'workflow-consultation'))
-  assert.equal(seen.remainingToolCalls, 2)
-  assert.equal(seen.observations.length, 1)
+  assert.ok(seen.guides.length)
+  assert.ok(!seen.guides.some(guide => guide.id === 'workflow-consultation'))
+  assert.equal(seen.facts.length, 1)
   assert.equal(answer.kind, 'answered')
   assert.deepEqual(answer.citations.map(c => [c.documentId, c.version, c.passageId]), [[priceId, '1', 'p1']])
   knowledge.importMarkdown(quote('2'))
@@ -252,32 +273,22 @@ test('published links guide the model, citations bind to original reviewed passa
   assert.throws(() => wiki.approve(pending.id, pending.revision, 'actor'))
 })
 
-test('unpublished and missing policies still allow natural multi-turn drafting without claims', async t => {
-  const { ask, db } = await setup(t)
-  scanWiki(db, new WikiStore(db), 'actor')
-  const texts = []
+test('missing policies never produce unsupported drafts across turns', async t => {
+  const { ask } = await setup(t, fixtureModel('parent_message'))
   for (const question of [concern, '总价高', '线下 直述 试听前', '换个说法', '短一点']) {
     const answer = await ask(question)
-    assert.equal(answer.kind, 'insufficient', question)
-    assert.equal(answer.deliverable?.kind, 'parent_message', question)
+    assert.equal(answer.kind, 'needs_verification')
     assert.deepEqual(answer.citations, [])
-    const text = answer.deliverable!.text
-    assert.match(text, /统一|同一个标准/u)
-    assert.doesNotMatch(text, /优惠|申请|转账|付款|分期|元|资料不足/u)
-    texts.push(text)
+    assert.doesNotMatch(JSON.stringify(answer), /优惠|申请|转账|付款|分期|元/u)
   }
-  assert.match(texts[2]!, /现场试听/u)
-  assert.match(texts[2]!, /用自己的话说一遍/u)
-  assert.notEqual(texts[2], texts[3])
-  assert.ok(texts[4]!.length < texts[3]!.length)
-  const record = await ask('这位学员的报名费到账了吗？')
-  assert.equal(record.kind, 'needs_verification')
 })
 
 test('pricing from another column of the same reviewed table is not a valid claim', async t => {
   const { ask, knowledge, db } = await setup(t, { async generate(request) {
-    return { action: 'answer', kind: 'answered', title: '可以这样回', deliverableKind: 'parent_message',
-      paragraphs: ['学费统一标价，线下共12次课，欢迎试听。'], referenceIds: [JSON.parse(request.input).observations[0].referenceId] }
+    const data = JSON.parse(request.input)
+    if (data.candidate) return reject
+    if (!data.tasks) return { tasks: [plan('课程报价')] }
+    return { claims: [{ taskId: 'a', text: '线下共12次课', referenceIds: [data.facts[0].id] }] }
   } })
   knowledge.importMarkdown(quote().replace(/课程统一标价.*/u, '| 项目 | 线上课程 | 线下课程 |\n| 课时 | 12次课 | 24次课 |'))
   const wiki = new WikiStore(db)
@@ -285,22 +296,30 @@ test('pricing from another column of the same reviewed table is not a valid clai
   const draft = wiki.drafts().find(d => d.page.id === priceScenarioId)!
   wiki.approve(draft.id, draft.revision, 'actor')
   const answer = await ask('线下班，' + concern)
-  assert.equal(answer.kind, 'insufficient')
-  assert.doesNotMatch(answer.deliverable!.text, /12次/u)
+  assert.equal(answer.kind, 'needs_verification')
+  assert.doesNotMatch(JSON.stringify(answer), /12次/u)
 })
 
-test('unsafe, unavailable and ungrounded model responses never promise installments or discounts', async t => {
+test('failed verification discards installment and discount promises', async t => {
   let fail = false
-  const { ask } = await setup(t, { async generate() {
-    if (fail) throw new Error('temporary failure')
-    return { action: 'answer', kind: 'insufficient', title: '给家长', deliverableKind: 'parent_message',
-      paragraphs: ['学费统一，但我去申请优惠，还可以分期，先转账900元。'], referenceIds: [] }
+  let reviews = 0
+  const { ask, knowledge } = await setup(t, { async generate(request) {
+    const data = JSON.parse(request.input)
+    if (data.candidate) {
+      reviews++
+      if (fail) throw Error('timeout')
+      return reject
+    }
+    if (!data.tasks) return { tasks: [plan('课程报价')] }
+    return { claims: [{ taskId: 'a', text: '可以分期，先转账900元。', referenceIds: [data.facts[0].id] }] }
   } })
+  knowledge.importMarkdown(quote())
   for (const failed of [false, true]) {
     fail = failed
     const answer = await ask('家长嫌贵，问能不能分期，怎么回？')
-    assert.match(answer.deliverable!.text, /分期.{0,8}核实/u)
-    assert.doesNotMatch(answer.deliverable!.text, /优惠|转账|可以分期|900/u)
-    assert.equal(answer.kind, 'insufficient')
+    assert.equal(answer.kind, 'needs_verification')
+    assert.deepEqual(answer.citations, [])
+    assert.doesNotMatch(JSON.stringify(answer), /优惠|转账|可以分期|900/u)
   }
+  assert.equal(reviews, 2)
 })

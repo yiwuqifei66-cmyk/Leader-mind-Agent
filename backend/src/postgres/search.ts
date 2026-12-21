@@ -14,7 +14,6 @@ import {
   type KnowledgePassage,
 } from '../knowledge.js';
 import type { WikiPage, WikiSource } from '../wiki-store.js';
-import { wikiSearchAliases } from '../wiki-aliases.js';
 
 export type PgSearchClient = Client | PoolClient;
 
@@ -576,7 +575,7 @@ export async function searchWiki(
       bestScore = Math.max(bestScore, 3);
     }
 
-    for (const alias of wikiSearchAliases(row.page_id, aliases)) {
+    for (const alias of aliases) {
       const aliasLower = alias.trim().toLowerCase();
       if (aliasLower.length === 0) continue;
       if (aliasLower === normalizedQuery) {

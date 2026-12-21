@@ -1,3 +1,4 @@
+import { publishQuote } from './quote-fixture.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
@@ -68,25 +69,25 @@ test('PG retry reuses the failed message and follow-ups recheck the preceding qu
     const rerun = retries[0]!
     assert.equal(rerun.messageId, first.messageId)
     assert.notEqual(rerun.runId, first.runId)
-    const online = await evidence.answerQuote(owner, rerun.runId, 0)
+    const online = await publishQuote(evidence, key, owner, rerun.runId, 0)
     assert.match(online.deliverable!.text, /700 元.+500 元/)
     assert.equal((await retry()).status, 'completed')
     await assert.rejects(retryFailed(pool, schema, owner, rerun.runId), conflict)
     const followUp = await submit('那线下呢？')
-    const offline = await evidence.answerQuote(owner, followUp.runId, 0)
+    const offline = await publishQuote(evidence, key, owner, followUp.runId, 0, 'offline')
     assert.match(offline.deliverable!.text, /800 元.+600 元/)
     assert.doesNotMatch(offline.deliverable!.text, /700 元/)
     const again = await submit('优惠价呢？')
-    const repeated = await evidence.answerQuote(owner, again.runId, 0)
+    const repeated = await publishQuote(evidence, key, owner, again.runId, 0, 'offline')
     assert.match(repeated.deliverable!.text, /600 元/)
     assert.equal((await workbench.history(owner, conversation.id)).items.length, 3)
     const unrelated = await workbench.createConversation(owner, '新对话')
     const isolated = await workbench.submit(owner, unrelated.id, randomUUID(), '那线下呢？')
-    await assert.rejects(evidence.answerQuote(owner, isolated.runId, 0), conflict)
+    await assert.rejects(publishQuote(evidence, key, owner, isolated.runId, 0, null), conflict)
     await client.query("UPDATE knowledge_documents SET withdrawn = 1, active = 0 WHERE document_id = $1", [key.documentId])
     const stale = await submit('那线上呢？')
     await assert.rejects(evidence.preview(owner, again.runId, key), conflict)
-    await assert.rejects(evidence.answerQuote(owner, stale.runId, 0), conflict)
+    await assert.rejects(publishQuote(evidence, key, owner, stale.runId, 0), conflict)
   } finally {
     try {
       await fixture.close()

@@ -1,3 +1,4 @@
+import { fixtureModel, pass } from './structured-fixture.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -74,10 +75,14 @@ async function runWorkbench(model: ModelClient | undefined) {
 
 async function askWorkbench(model: ModelClient | undefined) {
   const { run, events } = await runWorkbench(model)
-  assert.match(events, /event: final/u)
+  assert.match(events, /event: (?:snapshot|final)/u)
   assert.equal(run.status, 'completed')
+  if (!model) {
+    assert.equal(run.answer?.kind, 'needs_verification')
+    assert.deepEqual(run.answer.citations, [])
+    return events
+  }
   assert.equal(run.answer?.kind, 'answered')
-  if (model) assert.equal(run.answer.title, '试听交接记录')
   const citation = run.answer?.citations[0]
   assert.equal(citation?.documentId, 'consultation-review')
   assert.equal(citation?.version, '1')
@@ -117,19 +122,8 @@ test('file errors warn without secrets and keep the workbench usable', async (t)
 test('file settings take effect at startup and PowerShell settings override them as a group', async (t) => {
   const fixture = modelConfigFixture(t)
   const calls: Array<{ path?: string; model: string; authorization?: string; fields: string[] }> = []
-  const loopFields = [
-    'action', 'query', 'campus', 'format', 'documentId', 'section',
-    'kind', 'title', 'paragraphs', 'deliverableKind', 'referenceIds',
-    'followUp', 'conversationMode',
-  ]
-  const loopPayload = (extra: Record<string, unknown>) => ({
-    action: null, query: null, campus: null, format: null, documentId: null, section: null,
-    kind: null, title: null, paragraphs: null, deliverableKind: null, referenceIds: null,
-    followUp: null, clarifications: null, conversationMode: null,
-    ...extra,
-  })
   const expectedCalls = (path: string, model: string, authorization?: string) =>
-    [loopFields, loopFields].map((fields) => ({ path, model, authorization, fields }))
+    [['tasks'], ['claims'], ['pass', 'issues']].map((fields) => ({ path, model, authorization, fields }))
   const server = createServer(async (request, response) => {
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)
@@ -140,23 +134,10 @@ test('file settings take effect at startup and PowerShell settings override them
     const input = JSON.parse(body.messages[1].content)
     let output: unknown
     if (strict && schema.additionalProperties === false && fields.every((field) => schema.required.includes(field))) {
-      if ('action' in schema.properties) {
-        output = input.observations?.length
-          ? loopPayload({
-            action: 'answer', kind: 'answered', title: '试听交接记录',
-            paragraphs: [input.observations[0].excerpt], deliverableKind: 'steps',
-            referenceIds: [input.observations[0].referenceId],
-          })
-          : loopPayload({ action: 'search_knowledge', query: input.question })
-      } else if ('steps' in schema.properties) {
-        const { referenceId, quotes } = input.passages[0]
-        output = { steps: [{ referenceId, quote: quotes[0] }] }
-      } else if ('title' in schema.properties && 'paragraphs' in schema.properties) {
-        output = { title: '试听交接记录', paragraphs: input.quotes }
-      }
+      output = await fixtureModel('reference', undefined, facts => facts.find(hit => hit.passageId === 'p2'))
+        .generate({ input: JSON.stringify(input), instructions: '', schema }, new AbortController().signal)
     }
-    const isEmptyFinal = request.url === '/empty/chat/completions'
-      && ('action' in schema.properties ? Boolean(input.observations?.length) : 'title' in schema.properties)
+    const isEmptyFinal = request.url === '/empty/chat/completions' && 'claims' in schema.properties
     const content = isEmptyFinal ? '' : JSON.stringify(output)
     response.setHeader('content-type', 'application/json')
     response.end(JSON.stringify({
@@ -220,7 +201,7 @@ test('file settings take effect at startup and PowerShell settings override them
     assert.equal(run.status, 'failed')
     assert.deepEqual(run.error, { code: 'INVALID_AGENT_RESULT', message: '回复格式暂时无法校验，请重试。' })
     assert.doesNotMatch(events, /event: (?:delta|final)/u)
-    assert.deepEqual(calls.slice(-2), expectedCalls('/empty/chat/completions', 'empty-model'))
+    assert.deepEqual(calls.slice(-2), expectedCalls('/empty/chat/completions', 'empty-model').slice(0, 2))
   })
 })
 

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { extractPersonalMemory } from './agent/memory-extraction.js'
-import { canonicalPreference, classifyPreference, kickoffTask, preferenceScope, reportTask } from './agent/memory-preferences.js'
+import { isPresentationPreference } from './agent/memory-preferences.js'
 import { RequestError, type MemoryContextItem, type MemoryKind, type PersonalMemoryContext } from './contracts.js'
 import { writeTransaction } from './database.js'
 import { notFound } from './workbench-store.js'
@@ -34,8 +34,7 @@ function describeJob(job: Job) {
 
 function scopeRank(scope: string, query: string): number {
   if (['通用', '全局', '默认', 'general', 'global', '*'].includes(canonical(scope))) return 1
-  return canonical(query).includes(canonical(scope)) || (scope === '工作汇报' && reportTask.test(query))
-    || (scope === '项目启动' && kickoffTask.test(query)) ? 2 : 0
+  return canonical(query).includes(canonical(scope)) ? 2 : 0
 }
 
 function describeItem(item: Item, sources: Source[]) {
@@ -361,9 +360,8 @@ export class PersonalMemory {
           if (!this.validSource(job.owner, source)) continue
           const conflict = this.db.prepare(`SELECT 1 FROM personal_memory_items WHERE owner = ? AND status = 'active'
             AND kind = ? AND scope = ? AND item_key <> ?`).get(job.owner, candidate.kind, candidate.scope, key)
-          const format = classifyPreference(candidate.quote)
           const lowRisk = job.automatic && candidate.confidence === 'explicit' && candidate.kind === 'preference'
-            && format && candidate.text === canonicalPreference[format] && candidate.scope === preferenceScope(format, candidate.quote)
+            && isPresentationPreference(candidate.text, candidate.scope)
             && longTerm.test(candidate.quote) && !oneTime.test(candidate.quote)
             && !/审批|授权|免审|账号|密钥|密码|身份证|手机号|退款|转账|凭据/u.test(candidate.quote)
           publishedVersion = this.nextVersion(job.owner)

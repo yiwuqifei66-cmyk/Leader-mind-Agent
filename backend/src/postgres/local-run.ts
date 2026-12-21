@@ -1,12 +1,10 @@
+import { modelVerifier } from '../agent/loop.js'
 import { diagnosticVersions, runDiagnostics } from '../agent/diagnostics.js'
-import { quoteGuidance, quoteRequest } from '../agent/wiki-quote.js'
 import { runProgress } from './run-progress.js'
 import { sanitizeWebUrl, type WebSearchProvider } from '../web-search.js'
-import { prepareContext } from '../agent/context.js'
 import type { WikiGuide } from '../wiki-query.js'
 import type { KnowledgePassage } from '../knowledge.js'
 import type { SearchMatch } from '../agent/retrieval.js'
-import { isDraftRequest } from '../agent/dialogue.js'
 import { randomUUID } from 'node:crypto'
 import { ModelCatalog } from '../model-catalog.js'
 import { createAcademicAgent } from '../agent/index.js'
@@ -57,7 +55,8 @@ async function loadInput(store: PostgresRehearsalHandle, owner: string, job: Sub
     else input.previousAttachment = data
   }
   if (!conversation.conversation.temporary) {
-    const { question, topicQuestion } = prepareContext(input)
+    const { question } = input
+    const topicQuestion = input.history.at(-1)?.question ?? question
     input.personalMemory = await store.personal.context(owner, topicQuestion === question ? question : topicQuestion + ' ' + question)
   }
   return { input, history }
@@ -78,25 +77,6 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
     diagnose('input', { history, model: modelId ?? 'local-rules', ...diagnosticVersions() })
     const model = models.resolve(modelId ?? "local-rules").client
     if (!model) input.webSearch = false
-    const prior = input.history.at(-1)?.answer?.title
-    const quote = quoteRequest(input.question, prior)
-    if (!input.attachment && !isDraftRequest(input.question) && quote) {
-      progress.phase('retrieving')
-      progress.phase('verifying_citations')
-      await progress.finish()
-      if (quote.channel && !quote.exception && wikiEnabled) {
-        try {
-          await evidence.answerQuote(owner, job.runId, sequence)
-          return
-        } catch (error) {
-          if (!(error instanceof RequestError && error.code === 'WIKI_CHANGED')) throw error
-        }
-      }
-      const { referenceIds, ...guidance } = quoteGuidance(!quote.channel && !quote.exception)
-      const answer = { ...guidance, id: randomUUID(), citations: [] }
-      await workbench.complete(owner, job.runId, sequence, answer.id, answer)
-      return
-    }
     const observed = new Map<string, SearchMatch>()
     const register = async (hits: KnowledgePassage[]) => {
       if (!hits.length) return []
@@ -104,28 +84,28 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
       for (const match of matches) observed.set(match.referenceId, match)
       return matches
     }
-    let guides: WikiGuide[] = []
+    const guides: WikiGuide[] = []
     const agent = createAcademicAgent({
       diagnose,
       webSearch: model ? webSearch : undefined,
-      catalog: (_runId, signal) => {
-        signal.throwIfAborted()
-        return store.knowledge.catalog(owner)
-      },
-      readDocument: async (_runId, documentId, section, signal) => {
-        signal.throwIfAborted()
-        return register(await store.knowledge.readDocument(owner, documentId, section))
-      },
+      readDocument: async (_runId, documentId) => register(await store.knowledge.readDocument(owner, documentId, undefined)),
       fileCatalog: () => store.knowledge.fileCatalog(owner),
       wikiLookup: wikiEnabled ? async (_runId, context) => {
         const snapshot = await store.wiki.lookup(context)
         const passages = await register(snapshot.passages)
         if (passages.length !== snapshot.passages.length) throw new RequestError(409, 'WIKI_CHANGED', '依据已变化。')
-        guides = snapshot.guides
-        // The final transaction checks the live version before publishing.
-        return { ...snapshot, passages, isCurrent: () => true }
+        guides.push(...snapshot.guides)
+        return { ...snapshot, passages,
+          isCurrent: () => evidence.verifyReferences(owner, job.runId, [], snapshot.guides),
+        }
       } : undefined,
       model,
+      verifier: model && modelVerifier(model),
+      verifyReferences: async (_runId, ids, signal, hits) => {
+        signal.throwIfAborted()
+        if (hits.some((hit, index) => hit.referenceId !== ids[index])) return false
+        return evidence.verifyReferences(owner, job.runId, hits, [])
+      },
       ...(store.team ? { rankEvidence: (passages, query) => store.team!.rank(passages, query) } : {}),
       search: async (_runId, query, signal, conditions) => {
         signal.throwIfAborted()

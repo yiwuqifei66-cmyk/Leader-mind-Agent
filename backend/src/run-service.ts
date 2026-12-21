@@ -1,5 +1,6 @@
+import { sameSource } from './agent/evidence.js'
+import { modelVerifier } from './agent/loop.js'
 import { randomUUID } from 'node:crypto'
-import { prepareContext } from './agent/context.js'
 import { createAcademicAgent } from './agent/index.js'
 import type { AgentContext } from './agent/context.js'
 import type { WikiContext } from './wiki-query.js'
@@ -59,21 +60,15 @@ export class RunService {
         signal.throwIfAborted()
         return this.search(runId, query, conditions)
       },
-      catalog: (runId, signal) => {
+      verifier: client && modelVerifier(client),
+      verifyReferences: (runId, referenceIds, signal, hits) => {
         signal.throwIfAborted()
-        return this.knowledge.catalog(this.store.runOwner(runId, true).owner)
+        return this.verifyReferences(runId, referenceIds, hits)
       },
-      readDocument: (runId, documentId, section, signal) => {
-        signal.throwIfAborted()
-        const { owner } = this.store.runOwner(runId, true)
-        return this.registerReferences(runId, this.knowledge.readDocument(documentId, section, owner))
-      },
-      verifyReferences: (runId, referenceIds, signal) => {
-        signal.throwIfAborted()
-        return this.verifyReferences(runId, referenceIds)
-      },
+      readDocument: (runId, documentId) => this.registerReferences(runId,
+        this.knowledge.readDocument(documentId, undefined, this.store.runOwner(runId, true).owner)),
       fileCatalog: fileCatalog && ((runId) => fileCatalog(this.store.runOwner(runId, true).owner)),
-      model: client, chunkDelay: options.chunkDelay, rankEvidence: options.rankEvidence,
+      model: client, rankEvidence: options.rankEvidence,
       webSearch: id === 'local-rules' ? undefined : this.webSearch,
       wikiLookup: wiki && ((runId, context) => {
         const data = wiki(context)
@@ -98,14 +93,17 @@ export class RunService {
     }))
   }
 
-  private verifyReferences(runId: string, referenceIds: readonly string[]): boolean {
+  private verifyReferences(runId: string, referenceIds: readonly string[], hits: SearchMatch[]): boolean {
     const { owner } = this.store.runOwner(runId, true)
-    return referenceIds.every((referenceId) => {
+    return referenceIds.every((referenceId, index) => {
       const reference = this.store.reference(runId, referenceId)
       if (!reference) return false
       const { documentId, version, passageId } = reference
-      return this.knowledge.isCurrentPassage(documentId, version, passageId)
-        && Boolean(this.knowledge.preview(documentId, version, passageId, owner))
+      const expected = hits[index]
+      const current = this.knowledge.preview(documentId, version, passageId, owner)
+      return !!expected && !!current && this.knowledge.isCurrentPassage(documentId, version, passageId)
+        && expected.documentId === documentId && expected.version === version && expected.passageId === passageId
+        && sameSource(expected, current)
     })
   }
 
@@ -252,7 +250,8 @@ export class RunService {
       const { owner, temporary } = this.store.runOwner(id)
       let personalMemory: ReturnType<PersonalMemory['context']>
       if (!temporary) {
-        const { question, topicQuestion } = prepareContext(input)
+        const { question } = input
+        const topicQuestion = input.history.at(-1)?.question ?? question
         personalMemory = this.memory.context(owner, topicQuestion === question ? question : `${topicQuestion} ${question}`)
       }
       const choice = this.models.resolve(modelId)

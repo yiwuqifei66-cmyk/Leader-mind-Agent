@@ -15,19 +15,11 @@ test('one-source extraction retains exact user evidence for durable low-risk pre
     { id: 'conditional', text: '如果我负责汇报，就先讲背景。' },
     { id: 'sensitive', text: '我以后汇报先讲背景，密码是模拟内容。' },
   ] })
-  assert.deepEqual(result.candidates, [
-    { sourceId: 'project', text: '项目开工前先列验收场景', scope: '项目启动', kind: 'preference', quote: project, confidence: 'explicit' },
-    { sourceId: 'report', text: '先讲结论', scope: '工作汇报', kind: 'preference', quote: report, confidence: 'explicit' },
-  ])
+  assert.deepEqual(result.candidates.map(item => item.quote), [project, report])
+  assert.ok(result.candidates.every(item => item.confidence === 'inferred' && item.text === item.quote))
   assert.ok(result.summary.includes(report))
   assert.deepEqual(await extractPersonalMemory({ signal, messages: [{ id: 'temporary', text: '我这次只用中文。' }] }),
     { summary: '', candidates: [] })
-  const secondSource = await extractPersonalMemory({ signal, messages: [{ id: 'report-2', text: '我平时向领导汇报先说结论。' }] })
-  assert.equal(secondSource.candidates[0]?.text, '先讲结论')
-  assert.equal(secondSource.candidates[0]?.scope, '工作汇报')
-  const conflict = await extractPersonalMemory({ signal, messages: [{ id: 'report-3', text: '我今后汇报先交代背景。' }] })
-  assert.equal(conflict.candidates[0]?.text, '先交代背景')
-  assert.equal(conflict.candidates[0]?.scope, '工作汇报')
 })
 
 test('model suggestions require an original complete user quote', async () => {

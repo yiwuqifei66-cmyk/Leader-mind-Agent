@@ -1,9 +1,6 @@
-import { has, near, phrases, words } from './terms.js'
 import { decodeAttachmentText } from '../attachment.js'
 import { RequestError } from '../contracts.js'
-import type { AgentInput, AgentResult, AttachmentEvidence, AttachmentExcerpt, AttachmentInput } from '../contracts.js'
-import { getCampus, isConditionReply } from './context.js'
-import { isUnknownReply, isVagueRequest, previousTaskTurn } from './dialogue.js'
+import type { AgentResult, AttachmentEvidence, AttachmentInput } from '../contracts.js'
 import type { ModelClient } from './model-client.js'
 
 const imageSchema = {
@@ -13,62 +10,6 @@ const imageSchema = {
     format: { enum: ['online', 'offline', null] }, reviewStatus: { type: ['string', 'null'] },
   },
   required: ['text', 'description', 'campus', 'format', 'reviewStatus'],
-}
-
-const files = ['文件', '图', '图片', '截图', '文档', '附件']
-const referenceToAttachment = words(...phrases(['这', '那', '上', '上一'], ['', '个', '份', '张', '段', '一份', '一张'], files),
-  ...phrases(files, ['里', '中', '上', '说', '写']))
-const pointsToCase = words(...phrases(['这', '那'], ['', '一'], ['笔', '单', '个申请', '场试听', '个试听']), '这位学员')
-const attachmentReadingQuestion = {
-  test: (text: string) => has(text, '总结', '概括', '摘要', '转写', '提取文字', '读一下', '读出', '识别文字', '识别一下')
-    || files.some(file => near(text, file, 20, '写了什么', '讲了什么', '说了什么', '是什么', '有哪些', '几项')),
-}
-
-
-export function activeAttachment(input: AgentInput): AttachmentInput | undefined {
-  if (input.attachment) return input.attachment
-  const lastAnswer = previousTaskTurn(input.history)?.answer
-  if (referenceToAttachment.test(input.question) || pointsToCase.test(input.question)
-    || (lastAnswer?.attachmentEvidence && (isConditionReply(input.question) || isUnknownReply(input.question)
-      || isVagueRequest(input.question)))) return input.previousAttachment
-  return undefined
-}
-
-export function readsAttachmentDirectly(question: string, intent: string): boolean {
-  if (!question.trim() || phrases(['', '请'], '读取', ['', '这份', '这个'], ['附件', '文件', '文档'])
-    .includes(question.trim().replace(/[。！!？?]*$/u, ''))) return true
-  if (intent === 'trial_rule' || intent === 'trial_checklist') return false
-  return attachmentReadingQuestion.test(question) || (intent === 'method' && referenceToAttachment.test(question)
-    && !has(question, '怎么办', '怎么处理', '怎么核对', '流程', '规则', '规定', '如何办理'))
-}
-
-function observations(text: string): NonNullable<AttachmentEvidence['fields']> {
-  const campuses = [...new Set(text.split('\n').map(getCampus).filter(Boolean))]
-  const campus = campuses.length === 1 ? campuses[0] : undefined
-  const online = has(text, '线上', '远程')
-  const offline = has(text, '线下', '到店')
-  const statuses = ['审核通过', '审批通过', '审核未通过', '待审核', '待审批', '审核中', '审批中', '已审核', '未审核', '审核驳回']
-    .filter(status => text.includes(status))
-  return { ...(campus ? { campus } : {}), ...(online !== offline ? { format: online ? 'online' : 'offline' } : {}),
-    ...(statuses.length === 1 ? { reviewStatus: statuses[0] } : {}) }
-}
-
-const wordSegmenter = new Intl.Segmenter('zh', { granularity: 'word' })
-const ignoredTerms = new Set(['这个', '那个', '文件', '里面', '哪些', '什么', '文档', '附件', '告诉', '一下', '几项', '如何', '怎么', '有没有', '概括', '总结', '摘要', '内容'])
-
-function selectExcerpts(text: string, question: string): AttachmentExcerpt[] {
-  const lines = text.split('\n')
-  const terms = Array.from(wordSegmenter.segment(question.toLowerCase()))
-    .filter(({ isWordLike, segment }) => isWordLike && segment.length > 1 && !ignoredTerms.has(segment))
-    .map(({ segment }) => segment)
-  const matches = lines.flatMap((line, index) => {
-    if (!line.trim()) return []
-    const lineText = line.trimEnd().slice(0, 650)
-    const score = terms.filter((term) => lineText.toLowerCase().includes(term)).length
-    return [{ score, excerpt: { text: lineText, startLine: index + 1, endLine: index + 1 } }]
-  })
-  return matches.sort((left, right) => right.score - left.score).slice(0, 5).map(({ excerpt }) => excerpt)
-    .sort((left, right) => left.startLine - right.startLine)
 }
 
 function unreadable(): RequestError {
@@ -99,27 +40,27 @@ async function readImage(attachment: AttachmentInput, model: ModelClient | undef
   const sourceText = text.trim().slice(0, 6_000)
   const visibleDescription = description?.trim().slice(0, 500)
   if (!sourceText && !visibleDescription) throw unreadable()
-  const knownFields = observations(sourceText)
-  const hasFormat = format && knownFields.format === format
   const matches = (value: unknown): value is string => typeof value === 'string' && Boolean(value.trim())
     && value.length <= 100 && sourceText.includes(value)
-  const fields: AttachmentEvidence['fields'] = { ...(matches(campus) && knownFields.campus === campus ? { campus } : {}), ...(format && hasFormat ? { format } : {}),
+  const fields = { ...(matches(campus) ? { campus } : {}),
     ...(matches(reviewStatus) ? { reviewStatus } : {}) }
   return { attachmentId: attachment.attachmentId, name: attachment.name, mediaType: attachment.mediaType, size: attachment.size,
     excerpts: [], fields, sourceText, ...(visibleDescription ? { description: visibleDescription } : {}) }
 }
 
-export async function readAttachment(attachment: AttachmentInput, question: string, model: ModelClient | undefined,
+export async function readAttachment(attachment: AttachmentInput, model: ModelClient | undefined,
   signal: AbortSignal, previous?: AttachmentEvidence): Promise<AttachmentEvidence> {
   signal.throwIfAborted()
   if (attachment.mediaType.startsWith('image/')) {
     const read = previous?.attachmentId === attachment.attachmentId ? previous : await readImage(attachment, model, signal)
-    const excerpts = selectExcerpts(read.sourceText ?? '', question).map(({ text }) => ({ text }))
+    const excerpts = read.sourceText ? [{ text: read.sourceText }] : []
     return { ...read, excerpts, effectiveConditions: undefined }
   }
   const text = decodeAttachmentText(attachment.bytes)
   return { attachmentId: attachment.attachmentId, name: attachment.name, mediaType: attachment.mediaType, size: attachment.size,
-    excerpts: selectExcerpts(text, question), fields: observations(text), sourceText: text.slice(0, 6_000) }
+    excerpts: text.slice(0, 6000).split('\n').map((line, index) => ({
+      text: line.trimEnd(), startLine: index + 1, endLine: index + 1,
+    })).filter(line => line.text), sourceText: text.slice(0, 6_000) }
 }
 
 export function attachmentAnswer(evidence: AttachmentEvidence): AgentResult {

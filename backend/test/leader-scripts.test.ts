@@ -1,3 +1,4 @@
+import { fixtureModel } from './structured-fixture.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
@@ -24,7 +25,7 @@ async function signup(app: App, username: string) {
 
 test('drafts stay private and unindexed until confirmation, and team writes require the leader role', async (t) => {
   const db = openDatabase(':memory:')
-  const app = createApp({ db, accountLogin: true, chunkDelay: 0 })
+  const app = createApp({ db, model: fixtureModel(), accountLogin: true, chunkDelay: 0 })
   t.after(async () => { await app.close(); db.close() })
   const member = await signup(app, 'script.member')
   const leader = await signup(app, 'script.leader')

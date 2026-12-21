@@ -1,3 +1,4 @@
+import { fixtureModel, plan } from './structured-fixture.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -22,7 +23,11 @@ function setup(t: TestContext) {
   const knowledge = new KnowledgeStore(db)
   const canonical = new CanonicalKnowledgeStore(db)
   const files = new KnowledgeFileStore(db)
-  const app = createApp({ db, accountLogin: true, chunkDelay: 0 })
+  const app = createApp({ db, model: { async generate(request, signal) {
+    const input = JSON.parse(request.input)
+    if (input.question === '把《正式电子协议.pdf》文件发我' && !input.tasks) return { tasks: [plan('正式电子协议.pdf', 'file')] }
+    return fixtureModel().generate(request, signal)
+  } }, accountLogin: true, chunkDelay: 0 })
   t.after(async () => { await app.close(); db.close() })
   return { app, db, knowledge, canonical, files }
 }

@@ -1,4 +1,3 @@
-import { phrases } from './agent/terms.js';
 import { isExcerpt, liveExcerpt } from './wiki-trace.js';
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import type { KnowledgeCategory, KnowledgeScope, SearchConditions } from './contracts.js';
@@ -60,7 +59,8 @@ export function capKnowledgeCatalog(entries: readonly KnowledgeCatalogEntry[]): 
 }
 
 const boilerplate = new Set([
-  ...phrases(['', '内容', '详情', '具体内容'], ['见', '详见', '参见'], ['如下', '下文', '下节', '下表', '下一节', '附件', '原文']),
+  ...['', '内容', '详情', '具体内容'].flatMap(prefix => ['见', '详见', '参见'].flatMap(verb =>
+    ['如下', '下文', '下节', '下表', '下一节', '附件', '原文'].map(target => prefix + verb + target))),
   '如下', '如下所示', '待补充', '待完善', '待填写',
 ]);
 
@@ -134,11 +134,6 @@ const schema = `
 const metadataKeys = new Set(["id", "version", "title", "source", "status", "scope", "desensitized"]);
 const safeIdentifier = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
 const wordSegmenter = new Intl.Segmenter("zh", { granularity: "word" });
-const uninformativeTerms = new Set([
-  "一下", "什么", "可以", "是否", "怎么", "如何", "哪些", "为何", "有没有", "应该", "需要",
-  "麻烦", "请问", "帮我", "能否", "一下子", "能不能", "可不可以",
-]);
-
 export function tokenize(text: string): string[] {
   const normalized = text.normalize("NFKC").toLowerCase();
   const terms = new Set<string>();
@@ -146,7 +141,7 @@ export function tokenize(text: string): string[] {
   for (const { segment, isWordLike } of wordSegmenter.segment(normalized)) {
     if (!isWordLike) continue;
     for (const word of segment.match(/[\p{L}\p{N}]+/gu) ?? []) {
-      if (uninformativeTerms.has(word) || /^\p{Script=Han}$/u.test(word)) continue;
+      if (/^\p{Script=Han}$/u.test(word)) continue;
       terms.add(word);
     }
   }
@@ -156,7 +151,7 @@ export function tokenize(text: string): string[] {
     const characters = Array.from(run);
     for (let index = 1; index < characters.length; index += 1) {
       const bigram = characters.slice(index - 1, index + 1).join("");
-      if (!uninformativeTerms.has(bigram)) terms.add(bigram);
+      terms.add(bigram);
     }
   }
 

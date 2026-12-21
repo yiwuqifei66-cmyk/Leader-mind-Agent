@@ -1,3 +1,4 @@
+import { fixtureModel } from './structured-fixture.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -38,7 +39,7 @@ async function untilJob(app: App, headers: { cookie: string }, id: string, state
 
 test('uploaded private knowledge is searchable, citable and removable only by its owner', async () => {
   const db = openDatabase(':memory:')
-  const app = createApp({ db, chunkDelay: 0 })
+  const app = createApp({ db, model: fixtureModel(), chunkDelay: 0 })
   try {
     const a = await session(app)
     const b = await session(app)
@@ -115,10 +116,16 @@ test('a short format reply retrieves memory scoped to the preceding trial topic'
   assert.equal(inputs[2]?.personalMemory, undefined)
 })
 
+const preferenceExtractor = async ({ messages }) => {
+  const source = messages[0]
+  return { summary: source.text, candidates: [{ sourceId: source.id, text: '先讲结论', scope: '通用',
+    quote: source.text.split('。')[0] + '。', confidence: 'explicit', kind: 'preference' }] }
+}
+
 test('memory candidates persist their source, require confirmation, and obey owner and temporary mode', async () => {
   const db = openDatabase(':memory:')
   const inputs: AgentInput[] = []
-  const app = createApp({ db, agent: {
+  const app = createApp({ db, memoryExtractor: preferenceExtractor, agent: {
     async generate(input) {
       inputs.push(input)
       return { kind: 'needs_verification', title: '脱敏测试', steps: ['核对'], referenceIds: [],
@@ -232,7 +239,7 @@ test('a failed extraction can be retried by its owner without duplicating its so
 
 test('opted-in extraction only scans idle non-temporary conversations and publishes explicit preferences', async () => {
   const db = openDatabase(':memory:')
-  const app = createApp({ db, agent: {
+  const app = createApp({ db, memoryExtractor: preferenceExtractor, agent: {
     async generate() {
       return { kind: 'needs_verification', title: '脱敏测试', steps: ['核对'], referenceIds: [] }
     },

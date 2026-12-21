@@ -1,3 +1,4 @@
+import { fixtureModel, pass } from './structured-fixture.js'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, rmdirSync } from 'node:fs'
@@ -73,20 +74,9 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
   const db = openDatabase(':memory:')
   const key = 'synthetic-deepseek-key'
   const modelQuestion = '试听交接时要记录什么？'
-  const composedTitle = '试听交接的记录要点'
+  const composedTitle = '资料参考，办理前请核实'
   const calls: { modelId: string; fields: string[] }[] = []
-  const loopFields = [
-    'action', 'query', 'campus', 'format', 'documentId', 'section',
-    'kind', 'title', 'paragraphs', 'deliverableKind', 'referenceIds',
-    'followUp', 'conversationMode',
-  ]
-  const loopCall = (modelId: string) => ({ modelId, fields: loopFields })
-  const loopPayload = (extra: Record<string, unknown>) => ({
-    action: null, query: null, campus: null, format: null, documentId: null, section: null,
-    kind: null, title: null, paragraphs: null, deliverableKind: null, referenceIds: null,
-    followUp: null, clarifications: null, conversationMode: null,
-    ...extra,
-  })
+  const cycle = (modelId: string) => [['tasks'], ['claims'], ['pass', 'issues']].map(fields => ({ modelId, fields }))
   let failPro = false
   const models = new ModelCatalog(deepSeekModelIds.map((id) => ({
     id,
@@ -108,22 +98,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
         return new Response(`provider failure including ${key}`, { status: 503 })
       }
       const input = JSON.parse(request.input)
-      let output: unknown
-      if ('action' in schema.properties) {
-        output = input.observations?.length
-          ? loopPayload({
-            action: 'answer', kind: 'answered', title: composedTitle,
-            paragraphs: [input.observations[0].excerpt], deliverableKind: 'steps',
-            referenceIds: [input.observations[0].referenceId],
-          })
-          : loopPayload({ action: 'search_knowledge', query: input.question })
-      } else if ('title' in schema.properties && 'paragraphs' in schema.properties) {
-        output = { title: composedTitle, paragraphs: input.quotes }
-      } else {
-        assert.deepEqual(fields, ['steps'])
-        const { referenceId, quotes } = input.passages[0]
-        output = { steps: [{ referenceId, quote: quotes[0] }] }
-      }
+      const output = await fixtureModel().generate({ input: request.input, schema, instructions: '' }, new AbortController().signal)
       return Response.json({
         status: 'completed',
         output: [
@@ -171,7 +146,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     const conflict = await submit(app, cookie, id, requestId, modelQuestion, 'deepseek-flash')
     assert.equal(conflict.statusCode, 409)
     assert.equal(conflict.json().error.code, 'REQUEST_CONFLICT')
-    const initialCalls = [loopCall('deepseek-flash'), loopCall('deepseek-flash'), loopCall('deepseek-v4-pro')]
+    const initialCalls = [...cycle('deepseek-flash'), cycle('deepseek-v4-pro')[0]]
     assert.deepEqual(calls, initialCalls)
 
     failPro = false
@@ -191,7 +166,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     const oldPro = (await submit(app, cookie, id, secondId, modelQuestion, 'deepseek-v4-pro')).json<Submission>()
     assert.equal((await untilFinished(app, cookie, oldPro.runId)).status, 'failed')
     await app.close()
-    app = createApp({ db, chunkDelay: 0 })
+    app = createApp({ db, model: fixtureModel(), chunkDelay: 0 })
     const saved = await getRun(app, cookie, oldPro.runId)
     assert.equal(saved.modelId, 'deepseek-v4-pro')
     const unavailableRetry = await app.inject({ url: `/api/runs/${oldPro.runId}/retry`, method: 'POST', headers: { cookie } })
@@ -199,7 +174,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
     assert.equal(unavailableRetry.json().error.code, 'MODEL_UNAVAILABLE')
     assert.deepEqual((await submit(app, cookie, id, secondId, modelQuestion, 'deepseek-v4-pro')).json(), oldPro)
     assert.deepEqual(calls, [
-      ...initialCalls, loopCall('deepseek-v4-pro'), loopCall('deepseek-v4-pro'), loopCall('deepseek-v4-pro'),
+      ...initialCalls, ...cycle('deepseek-v4-pro'), cycle('deepseek-v4-pro')[0],
     ])
   } finally {
     await app.close()
@@ -220,7 +195,7 @@ test('migrates old messages without inventing their historical model', async () 
   db.exec('ALTER TABLE messages DROP COLUMN model_id')
   db.exec('ALTER TABLE messages DROP COLUMN web_search')
 
-  const app = createApp({ db, chunkDelay: 0 })
+  const app = createApp({ db, model: fixtureModel(), chunkDelay: 0 })
   try {
     const run = await getRun(app, `leader_session=${token}`, submission.runId)
     assert.equal(run.modelId, undefined)
@@ -236,7 +211,7 @@ test('migrates old messages without inventing their historical model', async () 
 
 test('isolates anonymous histories, runs, streams, previews and feedback, and deduplicates sends', async () => {
   const db = openDatabase(':memory:')
-  const app = createApp({ db, chunkDelay: 0 })
+  const app = createApp({ db, model: fixtureModel(), chunkDelay: 0 })
   try {
     new KnowledgeStore(db).importMarkdown(sample(1))
     const owner = await newSession(app)
@@ -296,7 +271,7 @@ test('isolates anonymous histories, runs, streams, previews and feedback, and de
 
 test('uses the newly imported version for new answers and keeps the old preview attached to history', async () => {
   const db = openDatabase(':memory:')
-  const app = createApp({ db, chunkDelay: 0 })
+  const app = createApp({ db, model: fixtureModel(), chunkDelay: 0 })
   try {
     const knowledge = new KnowledgeStore(db)
     knowledge.importMarkdown(sample(1))
@@ -314,9 +289,8 @@ test('uses the newly imported version for new answers and keeps the old preview 
     const secondCitation = revised.answer?.citations[0]
     assert.ok(secondCitation)
     assert.equal(secondCitation.version, '2')
-    assert.deepEqual(revised.answer?.deliverable, {
-      kind: 'checklist', text: '校区：\n形式：线上 / 线下\n场次：未确认，先不要约',
-    })
+    assert.match(revised.answer!.deliverable!.text, /试听待核实清单/u)
+    assert.doesNotMatch(original.answer!.deliverable!.text, /试听待核实清单/u)
 
     const history = await app.inject({ url: `/api/conversations/${conversationId}`, headers: { cookie } })
     assert.equal(history.statusCode, 200)
@@ -355,7 +329,7 @@ async function waitForHeaders(response: ServerResponse) {
 
 test('deletes an owned conversation with its retry chain, references and attachments while retaining feedback', async (t) => {
   const db = openDatabase(':memory:')
-  const app = createApp({ db, accountLogin: true, chunkDelay: 0, attachmentLimits: { ownerBytes: 8 } })
+  const app = createApp({ db, model: fixtureModel(), accountLogin: true, chunkDelay: 0, attachmentLimits: { ownerBytes: 8 } })
   t.after(async () => { await app.close(); db.close() })
   new KnowledgeStore(db).importMarkdown(sample(1))
 
@@ -745,7 +719,7 @@ test('a reopened database preserves history and an interrupted run can be retrie
   }
 
   const db = openDatabase(path)
-  const app = createApp({ db, chunkDelay: 0 })
+  const app = createApp({ db, model: fixtureModel(), chunkDelay: 0 })
   try {
     await app.listen({ host: '127.0.0.1', port: 0 })
     assert.equal((await getRun(app, cookie, previous.runId)).answer?.title, '此前的回答')

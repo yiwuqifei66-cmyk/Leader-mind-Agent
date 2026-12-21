@@ -1,22 +1,16 @@
 import { liveSources, verifiedWikiVersions } from './trace-check.js'
 import type { WikiGuide } from '../wiki-query.js'
-import { digest } from '../wiki-auto-sources.js'
 import { noticesForReferences } from '../agent/answer.js'
-import { profile, confirmedDigest, targetSql } from './profile.js'
+import { profile, targetSql } from './profile.js'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import { prepareContext, type AgentContext } from '../agent/context.js'
-import { isDraftRequest } from '../agent/dialogue.js'
-import { fitsKnownScope } from '../agent/evidence.js'
-import { guardPolicyClaims } from '../agent/policy-guard.js'
+import { fitsKnownScope, sameSource } from '../agent/evidence.js'
 import type { SearchMatch } from '../agent/retrieval.js'
-import { courseQuote, quoteRequest } from '../agent/wiki-quote.js'
-import { RequestError, validateResult, type Answer, type PassageKey } from '../contracts.js'
-import { decodeScope, isUsableKnowledgePassage, parseMarkdown, type KnowledgePassage } from '../knowledge.js'
+import { RequestError, type Answer, type SearchConditions, type PassageKey } from '../contracts.js'
+import { decodeScope, isUsableKnowledgePassage, type KnowledgePassage } from '../knowledge.js'
 import { isLinkedKnowledgeId, type TeamKnowledge } from '../team-knowledge.js'
 import { validateSchemaName } from './migration.js'
 
-const quotePage = 'edu-review-pricing'
 const notFound = () => new RequestError(404, 'NOT_FOUND', '找不到这条记录。')
 const stale = () => new RequestError(409, 'WIKI_CHANGED', '请核实当前适用的制度和引用版本。')
 
@@ -39,8 +33,7 @@ export class PostgresEvidenceStore {
 
   private async withRun<T>(
     ownerId: string, runId: string, mode: 'write' | 'preview',
-    work: (client: PoolClient, run: RunRow, context: AgentContext) => Promise<T>,
-    strictQuote = false,
+    work: (client: PoolClient, run: RunRow) => Promise<T>,
   ): Promise<T> {
     if (process.env.NODE_ENV === 'production' && !profile.production) throw new Error('Rehearsal only')
     const client = await this.pool.connect()
@@ -68,8 +61,7 @@ export class PostgresEvidenceStore {
       if (mode === 'write' && run.status !== 'running') {
         throw new RequestError(409, 'RUN_CONFLICT', '这轮回答已结束。')
       }
-      const context = await this.quoteContext(client, runId, run, strictQuote)
-      const result = await work(client, run, context)
+      const result = await work(client, run)
       await client.query('COMMIT')
       return result
     } catch (error) {
@@ -80,69 +72,19 @@ export class PostgresEvidenceStore {
     }
   }
 
-  // A short follow-up may inherit only the subject, campus and format. The old
-  // amount is never copied into the new answer. Unrelated turns stop inheritance.
-  private async quoteContext(client: PoolClient, runId: string, run: RunRow, strict: boolean): Promise<AgentContext> {
-    const question = run.question.trim()
-    const direct = prepareContext({ runId, question, history: [] })
-    const request = quoteRequest(question, '线上课程报价')
-    if (!request || request.exception) return direct
-    if (!request.followUp && request.channel) {
-      const explicit = prepareContext({ runId, question: request.channel + '课程价格是多少？', history: [] })
-      if (direct.campus) explicit.campus = direct.campus
-      return explicit
-    }
-    if (!strict) return direct
-
-    const prior = await client.query<{ question: string; title: string; run_id: string }>(
-      `SELECT m.question, r.answer::jsonb ->> 'title' AS title, r.id AS run_id
-       FROM (SELECT id, question FROM messages WHERE conversation_id = $1 AND rowid < $2
-             ORDER BY rowid DESC LIMIT 1) m
-       JOIN LATERAL (SELECT id, answer, status FROM runs WHERE message_id = m.id AND conversation_id = $1
-                     ORDER BY rowid DESC LIMIT 1) r ON true
-       WHERE r.status = 'completed' AND r.answer::jsonb ->> 'kind' = 'answered'`,
-      [run.conversation_id, run.message_row],
-    )
-    const previous = prior.rows[0]
-    if (!previous || !/^(线上|线下)课程报价$/u.test(previous.title)) {
-      if (strict) throw stale()
-      return direct
-    }
-    const scope = prepareContext({ runId: previous.run_id, question: previous.question, history: [] })
-    const format = quoteRequest(question, previous.title)?.channel
-    if (!format) throw stale()
-    const resolved = prepareContext({ runId, question: format + '课程价格是多少？', history: [] })
-    if (scope.campus) resolved.campus = scope.campus
-
-    const references = await client.query<PassageKey>(
-      `SELECT ref.document_id AS "documentId", ref.version, ref.passage_id AS "passageId"
-       FROM run_references ref JOIN wiki_pages wp ON wp.page_id = $2
-       JOIN wiki_sources ws ON ws.page_id = wp.page_id AND ws.version = wp.current_version
-         AND ws.document_id = ref.document_id AND ws.source_version = ref.version AND ws.passage_id = ref.passage_id
-       WHERE ref.run_id = $1 AND ref.published = 1 AND ref.document_id = 'team-edu-v1-course-pricing'
-         AND NOT EXISTS (SELECT 1 FROM wiki_auto_reviews WHERE page_id = $2 AND state <> 'published')
-       FOR SHARE OF ref, wp, ws`, [previous.run_id, quotePage],
-    )
-    const reference = references.rows[0]
-    if (references.rows.length !== 1 || !reference || !(await verifiedWikiVersions(client)).has(quotePage)) throw stale()
-    await this.readPolicy(client, resolved, reference)
-    return resolved
-  }
-
-  private async readPolicy(client: PoolClient, context: AgentContext, key: PassageKey): Promise<KnowledgePassage> {
+  private async readPolicy(client: PoolClient, key: PassageKey): Promise<KnowledgePassage> {
     if (isLinkedKnowledgeId(key.documentId)) {
       const passage = this.team?.preview(key.documentId, key.version, key.passageId)
       if (!passage || !this.team?.isCurrentPassage(key.documentId, key.version, key.passageId) ||
         passage.status !== 'reviewed' || passage.category !== 'policy' || passage.visibility !== 'team' ||
         !isUsableKnowledgePassage(passage.text) || !passage.scope?.campus || passage.scope.campus.kind === 'unknown' ||
-        !passage.scope.format || passage.scope.format === 'unknown' ||
-        !fitsKnownScope(context, { ...passage, referenceId: '' })) throw stale()
+        !passage.scope.format || passage.scope.format === 'unknown') throw stale()
       return passage
     }
     const { rows } = await client.query<{
-      title: string; section: string; source: string; text: string; scope_json: string | null; markdown: string
+      title: string; section: string; source: string; text: string; scope_json: string | null
     }>(
-      `SELECT d.title, p.section, d.source, p.text, d.scope_json, d.markdown
+      `SELECT d.title, p.section, d.source, p.text, d.scope_json
        FROM knowledge_documents d JOIN knowledge_passages p
          ON p.document_id = d.document_id AND p.version = d.version
        WHERE d.document_id = $1 AND d.version = $2 AND p.passage_id = $3
@@ -155,35 +97,19 @@ export class PostgresEvidenceStore {
     if (!row || !isUsableKnowledgePassage(row.text) ||
         !(await liveSources(client, [{ ...key, source: row.source }], item => item, true)).length) throw stale()
     const scope = row.scope_json ? decodeScope(row.scope_json) : undefined
-    if (!scope) {
-      // The legacy pricing page was reviewed against a pinned source before
-      // scope metadata existed. Do not generalize this to other shared policies.
-      if (key.documentId !== 'team-edu-v1-course-pricing' || digest(row.markdown) !== confirmedDigest()) throw stale()
-      const { metadata, passages } = parseMarkdown(row.markdown)
-      if (metadata.documentId !== key.documentId || metadata.version !== key.version || metadata.status !== 'reviewed' ||
-          metadata.title !== row.title || !passages.some(p => p.passageId === key.passageId &&
-            p.section === row.section && p.text === row.text)) throw stale()
-      const approved = await client.query(`SELECT 1 FROM wiki_pages wp JOIN wiki_sources ws
-        ON ws.page_id=wp.page_id AND ws.version=wp.current_version JOIN wiki_auto_reviews a ON a.page_id=wp.page_id
-        WHERE wp.page_id=$1 AND ws.document_id=$2 AND ws.source_version=$3 AND ws.passage_id=$4
-        AND a.state='published' FOR SHARE OF wp, ws, a`, [quotePage, key.documentId, key.version, key.passageId])
-      if (!approved.rowCount || !(await verifiedWikiVersions(client)).has(quotePage)) throw stale()
-    } else if (!scope.campus || scope.campus.kind === 'unknown' || !scope.format || scope.format === 'unknown') {
-      throw stale()
-    }
+    if (!scope?.campus || scope.campus.kind === 'unknown' || !scope.format || scope.format === 'unknown') throw stale()
     const passage: KnowledgePassage = {
       documentId: key.documentId, version: key.version, passageId: key.passageId,
       title: row.title, section: row.section, source: row.source, text: row.text,
       status: 'reviewed', category: 'policy', scope,
     }
-    if (!fitsKnownScope(context, { ...passage, referenceId: '' })) throw stale()
     return passage
   }
 
-  private async readReference(client: PoolClient, owner: string, context: AgentContext, key: PassageKey,
+  private async readReference(client: PoolClient, owner: string, key: PassageKey,
     expected?: { status: string; category?: string; visibility?: string }): Promise<KnowledgePassage> {
     if (!expected || (expected.status === 'reviewed' && expected.category !== 'leader_script' &&
-        expected.visibility !== 'personal')) return this.readPolicy(client, context, key)
+        expected.visibility !== 'personal')) return this.readPolicy(client, key)
     if (isLinkedKnowledgeId(key.documentId)) {
       const passage = this.team?.preview(key.documentId, key.version, key.passageId)
       if (!passage || !this.team?.isCurrentPassage(key.documentId, key.version, key.passageId) ||
@@ -205,16 +131,15 @@ export class PostgresEvidenceStore {
       title: row.title, source: row.source, status: row.status, category: row.category, section: row.section, text: row.text,
       ...(row.owner_session ? { visibility: 'personal' } : row.category === 'leader_script' ? { visibility: 'team' } : {}),
       ...(row.scope_json ? { scope: decodeScope(row.scope_json) } : {}) }
-    if (!fitsKnownScope(context, { ...passage, referenceId: '' })) throw stale()
     return passage
   }
 
   registerMatches(owner: string, runId: string, hits: KnowledgePassage[]) {
-    return this.withRun(owner, runId, 'write', async (client, _run, context) => {
+    return this.withRun(owner, runId, 'write', async (client, _run) => {
       const matches: SearchMatch[] = []
       for (const hit of hits) {
         try {
-          const current = await this.readReference(client, owner, context, hit, hit)
+          const current = await this.readReference(client, owner, hit, hit)
           if (current.text === hit.text) matches.push(await this.record(client, runId, current))
         } catch (error) {
           if (!(error instanceof RequestError && error.code === 'WIKI_CHANGED')) throw error
@@ -235,9 +160,10 @@ export class PostgresEvidenceStore {
     return { ...passage, referenceId: result.rows[0]!.id }
   }
 
-  register(ownerId: string, runId: string, key: PassageKey): Promise<SearchMatch> {
-    return this.withRun(ownerId, runId, 'write', async (client, _run, context) => {
-      const passage = await this.readPolicy(client, context, key)
+  register(ownerId: string, runId: string, key: PassageKey, scope: SearchConditions = {}): Promise<SearchMatch> {
+    return this.withRun(ownerId, runId, 'write', async (client, _run) => {
+      const passage = await this.readPolicy(client, key)
+      if (!fitsKnownScope(scope, { ...passage, referenceId: '' })) throw stale()
       return this.record(client, runId, passage)
     })
   }
@@ -249,7 +175,7 @@ export class PostgresEvidenceStore {
   // Only the history view may read an older non-withdrawn public sample.
   // Publishing, context loading, quotes and live runs always require the current version.
   displayReference(ownerId: string, runId: string, key: PassageKey, includeHistory: boolean) {
-    return this.withRun(ownerId, runId, 'preview', async (client, run, context) => {
+    return this.withRun(ownerId, runId, 'preview', async (client, run) => {
       const published = await client.query(
         `SELECT 1 FROM run_references WHERE run_id = $1 AND document_id = $2
          AND version = $3 AND passage_id = $4 AND published = 1 FOR SHARE`,
@@ -277,7 +203,27 @@ export class PostgresEvidenceStore {
           return { passage, isCurrent: false }
         }
       }
-      return { passage: await this.readReference(client, ownerId, context, key, expected), isCurrent: true }
+      return { passage: await this.readReference(client, ownerId, key, expected), isCurrent: true }
+    })
+  }
+
+  verifyReferences(owner: string, runId: string, hits: SearchMatch[], guides: WikiGuide[]) {
+    return this.withRun(owner, runId, 'write', async client => {
+      if (guides.length) {
+        const versions = await verifiedWikiVersions(client)
+        if (guides.some(guide => versions.get(guide.id) !== guide.version)) return false
+      }
+      for (const hit of hits) {
+        const binding = await client.query(
+          `SELECT 1 FROM run_references
+           WHERE run_id=$1 AND id=$2 AND document_id=$3 AND version=$4 AND passage_id=$5 FOR SHARE`,
+          [runId, hit.referenceId, hit.documentId, hit.version, hit.passageId],
+        )
+        if (!binding.rowCount) return false
+        const current = await this.readReference(client, owner, hit, hit)
+        if (!sameSource(hit, current)) return false
+      }
+      return true
     })
   }
 
@@ -285,7 +231,7 @@ export class PostgresEvidenceStore {
   publish(owner: string, runId: string, sequence: number, answer: Answer, ids: string[], text: string,
     observed?: ReadonlyMap<string, SearchMatch>, guides: WikiGuide[] = [],
     excerpts: { referenceId: string; quote: string }[] = []) {
-    return this.withRun(owner, runId, 'write', async (client, run, context) => {
+    return this.withRun(owner, runId, 'write', async (client, run) => {
       if (Number(run.sequence) !== sequence || !ids.length || answer.citations.length) throw stale()
       const verified = guides.length ? await verifiedWikiVersions(client) : undefined
       for (const guide of guides) {
@@ -295,7 +241,7 @@ export class PostgresEvidenceStore {
             SELECT 1 FROM wiki_auto_reviews a WHERE a.page_id=p.page_id AND a.state<>'published'
           ) FOR SHARE`, [guide.id, guide.version])
         if (!current.rowCount) throw stale()
-        for (const source of guide.sourceKeys) await this.readPolicy(client, context, source)
+        for (const source of guide.sourceKeys) await this.readPolicy(client, source)
       }
       const citations: Answer['citations'] = []
       const checked: SearchMatch[] = []
@@ -308,8 +254,8 @@ export class PostgresEvidenceStore {
         if (!key) throw stale()
         const expected = observed?.get(id)
         if (observed && !expected) throw stale()
-        const passage = await this.readReference(client, owner, context, key, expected)
-        if (expected && (expected.text !== passage.text || expected.documentId !== key.documentId ||
+        const passage = await this.readReference(client, owner, key, expected)
+        if (expected && (!sameSource(expected, passage) || expected.documentId !== key.documentId ||
             expected.version !== key.version || expected.passageId !== key.passageId)) throw stale()
         checked.push({ ...passage, referenceId: id })
         const { title, section, status, category, visibility } = passage
@@ -326,67 +272,5 @@ export class PostgresEvidenceStore {
       )
       if (completed.rowCount !== 1) throw stale()
     })
-  }
-
-  // Quotes have a separate transaction that also locks the current Wiki version.
-  answerQuote(ownerId: string, runId: string, expectedSequence: number): Promise<Answer> {
-    return this.withRun(ownerId, runId, 'write', async (client, run, context) => {
-      if (!Number.isSafeInteger(expectedSequence) || Number(run.sequence) !== expectedSequence) {
-        throw new RequestError(409, 'RUN_CONFLICT', '这轮回答已变化。')
-      }
-      if (quoteRequest(run.question, '线上课程报价')?.exception || run.attachment_id || context.intent !== 'method' || isDraftRequest(run.question)) throw stale()
-      const page = await client.query<{ version: string; title: string; body: string }>(
-        `SELECT v.version, v.title, v.body FROM wiki_pages p JOIN wiki_page_versions v
-           ON v.page_id = p.page_id AND v.version = p.current_version
-         WHERE p.page_id = $1 AND v.kind = 'policy'
-           AND NOT EXISTS (SELECT 1 FROM wiki_auto_reviews a WHERE a.page_id = p.page_id AND a.state <> 'published')
-         FOR SHARE OF p, v`, [quotePage],
-      )
-      const current = page.rows[0]
-      if (!current || !Number.isSafeInteger(Number(current.version)) ||
-          (await verifiedWikiVersions(client)).get(quotePage) !== Number(current.version)) throw stale()
-      const sources = await client.query<PassageKey>(
-        `SELECT document_id AS "documentId", source_version AS version, passage_id AS "passageId"
-         FROM wiki_sources WHERE page_id = $1 AND version = $2 ORDER BY position LIMIT 7 FOR SHARE`,
-        [quotePage, current.version],
-      )
-      if (!sources.rows.length || sources.rows.length > 6) throw stale()
-      const passages: SearchMatch[] = []
-      for (const key of sources.rows) {
-        const passage = await this.readPolicy(client, context, key)
-        passages.push(await this.record(client, runId, passage))
-      }
-      const quote = courseQuote(context, {
-        mode: 'scenario', passages,
-        guides: [{ id: quotePage, version: Number(current.version), title: current.title,
-          kind: 'policy', body: current.body, sourceKeys: sources.rows }],
-        // All underlying rows stay locked until publication in this transaction.
-        isCurrent: () => true,
-      })
-      if (!quote) throw stale()
-      const observed = new Map(passages.map(hit => [hit.referenceId, hit]))
-      const result = guardPolicyClaims(context, quote, observed)
-      validateResult(result)
-      if (result.kind !== 'answered' || result.referenceIds.length !== 1) throw stale()
-      const hit = observed.get(result.referenceIds[0]!)
-      if (!hit) throw stale()
-      const answer: Answer = {
-        id: randomUUID(), kind: 'answered', title: result.title, conclusion: result.title, steps: result.steps,
-        deliverable: { kind: 'steps', text: result.steps.join('\n') },
-        citations: [{ documentId: hit.documentId, version: hit.version, passageId: hit.passageId,
-          title: hit.title, section: hit.section, status: hit.status, category: hit.category }],
-      }
-      const published = await client.query(
-        'UPDATE run_references SET published = 1 WHERE run_id = $1 AND id = $2', [runId, hit.referenceId],
-      )
-      if (published.rowCount !== 1) throw stale()
-      const completed = await client.query(
-        `UPDATE runs SET status = 'completed', sequence = sequence + 1, answer_id = $1, answer = $2, text = $3
-         WHERE id = $4 AND sequence = $5 AND status = 'running'`,
-        [answer.id, JSON.stringify(answer), [answer.title, ...answer.steps].join('\n\n'), runId, expectedSequence],
-      )
-      if (completed.rowCount !== 1) throw stale()
-      return answer
-    }, true)
   }
 }

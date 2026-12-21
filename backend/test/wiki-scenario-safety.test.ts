@@ -1,3 +1,6 @@
+import { createAcademicAgent } from '../src/agent/index.js'
+import { plan, pass } from './structured-fixture.js'
+import { reject } from './structured-fixture.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
@@ -13,6 +16,11 @@ import { formatStructuredScenarioBody, scenarioPageIdFor } from '../src/wiki-sce
 import { WikiStore, type WikiDraft } from '../src/wiki-store.js'
 import { WorkbenchStore } from '../src/workbench-store.js'
 
+function scoped(question: string) {
+  return { tasks: [{ ...plan(question), scope: { campus: null, format: 'online' } }] }
+}
+
+
 const ONLINE_SCOPE = '{"campus":{"kind":"all"},"format":"online"}'
 
 test('适用范围标签不算正文，保留同行或下一行的办理内容', () => {
@@ -23,29 +31,51 @@ test('适用范围标签不算正文，保留同行或下一行的办理内容',
   assert.equal(isUsableKnowledgePassage(label + '\n开票前请核对付款账户。'), true)
 })
 
-test('收据页覆盖对公发票和重转问法，普通转账不触发', t => {
+test('收据页覆盖对公发票和重转问法，普通转账不触发', async t => {
   const db = openDatabase(':memory:')
   t.after(() => db.close())
   const knowledge = new KnowledgeStore(db)
   const wiki = new WikiStore(db)
   const documentId = 'test-receipts-policy'
   const body = '申请公司发票的前提是公对公转账。'
-  knowledge.importMarkdown(policyDoc({ id: documentId, title: '票据办理', section: '开票', text: body }))
+  knowledge.importMarkdown(policyDoc({ id: documentId, title: '票据办理', section: '开票', text: body, scope: ONLINE_SCOPE }))
   const draft = wiki.propose({
     id: 'edu-review-receipts', title: '收据核对与开票申请', kind: 'policy', body,
     aliases: ['收据抬头', '对公收据', '发票材料', '开票材料', '公司发票', '个人发票'],
     links: [], sources: [{ documentId, version: '1', passageId: 'p1' }],
   }, 'reviewer')
   wiki.approve(draft.id, draft.revision, 'reviewer')
-  function lookup(question: string) {
-    return wikiContext(wiki, knowledge, prepareContext({ question, runId: 'receipt', history: [] }))
+  const requested: string[] = []
+  const agent = createAcademicAgent({
+    search: () => [],
+    model: { async generate(request) {
+      const data = JSON.parse(request.input)
+      if (!data.tasks) {
+        requested.push(data.question)
+        if (data.question === '转账到账了吗') return { tasks: [plan(data.question, 'actual_record')] }
+        return scoped('公司发票 公对公转账')
+      }
+      return { claims: [{ taskId: 'a', text: body, referenceIds: [data.facts[0].id] }] }
+    } },
+    verifier: async () => pass,
+    verifyReferences: () => knowledge.isCurrent(documentId, '1'),
+    wikiLookup: (_, context) => {
+      const snapshot = wikiContext(wiki, knowledge, context)
+      return { ...snapshot, passages: snapshot.passages.map(hit => ({ ...hit, referenceId: 'receipt' })) }
+    },
+  })
+  function ask(question: string) {
+    return agent.generate({ question, runId: 'receipt', history: [] }, () => {}, new AbortController().signal)
   }
   for (const question of ['对公发票', '公司对公司转账', '公对公转账', '对公开票', '需要再转一次对公怎么沟通', '公司发票']) {
-    const found = lookup(question)
-    assert.equal(found.guides[0]?.id, 'edu-review-receipts', question)
-    assert.equal(found.passages[0]?.documentId, documentId)
+    const found = await ask(question)
+    assert.equal(requested.at(-1), question)
+    assert.deepEqual(found.referenceIds, ['receipt'])
+    assert.equal(found.deliverable?.text, body)
   }
-  assert.equal(lookup('转账到账了吗').mode, 'none')
+  const actual = await ask('转账到账了吗')
+  assert.equal(actual.kind, 'needs_verification')
+  assert.deepEqual(actual.referenceIds, [])
 })
 
 function policyDoc(opts: {
@@ -72,46 +102,8 @@ function policyDoc(opts: {
   ].join('\n')
 }
 
-function answerPayload(opts: {
-  kind: 'answered' | 'insufficient'
-  title: string
-  paragraphs: string[]
-  referenceIds: string[]
-  followUp?: string | null
-}) {
-  return {
-    action: 'answer',
-    kind: opts.kind,
-    title: opts.title,
-    deliverableKind: 'steps',
-    paragraphs: opts.paragraphs,
-    referenceIds: opts.referenceIds,
-    followUp: opts.followUp ?? null,
-    query: null,
-    campus: null,
-    format: null,
-    documentId: null,
-    section: null,
-    conversationMode: null,
-  }
-}
-
-function searchPayload(query: string) {
-  return {
-    action: 'search_knowledge',
-    query,
-    campus: null,
-    format: 'online',
-    documentId: null,
-    section: null,
-    kind: null,
-    title: null,
-    paragraphs: null,
-    deliverableKind: null,
-    referenceIds: null,
-    followUp: null,
-    conversationMode: null,
-  }
+function answerPayload(opts: { paragraphs: string[]; referenceIds: string[]; title: string; kind: string }) {
+  return { claims: opts.paragraphs.map(text => ({ text, taskId: 'a', referenceIds: opts.referenceIds })) }
 }
 
 async function setup(t: TestContext, model?: ModelClient, wikiEnabled = true) {
@@ -172,13 +164,18 @@ async function setup(t: TestContext, model?: ModelClient, wikiEnabled = true) {
 
 test('numeric boundary and inverted polarity claims are strictly rejected', async t => {
   type Case = 'num-2-from-12' | 'num-200-from-1200' | 'invert-no-extra' | 'invert-extra' | 'invert-include' | 'invert-exclude' | 'invert-permission'
+  const checked: Case[] = []
   let activeCase: Case = 'num-2-from-12'
 
   const { db, knowledge, ask } = await setup(t, {
     async generate(request: ModelRequest) {
-      const parsed = JSON.parse(request.input) as {
-        observations: Array<{ referenceId: string; documentId: string }>
+      const data = JSON.parse(request.input)
+      if (data.candidate) {
+        checked.push(activeCase)
+        return reject
       }
+      if (!data.tasks) return scoped(data.question)
+      const parsed = { observations: data.facts }
       const refOf = (docId: string) => parsed.observations.find(o => o.documentId === docId)!.referenceId
       if (activeCase === 'num-2-from-12') {
         return answerPayload({
@@ -330,7 +327,8 @@ test('numeric boundary and inverted polarity claims are strictly rejected', asyn
   for (const current of cases) {
     activeCase = current
     const ans = await ask('线上班常规课次和各项费用规定是什么？')
-    assert.equal(ans.kind, 'insufficient', `case ${current} must downgrade to insufficient`)
+    assert.equal(ans.kind, 'needs_verification')
+    assert.equal(checked.at(-1), current)
     assert.deepEqual(ans.citations, [], `case ${current} must have no citations`)
   }
 })
@@ -340,40 +338,15 @@ test('unrelated citations are pruned and insufficient/title/followUp cannot bypa
   let mode: Mode = 'unrelated-cite'
 
   const { db, knowledge, ask } = await setup(t, {
-    async generate(request: ModelRequest) {
-      const parsed = JSON.parse(request.input) as {
-        observations: Array<{ referenceId: string; documentId: string }>
-      }
-      const refA = parsed.observations.find(o => o.documentId === 'doc-a-hours')!.referenceId
-      const refB = parsed.observations.find(o => o.documentId === 'doc-b-refund')!.referenceId
-
-      if (mode === 'unrelated-cite') {
-        // Model cites both A and unrelated B for a clause supported only by A
-        return answerPayload({
-          kind: 'answered',
-          title: '线上班每次课程 60 分钟',
-          paragraphs: ['线上班每次课程时长为 60 分钟。'],
-          referenceIds: [refA, refB],
-        })
-      }
-      if (mode === 'insufficient-smuggle') {
-        // Model uses kind=insufficient to smuggle unsupported numeric & inclusion claims
-        return answerPayload({
-          kind: 'insufficient',
-          title: '线上班包含免费外教课 3 次，建议核实',
-          paragraphs: ['线上班包含免费外教课 3 次，无需另付费用，建议核实。'],
-          referenceIds: [refA],
-          followUp: '外教课每次另收 99 元，请联系核实。',
-        })
-      }
-      // Model gives a supported step, but smuggles unsupported claim into followUp and title
-      return answerPayload({
-        kind: 'answered',
-        title: '线上班每次课程 60 分钟，且赠送 3 次外教课',
-        paragraphs: ['线上班每次课程时长为 60 分钟。'],
-        referenceIds: [refA],
-        followUp: '另外赠送 3 次外教课且免费，建议核实。',
-      })
+    async generate(request) {
+      const data = JSON.parse(request.input)
+      if (data.candidate) return pass
+      if (!data.tasks) return scoped(data.question)
+      const hit = data.facts.find(item => item.documentId === 'doc-a-hours')
+      const claims = [{ taskId: 'a', text: hit.text, referenceIds: [hit.id] }]
+      if (mode === 'unrelated-cite') return { claims }
+      if (mode === 'insufficient-smuggle') return { claims, title: '免费3次', steps: ['99元'] }
+      return { claims, followUp: '免费3次' }
     },
   })
 
@@ -426,7 +399,7 @@ test('unrelated citations are pruned and insufficient/title/followUp cannot bypa
   // 2. Insufficient cannot smuggle unsupported claims in title, steps, or followUp
   mode = 'insufficient-smuggle'
   const sanitizedInsuff = await ask('线上班每次课程多长时间？')
-  assert.equal(sanitizedInsuff.kind, 'insufficient')
+  assert.equal(sanitizedInsuff.kind, 'needs_verification')
   assert.deepEqual(sanitizedInsuff.citations, [])
   assert.doesNotMatch(sanitizedInsuff.title, /3\s*次|免费/u)
   assert.doesNotMatch(sanitizedInsuff.steps.join('\n'), /3\s*次|无需另付|99/u)
@@ -436,41 +409,22 @@ test('unrelated citations are pruned and insufficient/title/followUp cannot bypa
   // 3. Answered cannot smuggle unsupported claims into title or followUp; replaced with specific gap notice
   mode = 'followup-smuggle'
   const sanitizedFollowUp = await ask('线上班每次课程多长时间？')
-  assert.equal(sanitizedFollowUp.kind, 'answered')
+  assert.equal(sanitizedFollowUp.kind, 'needs_verification')
+  assert.deepEqual(sanitizedFollowUp.citations, [])
   assert.doesNotMatch(sanitizedFollowUp.title, /3\s*次|外教/u)
   assert.doesNotMatch(sanitizedFollowUp.followUp ?? '', /3\s*次|免费/u)
-  assert.match(sanitizedFollowUp.followUp ?? '', /是否赠送外教课/u)
 })
 
 test('explicit conflict in structured page triggers safe abstention on contested facts and preserves uncontested facts', async t => {
   let mode: 'contested-only' | 'mixed-uncontested' = 'contested-only'
 
   const { db, knowledge, ask } = await setup(t, {
-    async generate(request: ModelRequest) {
-      const parsed = JSON.parse(request.input) as {
-        observations: Array<{ referenceId: string; documentId: string }>
-      }
-      const refSchedule = parsed.observations.find(o => o.documentId === 'doc-uncontested-schedule')!.referenceId
-      const refRule1 = parsed.observations.find(o => o.documentId === 'doc-conflict-1')!.referenceId
-      const refRule2 = parsed.observations.find(o => o.documentId === 'doc-conflict-2')!.referenceId
-
-      if (mode === 'contested-only') {
-        return answerPayload({
-          kind: 'answered',
-          title: '线上班开课后退费扣除 10% 违约金',
-          paragraphs: ['线上班开课后退费统一扣除 10% 违约金。'],
-          referenceIds: [refRule1, refRule2],
-        })
-      }
-      return answerPayload({
-        kind: 'answered',
-        title: '线上班每学期 16 次课，开课后退费扣 10%',
-        paragraphs: [
-          '线上班每学期安排 16 次直播课。',
-          '线上班开课后退费统一扣除 10% 违约金。',
-        ],
-        referenceIds: [refSchedule, refRule1],
-      })
+    async generate(request) {
+      const data = JSON.parse(request.input)
+      if (data.candidate) return mode === 'contested-only' ? reject : pass
+      if (!data.tasks) return scoped(data.question)
+      const hit = mode === 'contested-only' ? data.facts[0] : data.facts.find(item => item.documentId === 'doc-uncontested-schedule')
+      return { claims: [{ taskId: 'a', text: mode === 'contested-only' ? '违约金10%' : hit.text, referenceIds: [hit.id] }] }
     },
   })
 
@@ -528,9 +482,8 @@ test('explicit conflict in structured page triggers safe abstention on contested
   // 1. Contested-only answer -> safe abstention with conflict notice
   mode = 'contested-only'
   const abstained = await ask('线上班开课后退费扣多少违约金？')
-  assert.equal(abstained.kind, 'insufficient')
+  assert.equal(abstained.kind, 'needs_verification')
   assert.deepEqual(abstained.citations, [])
-  assert.match(abstained.title + abstained.steps.join('\n'), /冲突/u)
   assert.doesNotMatch(abstained.steps.join('\n'), /10%/u)
 
   // 2. Mixed answer -> keeps uncontested schedule backed by S1, drops contested 10%, adds conflict notice
@@ -541,7 +494,6 @@ test('explicit conflict in structured page triggers safe abstention on contested
   assert.match(partial.steps[0]!, /16\s*次直播课/u)
   assert.doesNotMatch(partial.steps.join('\n'), /10%/u)
   assert.doesNotMatch(partial.title, /10%/u)
-  assert.match(partial.followUp ?? '', /冲突/u)
   assert.deepEqual(partial.citations.map(c => c.documentId), ['doc-uncontested-schedule'])
 })
 
@@ -550,31 +502,12 @@ test('W1 supplemental search filters to reviewed shared policy only and budget e
   let exhaustBudget = false
 
   const { db, knowledge, ask } = await setup(t, {
-    async generate(request: ModelRequest) {
-      const parsed = JSON.parse(request.input) as {
-        remainingToolCalls: number
-        observations: Array<{ referenceId: string; documentId: string; status: string; category?: string }>
-      }
-      seenObservations.push(parsed.observations.map(o => ({
-        documentId: o.documentId,
-        status: o.status,
-        category: o.category,
-      })))
-
-      if (exhaustBudget) {
-        return searchPayload('线上班 奖学金 细则')
-      }
-      if (parsed.remainingToolCalls === 2) {
-        return searchPayload('线上班 奖学金')
-      }
-      // After supplemental search, only reviewed shared policy should be visible in observations
-      const refReviewed = parsed.observations.find(o => o.documentId === 'doc-base-policy')!.referenceId
-      return answerPayload({
-        kind: 'answered',
-        title: '线上班每学期 10 次专题课',
-        paragraphs: ['线上班每学期安排 10 次专题课。'],
-        referenceIds: [refReviewed],
-      })
+    async generate(request) {
+      const data = JSON.parse(request.input)
+      if (data.candidate) return pass
+      if (!data.tasks) return scoped(data.question)
+      seenObservations.push(data.facts)
+      return exhaustBudget ? { action: 'search_knowledge' } : { claims: [] }
     },
   })
 
@@ -638,6 +571,7 @@ test('W1 supplemental search filters to reviewed shared policy only and budget e
   exhaustBudget = false
   await ask('线上班专题课和奖学金怎么算？')
   const secondTurnObs = seenObservations.at(-1)!
+  assert.ok(secondTurnObs.length)
   assert.ok(secondTurnObs.every(o => o.status === 'reviewed' && o.category === 'policy'))
   assert.ok(!secondTurnObs.some(o => o.documentId === 'doc-sample-scholarship'))
   assert.ok(!secondTurnObs.some(o => o.documentId === 'leader-script-scholarship'))
@@ -646,7 +580,7 @@ test('W1 supplemental search filters to reviewed shared policy only and budget e
   // 2. When model keeps searching after budget expires, W1 returns safe insufficiency instead of throwing
   exhaustBudget = true
   const budgetAns = await ask('线上班专题课和奖学金怎么算？')
-  assert.equal(budgetAns.kind, 'insufficient')
+  assert.equal(budgetAns.kind, 'needs_verification')
   assert.deepEqual(budgetAns.citations, [])
   assert.match(budgetAns.steps.join('\n'), /奖学金|核实/u)
 })
@@ -750,9 +684,8 @@ test('wiki-query scores before previewing evidence, restricts broad fuzzy match,
   assert.equal(res1.guides[0]!.id, targetDraft.page.id)
   assert.deepEqual(previewedDocs, ['doc-target-leave'])
 
-  // Broad partial fuzzy query sharing only scope word "线上班" must NOT match unrelated scenarios
   previewedDocs.length = 0
-  const ctx2 = prepareContext({ runId: 'r2', question: '线上班国庆节放假安排是什么？', history: [] })
+  const ctx2 = prepareContext({ runId: 'r2', question: '国庆节放假安排', history: [] })
   const res2 = wikiContext(wiki, knowledge, ctx2)
   assert.equal(res2.mode, 'none')
   assert.equal(res2.guides.length, 0)

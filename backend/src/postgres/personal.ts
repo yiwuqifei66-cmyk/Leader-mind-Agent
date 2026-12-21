@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import { kickoffTask, reportTask } from '../agent/memory-preferences.js'
 import { RequestError, type MemoryContextItem, type MemoryKind, type PersonalMemoryContext } from '../contracts.js'
 import { parseMarkdown } from '../knowledge.js'
 import { documentLimit } from '../personal-knowledge.js'
@@ -46,8 +45,7 @@ export function itemKey({ text, scope, kind }: Omit<MemoryContextItem, 'id'>) {
 
 function scopeRank(scope: string, query: string) {
   if (['通用', '全局', '默认', 'general', 'global', '*'].includes(canonical(scope))) return 1
-  if (canonical(query).includes(canonical(scope)) || (scope === '工作汇报' && reportTask.test(query))
-      || (scope === '项目启动' && kickoffTask.test(query))) return 2
+  if (canonical(query).includes(canonical(scope))) return 2
   return 0
 }
 
