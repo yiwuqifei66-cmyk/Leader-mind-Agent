@@ -1,5 +1,7 @@
 # 云服务器配置查看与运维手册
 
+> 2026-12-18 工作台及数据库部署方式已更新，涉及工作台的旧单容器操作以[生产手册](../RUNBOOK.md#生产-postgresql-17)为准。
+
 本手册用于日常查看云服务器的硬件资源、Docker 容器、Nginx 反代、HTTPS 证书与运行日志，并汇总「教务智能体（Leader-mind-Agent）」线上维护的常用安全操作。
 
 > 安全红线：本手册**不含任何密码、私钥或 API Key**。线上密钥文件（`/opt/leader-workbench/data/model.env`）与本机数据库配置（`connection.env`）均严禁提交 Git、截屏外发或贴入群聊。

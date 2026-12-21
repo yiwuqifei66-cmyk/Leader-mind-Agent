@@ -1,4 +1,4 @@
-# Leader 智能体本地运行手册
+# 教务智能体本地运行手册
 
 ## 启动与停止
 
@@ -258,7 +258,7 @@ docker logs --tail 100 -f leader-workbench
 
 # 5) 运维导出全量试用反馈 / 指定正式 Leader / 关联原件
 docker exec leader-workbench node backend/dist/export-feedback.js markdown > trial-feedback.md
-docker exec leader-workbench node backend/dist/set-account-role.js <username> leader
+docker exec -it leader-workbench node backend/dist/set-account-role.js <username> leader
 docker exec leader-workbench node backend/dist/attach-knowledge-file.js <documentId> /app/.data/<file.pdf>
 ```
 
@@ -278,3 +278,15 @@ docker exec leader-workbench node backend/dist/attach-knowledge-file.js <documen
 - **云服务器配置查看、体检与日常运维**：详见 [云服务器配置查看与运维手册](ops/CLOUD_SERVER_MANUAL.md)。
 
 </details>
+
+## 账号准入和恢复 · 2026-12-20 开发变更
+
+找回密码已取消，见[逐项验收清单](FEATURE_REVIEW.md)。其他操作以[整改台账 A01–A04](REMEDIATION_20261219.md)的前置条件和人工核验步骤为准。旧试用版的全员 Leader 开关不能用作生产授权依据。正式切换前核实精确代理 IP、邀请模式、管理员接管与独立审核名单。当前脚本仅供有权限的管理员在核实目标库和操作工单后使用。使用个人系统账号重新认证维护终端并复述目标账号。共享容器账号不能单独作为人员身份凭证，须配合堡垒机审计及双人复核。
+
+| 经核实后执行的命令 | 行为 |
+| --- | --- |
+| `npm run account:access -- invite <账号>` 或 `revoke-invite <账号>` | 签发或撤销绑定账号的 24 小时邀请码 |
+| `npm run account:access -- disable <账号>` | 停用、撤销会话和未用凭据 |
+| `npm run account:set-role -- <账号> <member或leader>` | 经授权调整活跃账号持久角色，审核员另行授权 |
+
+签发时禁止重定向输出、截屏、终端录制或将凭据复制进工单。禁止在命令行上传入密码或邀请码。核对账号事件和通知结果。切换及回退均须保留新版双读、停用和撤销能力。数据库结构扩展后重新建立并验证独立全量归档基线。

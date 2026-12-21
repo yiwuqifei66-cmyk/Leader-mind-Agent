@@ -2,6 +2,8 @@
 
 ## 工作库选择与运行路径
 
+生产已独立运行 PostgreSQL 17，使用 postgres-production 和固定 leader_live 架构。[生产部署与恢复](RUNBOOK.md#生产-postgresql-17)与下述本机流程相互独立。
+
 本机 3001 已切换到 PostgreSQL 17。未做本机切换的新工作区仍可使用 SQLite。[数据库入口](../backend/src/database.ts)读取[本机配置](../backend/src/postgres/profile.ts)，应用和日常维护命令使用同一目标。测试库与工作库使用不同端口、账号、数据库和架构。启动校验失败时停止，禁止双写和连接失败后自动改写原文件。
 
 [启动入口](../backend/src/server.ts)在加载模型和团队资料之前确定存储。工作台监听 127.0.0.1 的 3001 端口，通过[连接池](../backend/src/postgres/connection.ts)访问 56549。预检服务限用 56550 和预检架构，离线演练限用 56548 及 56547 测试库。单个工作库只允许一个服务持有会话锁。服务重启后，将中断的回答标成可重试，恢复可继续的记忆任务。
@@ -71,7 +73,7 @@ W1 把审核员主动选段与批量扫描分开。多份共享原文经分项�
 
 ## 3. 核心请求主链路
 - **问答主链路**：
-  `前端 App / useWorkbench（含默认开启的「联网」开关）` → `POST /api/conversations/:id/messages`（鉴权 + CSRF + `webSearch` 校验入库创建 Run） → `RunService.execute()`（纯内库 45s / 启用联网 60s 超时，拉取最近 12 条历史与主题相关个人记忆） → `createAcademicAgent()`（附件读取 → 六级优先级上下文抽取与自然追问主题/任务分离 → 固定业务确定性链路 **或** 最多 3 轮 `runKnowledgeLoop`，规划轮统一 `reasoningEffort: 'low'`、终结轮 `'medium'`，启用联网时解锁单轮最多 1 次 `search_web` 并代码级硬控教务话题「先查内部库再联网」及 12s 超时优雅降级，移除自由对话 `clarify` 卡片，支持 8 轮 / 8,000 字两阶段历史预算与 40 段 / 16,000 字长输出；DeepSeek Responses API 开启 `stream: true` 实时推送思考增量） → 内部引用与外部 `webSources` 分别二次核验 + 记忆归因校验 → 250ms 节流刷盘（含 `runs.thinking`，上限 8,000 字符）并推送 SSE (`trace` / `thinking` / `delta` / `final` / `failed`) → `ExchangeView` 折叠思考区 + 平滑打字机渲染、`ReferenceDrawer` 内部权威原文预览与独立「网络参考来源」外链分区
+  `前端 App / useWorkbench（含默认开启的「联网」开关）` → `POST /api/conversations/:id/messages`（鉴权 + CSRF + `webSearch` 校验入库创建 Run） → `RunService.execute()`（纯内库 45s / 启用联网 60s 超时，拉取最近 12 条历史与主题相关个人记忆） → `createAcademicAgent()`（附件读取 → 六级优先级上下文抽取与自然追问主题/任务分离 → 固定业务确定性链路 **或** 最多 3 轮 `runKnowledgeLoop`，规划轮统一 `reasoningEffort: 'low'`、终结轮 `'medium'`，启用联网时解锁单轮最多 1 次 `search_web` 并代码级硬控教务话题「先查内部库再联网」及 12s 超时优雅降级，移除自由对话 `clarify` 卡片，支持 8 轮 / 8,000 字两阶段历史预算与 40 段 / 16,000 字长输出；DeepSeek Responses API 开启 `stream: true` 实时推送思考增量） → 内部引用与外部 `webSources` 分别二次核验 + 记忆归因校验 → 250ms 节流刷盘（含 `runs.thinking`，上限 8,000 字符）并推送 SSE (`trace` / `thinking` / `delta` / `final` / `failed`) → `ExchangeView` 展示中文加载进度与平滑打字机正文，不渲染思考文本、`ReferenceDrawer` 内部权威原文预览与独立「网络参考来源」外链分区
 - **话术沉淀主链路**：
   `知识库粘贴 / 对话候选经验` → `POST /api/knowledge/scripts/extract`（模型/本地模板提炼私有草稿） → `PATCH /api/knowledge/scripts/drafts/:id` → `POST /api/knowledge/scripts/drafts/:id/publish`（`personal` 全员 / `team` 仅 `leader`） → 渲染标准 Markdown 写入 `knowledge_documents (category='leader_script')` + FTS5 索引
 - **删除对话主链路**：

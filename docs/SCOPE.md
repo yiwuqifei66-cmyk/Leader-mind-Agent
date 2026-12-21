@@ -1,4 +1,4 @@
-# Leader 智能体当前范围
+# 教务智能体当前范围
 
 依据 [项目需求](REQUIREMENTS.md)、[教务需求清单](ACADEMIC_AFFAIRS_REQUIREMENTS.md)、[知识缺口](KNOWLEDGE_GAPS.md) 与仓库现状整理。用于多窗口协作时收束范围；变更时同步 [共识日志](DECISIONS.md) 与 [项目进度](PROGRESS.md)。
 

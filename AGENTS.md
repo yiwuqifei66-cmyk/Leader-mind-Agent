@@ -2,7 +2,7 @@
 
 本文件是本仓库开发 Agent 的唯一总规则入口。Codex、Cursor 等工具默认读取根目录 `AGENTS.md`，因此保留此文件名，不另建相互竞争的 `agent.md`。
 
-新对话先读 [开发交接](docs/AGENT_HANDOFF.md)，快速了解当前开发分支、代码入口和复测方式。
+新对话先读 [项目概览](docs/OVERVIEW.md) 和 [架构地图](docs/ARCHITECTURE.md)，快速了解当前产品、代码入口和复测方式。早期交接稿在 [docs/archive/AGENT_HANDOFF.md](docs/archive/AGENT_HANDOFF.md)。
 
 开始任务前阅读以下文档。
 

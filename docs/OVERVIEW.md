@@ -1,6 +1,6 @@
 # 项目概览（OVERVIEW）
 
-本机工作台已在 2026-12-18 切换至 PostgreSQL 17，地址为 [127.0.0.1:3001](http://127.0.0.1:3001/)。[切换与验收记录](POSTGRESQL_ACCEPTANCE.md)包含逐表对账、历史引用、问答对照和增量恢复。新工作区未启用本机切换时仍可使用 SQLite。线上环境未变。
+本机和线上已于 2026-12-18 分别切换至 PostgreSQL 17，数据独立。[本机工作台](http://127.0.0.1:3001/)见[本机验收记录](POSTGRESQL_ACCEPTANCE.md)，[生产环境](RUNBOOK.md#生产-postgresql-17)使用独立生产卷。新工作区仍可使用 SQLite。
 
 教务 Wiki 的[已发布范围](w3-review/content-review.md)和[精简确认单](w3-review/questions-for-confirmation.md)按条款区分已核事实与未决问题。
 
