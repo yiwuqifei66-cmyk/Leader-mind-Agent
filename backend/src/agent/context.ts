@@ -333,7 +333,8 @@ export function withClassifiedScene(context: AgentContext, scene: Scene): AgentC
 
 const allCampuses = /(?:各个?|不同|所有|每个|全部|全)校区|不分校区/u
 function claimsUniformity(text: string) {
-  return allCampuses.test(text) && /一样|相同|一致|统一|通用|无差别|不分校区/u.test(text)
+  const implicit = features().tasks && /^(?:线上)?(?:审核|审批)标准(?:都|也|是|还是)*一样[。！!]*$/u.test(text)
+  return (implicit || allCampuses.test(text)) && /一样|相同|一致|统一|通用|无差别|不分校区/u.test(text)
     && !/不一样|不相同|不一致|不统一|不通用|是否|吗|[?？]/u.test(text)
 }
 const switchTopic = /换个?问题|换个?话题|另一个问题|退费|退款|报名|缴费|收款/u
@@ -410,7 +411,7 @@ export function prepareContext(input: AgentInput, attachment?: AttachmentEvidenc
     campus: current.campus ?? validatedCampus(earlierConditions.campus),
     format: current.format ?? earlierConditions.format,
   }
-  const uniformity = flags.dialogue && claimsUniformity(question) && !switchTopic.test(question)
+  const uniformity = flags.dialogue && (Boolean(resumed) || allCampuses.test(question)) && claimsUniformity(question) && !switchTopic.test(question)
   if (resumed?.action === 'ambiguous' && campusMention(question) && !current.campus) {
     conditions.campus = undefined
   }

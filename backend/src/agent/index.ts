@@ -8,23 +8,24 @@ import { activeAttachment, attachmentAnswer, readAttachment, readsAttachmentDire
 import { businessEvidenceGuide } from './business-evidence.js'
 import { composeBusinessAnswer, shouldComposeBusinessAnswer } from './compose.js'
 import { campusKey, getCampus, isConditionReply, prepareContext, withClassifiedScene } from './context.js'
-import { answerConversation, businessDraft, checklistTopic, isDraftRequest, previousTaskTurn, routeConversation } from './dialogue.js'
+import { answerConversation, independentQuestions, businessDraft, checklistTopic, isDraftRequest, previousTaskTurn, routeConversation } from './dialogue.js'
 import { answerFileRequest, isFileRequest } from './file-request.js'
 import { runKnowledgeLoop, type Catalog, type ReadDocument } from './loop.js'
 import type { ModelClient } from './model-client.js'
 import { applyPersonalMemory, retainAppliedMemory } from './personal-memory.js'
 import { retrieveEvidence } from './retrieval.js'
 import type { EvidenceRanker, Search, SearchMatch } from './retrieval.js'
-import { classifyRoute, hasFixedBusinessPath } from './router.js'
+import { classifyRoute, compareSuggestion, type SuggestTask, hasFixedBusinessPath } from './router.js'
 import type { WikiContext } from '../wiki-query.js'
 import type { AgentContext } from './context.js'
 import { courseQuote, quoteGuidance, quoteRequest } from './wiki-quote.js'
 import { priceDraftTopic, safePriceDraft } from './wiki-draft.js'
 import { features } from './features.js'
-import { fragments, topics, type Diagnose, type GuardHit } from './diagnostics.js'
+import { diagnosticVersions, fragments, topics, type Diagnose, type GuardHit } from './diagnostics.js'
 import { guardPolicyClaims, refundFallback } from './policy-guard.js'
 
 export function createAcademicAgent(options: {
+  suggestTask?: SuggestTask
   diagnose?: Diagnose
   search: Search; model?: ModelClient; chunkDelay?: number; rankEvidence?: EvidenceRanker
   catalog?: Catalog; readDocument?: ReadDocument
@@ -41,13 +42,44 @@ export function createAcademicAgent(options: {
         throw new Error('Simulated agent failure')
       }
 
+      const tasks = features().tasks && !input.attachment && independentQuestions(input.question)
+      if (tasks) {
+        const results: AgentResult[] = []
+        for (const task of tasks) {
+          // Avoid reclassifying or composing a mixed response under one business intent.
+          const child = createAcademicAgent({ ...options, model: undefined,
+            diagnose: options.diagnose && ((event, data) => options.diagnose?.(event, { ...data, subtask: task.label })),
+          })
+          results.push(await child.generate({ ...input, question: task.question, history: [] }, () => {}, signal, onPhase))
+        }
+        const steps = results.map((part, index) => [
+          tasks[index]!.label + '：' + part.title, part.deliverable?.text ?? part.steps.join('\n'), part.followUp,
+        ].filter(Boolean).join('\n'))
+        const title = '试听与退费分别核实'
+        const combined: AgentResult = {
+          title, conclusion: title, steps, kind: results.every(part => part.kind === 'answered') ? 'answered' : 'insufficient',
+          deliverable: { kind: 'steps', text: steps.join('\n\n') },
+          notices: [...new Set(results.flatMap(part => part.notices ?? []))],
+          referenceIds: [...new Set(results.flatMap(part => part.referenceIds))],
+        }
+        validateResult(combined)
+        signal.throwIfAborted()
+        onDelta([title, ...steps].join('\n\n'))
+        return combined
+      }
+
       const attachment = activeAttachment(input)
       const previous = input.attachment ? undefined : previousTaskTurn(input.history)?.answer?.attachmentEvidence
       const observed = attachment ? await readAttachment(attachment, input.question, options.model, signal, previous) : undefined
       let context = prepareContext(input, observed)
       const { diagnose } = options
       const previousTask = previousTaskTurn(input.history)
-      diagnose?.('input', { retained: input.history.length, previous: topics(previousTask?.question ?? ''),
+      if (features().shadow && options.suggestTask && diagnose) {
+        const prior = previousTask && prepareContext({ ...input, history: input.history.slice(0, input.history.indexOf(previousTask)),
+          question: previousTask.question })
+        void compareSuggestion(options.suggestTask, context, prior, signal, data => diagnose('input', { shadow: data }))
+      }
+      diagnose?.('input', { ...diagnosticVersions(), retained: input.history.length, previous: topics(previousTask?.question ?? ''),
         task: topics(context.topicQuestion), intent: context.intent, scene: context.scene,
         flags: features(), action: context.action ?? (context.correctedFrom ? 'correct' : context.topicQuestion !== context.question ? 'continue' : 'new'),
         pending: context.pending, unverifiedUniformity: context.unverifiedUniformity,
@@ -156,7 +188,8 @@ export function createAcademicAgent(options: {
           const evidence = await retrieveEvidence(context, search, input.runId, signal,
             () => onPhase?.('checking_scope'), options.rankEvidence, guide)
           passages = evidence.passages
-          diagnose?.('evidence', { selected: fragments(passages), filter: 'scope_relevance_rank' })
+          diagnose?.('evidence', { selected: fragments(passages), filter: 'scope_relevance_rank',
+            excluded: features().diagnostics ? evidence.excluded : undefined })
           for (const passage of passages) observedSources.set(passage.referenceId, passage)
           matchedGuide = evidence.matchedGuide
         }
@@ -215,12 +248,20 @@ export function createAcademicAgent(options: {
       }
       const before = result
       let hit: GuardHit | undefined
-      if (!fileCatalog && !direct) result = guardPolicyClaims(context, result, observedSources, value => { hit = value })
+      const skipped = fileCatalog || direct || result.kind === 'needs_verification' || result.kind === 'attachment_read'
+      try {
+        if (!skipped) result = guardPolicyClaims(context, result, observedSources, value => { hit = value })
+      } catch (error) {
+        diagnose?.('output', { status: 'error', rule: 'policy.error' })
+        throw error
+      }
+      const status = skipped ? 'skipped' : result === before ? 'pass' : 'replaced'
       diagnose?.('evidence', { cited: fragments(result.referenceIds.flatMap(id => observedSources.get(id) ?? [])) })
       diagnose?.('output', { before: topics(before.title), after: topics(result.title),
         beforeKind: before.kind, afterKind: result.kind, replaced: result !== before,
         retainedTask: context.scene === 'trial' ? /试听|试课/u.test(result.title) : undefined,
-        rule: result === before ? 'pass' : 'policy.other', ...hit })
+        ...(features().diagnostics ? { status } : {}),
+        rule: result === before ? status : 'policy.other', ...hit })
       validateResult(result)
       const { deliverable, steps } = result
       const body = deliverable && (deliverable.kind !== 'steps' || deliverable.text !== steps.join('\n'))

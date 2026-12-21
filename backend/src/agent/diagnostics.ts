@@ -1,4 +1,11 @@
 import type { SearchMatch } from './retrieval.js'
+import { features } from './features.js'
+
+export function diagnosticVersions() {
+  return features().diagnostics ? { build: process.env.JIAOWU_BUILD_ID || 'jiaowu-p2.1', prompt: 'knowledge-loop-p2.1' }
+    : { build: 'unknown', prompt: 'unknown' }
+}
+
 
 export type Diagnose = (event: 'input' | 'tool' | 'evidence' | 'output', data: Record<string, unknown>) => void
 

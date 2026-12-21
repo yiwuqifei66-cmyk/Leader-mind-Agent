@@ -1,5 +1,9 @@
 export function features() {
   return {
+    tasks: process.env.JIAOWU_P2_DIALOGUE !== '0',
+    claims: process.env.JIAOWU_P2_OUTPUT !== '0',
+    shadow: process.env.JIAOWU_P2_SHADOW !== '0',
+    diagnostics: process.env.JIAOWU_P2_DIAGNOSTICS !== '0',
     dialogue: process.env.JIAOWU_P1_DIALOGUE !== '0',
     query: process.env.JIAOWU_P1_QUERY !== '0',
     output: process.env.JIAOWU_P1_OUTPUT !== '0',

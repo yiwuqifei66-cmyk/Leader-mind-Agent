@@ -91,7 +91,23 @@ export function guardPolicyClaims(
     ])
   }
   const scoped = features().output
-  const mentionsRefund = (line: string) => refundTopic.test(line) || (scoped && originalPaymentReturn.test(line))
+  const strict = scoped && features().claims
+  const invoiceContext = invoiceTopic.test(question) || claims.some(line => invoiceTopic.test(line))
+  if (strict && invoiceContext) {
+    const invoiceRules = new Set(approved.filter(hit => hit.version.trim() && invoiceTopic.test(hit.text + hit.title))
+      .flatMap(hit => sentences(hit.text)))
+    const unsupportedInvoice = locations.find(({ line }) => {
+      const materials = /公司协议|上课确认函|营业执照|纳税人识别号|税号|开票材料(?:包括|为|有|是)|(?:开票|发票).{0,8}(?:提交|提供|附上)(?!的?材料请)/u
+      const period = /(?:[一二三四五六七八九十两半\d]+个?(?:工作日|周|天|小时|月)|下周|明天|月底)/u
+      return (materials.test(line) || (period.test(line) && /开票|出票|发票/u.test(line))) && !invoiceRules.has(line)
+    })
+    if (unsupportedInvoice) {
+      report?.({ rule: 'invoice.evidence', field: unsupportedInvoice.field, sentence: unsupportedInvoice.sentence, crossSentence: false })
+      return checkWithStaff('请先核实公司开票要求', ['我先向财务确认开票所需材料和出票时间，再回复您。'],
+        result.deliverable?.kind === 'parent_message')
+    }
+  }
+  const mentionsRefund = (line: string) => refundTopic.test(line) || (scoped && originalPaymentReturn.test(line)) || (strict && /原(?:个人)?款/u.test(line))
   if (mentionsRefund(question) || claims.some(line => mentionsRefund(line) || feeCalculation.test(line))) {
     const conflatedFees = /手续费/u.test(question) && !/违约金/u.test(question)
       && claims.some(line => /违约金/u.test(line) && amountOrFormula.test(line))
@@ -99,6 +115,16 @@ export function guardPolicyClaims(
     const invoiceRequest = scoped && invoiceTopic.test(question)
     function riskyRequirement(line: string) {
       if (!invoiceRequest) return requirement.test(line)
+      if (strict) {
+        return line.split(',').some(clause => {
+          if (!requirement.test(clause)) return false
+          if (mentionsRefund(clause) || /才能退|交回|退回/u.test(clause)) return true
+          const payment = /(?:公对公|公司对公司|转对公)(?:转账|转款)?$/u.test(clause)
+            && approved.some(hit => hit.version.trim() && /公司发票|对公开票/u.test(hit.text) && /公对公|公司对公司/u.test(hit.text))
+          return !payment
+            && !/开票需要提供的材料请向财务核实/u.test(clause)
+        })
+      }
       return line.split(',').some(clause => requirement.test(clause)
         && (!invoiceTopic.test(clause) || mentionsRefund(clause) || feeCalculation.test(clause)))
     }
@@ -119,6 +145,15 @@ export function guardPolicyClaims(
       const explicit = mentionsRefund(line) || feeCalculation.test(line)
       if (explicit) refundActive = true
       else if (/试听|试课|公开课|排课/u.test(line)) refundActive = false
+      if (strict && refundActive) {
+        const promise = line.split(',').some(clause =>
+          !/^(?:目前|暂时|现在)?(?:无法|不能|不敢|不)(?:保证|承诺|确定)/u.test(clause)
+          && /(?:审批|审核|申请)(?:已|已经)?(?:获|得到|被)?(?:同意|批准|通过)|(?:今天|明天|后天|下周|月底|周末|肯定|准能|一定|保证|最迟|已).{0,10}(?:到账|收到(?:钱|款|退款)|入账)/u.test(clause))
+        if (promise) return true
+        if (/^(?:目前|暂时|现在)?(?:无法|不能|不敢|不)(?:保证|承诺|确定)[^,]{0,10}到账$/u.test(line)) return false
+        if (!explicit && /开票|出票/u.test(line) && !/到账|审批|才能退/u.test(line)
+          && approved.some(hit => hit.version.trim() && sentences(hit.text).includes(line))) return false
+      }
       const decision = approvalClaim.test(line) || paymentClaim.test(line)
         || /减免(?:一半|全部)|[一二三四五六七八九十两\d]+个?(?:工作日|天|小时)到账/u.test(line)
       const relevant = refundActive || /到账|扣费|应退/u.test(line)
@@ -129,7 +164,7 @@ export function guardPolicyClaims(
         || (/家长/u.test(question) && /回复|怎么说|话术|怎么回|直接发/u.test(question))
       report?.({ rule: lacksDecisionEvidence ? 'refund.decision' : conflatedFees ? 'refund.fees' : 'refund.claim',
         field: hit?.field ?? 'question', sentence: hit?.sentence ?? 1,
-        crossSentence: Boolean(hit && !refundTopic.test(hit.line) && !refundTopic.test(question)) })
+        crossSentence: Boolean(hit && !mentionsRefund(hit.line) && !mentionsRefund(question)) })
       if (scoped && context.intent === 'trial_rule' && !refundTopic.test(question)) {
         return checkWithStaff('请核实试听审批依据', ['能否直接安排试听需核对适用的现行条款。退费事项请经办人另行核实。'], parentMessage)
       }

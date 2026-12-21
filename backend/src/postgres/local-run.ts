@@ -1,4 +1,4 @@
-import { runDiagnostics } from '../agent/diagnostics.js'
+import { diagnosticVersions, runDiagnostics } from '../agent/diagnostics.js'
 import { quoteGuidance, quoteRequest } from '../agent/wiki-quote.js'
 import { runProgress } from './run-progress.js'
 import { sanitizeWebUrl, type WebSearchProvider } from '../web-search.js'
@@ -75,7 +75,7 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
     let retryOf: string | undefined
     const { modelId } = await workbench.ownedRun(owner, job.runId, id => { retryOf = id })
     const diagnose = runDiagnostics(job.runId, retryOf)
-    diagnose('input', { history, model: modelId ?? 'local-rules', build: 'unknown', prompt: 'unknown' })
+    diagnose('input', { history, model: modelId ?? 'local-rules', ...diagnosticVersions() })
     const model = models.resolve(modelId ?? "local-rules").client
     if (!model) input.webSearch = false
     const prior = input.history.at(-1)?.answer?.title

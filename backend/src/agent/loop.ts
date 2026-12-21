@@ -491,21 +491,24 @@ export async function runKnowledgeLoop({ diagnose, input, context, model, search
       return finish(decision.result)
     }
 
-    diagnose?.('tool', { proposed, proposal, actual: tool.action,
+    const traceTool = (actual: string | null, blocked?: string) => diagnose?.('tool', { proposed, proposal, actual, blocked,
       reason: proposed === tool.action ? 'model' : proposed === 'search_web' ? 'internal_first' : 'lookup_required',
       terms: 'query' in tool ? topics(tool.query) : [], campus: Boolean(conditions.campus), format: conditions.format })
     if (count === maxToolCalls) {
+      traceTool(null, 'budget')
       if (isScenarioWiki) return safeInsufficientScenarioAnswer(wiki?.guides)
       throw invalidResult('loop:tool_budget')
     }
     if (tool.action === 'search_web') {
       webSearchCalls += 1
       const allowed = publicKeywords(tool.query, input, context, observed, wiki)
+      if (!webSearch || !allowed) traceTool(null, 'web_unavailable_or_restricted')
       if (webSearch && allowed) {
         onPhase?.('searching_web')
         onThinking?.('\n[联网检索] ' + tool.query + '\n')
         signal.throwIfAborted()
         try {
+          traceTool(tool.action)
           const hits = normalizeWebSearchHits(await webSearch.search(tool.query, signal))
           for (const hit of hits) {
             const id = `web-${observedWeb.size + 1}`
@@ -523,12 +526,16 @@ export async function runKnowledgeLoop({ diagnose, input, context, model, search
       continue
     }
     knowledgeToolCalls += 1
-    if (tool.action === 'read_document' && !readDocument) throw invalidResult('loop:read_unavailable')
+    if (tool.action === 'read_document' && !readDocument) {
+      traceTool(null, 'read_unavailable')
+      throw invalidResult('loop:read_unavailable')
+    }
     onPhase?.('retrieving')
     signal.throwIfAborted()
     onThinking?.(tool.action === 'search_knowledge'
       ? `\n[检索资料] ${tool.query}\n` : `\n[读取文档] ${tool.documentId}\n`)
     signal.throwIfAborted()
+    traceTool(tool.action)
     const matches = tool.action === 'search_knowledge'
       ? await search(runId, tool.query, signal, { campus: conditions.campus ?? tool.campus, format: conditions.format ?? tool.format })
       : await readDocument!(runId, tool.documentId, tool.section, signal)

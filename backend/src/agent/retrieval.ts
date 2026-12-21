@@ -90,6 +90,10 @@ function matchScore(context: AgentContext, hit: SearchMatch): number {
 
 export async function retrieveEvidence(context: AgentContext, search: Search, runId: string, signal: AbortSignal,
   onScopeCheck?: () => void, rankEvidence?: EvidenceRanker, guide?: BusinessEvidenceGuide) {
+  const excluded: { documentId: string; passageId: string; version: string; reason: string }[] = []
+  function exclude({ documentId, passageId, version }: SearchMatch, reason: string) {
+    excluded.push({ documentId, passageId, version, reason })
+  }
   const hits = new Map<string, { hit: SearchMatch; score: number }>()
   const guidedHits = new Map<string, SearchMatch>()
   const conditions = { ...(context.campus ? { campus: context.campus } : {}), ...(context.format ? { format: context.format } : {}) }
@@ -102,12 +106,20 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
     if (matches.length) onScopeCheck?.()
     for (const hit of matches) {
       if (!fitsKnownScope(context, hit)
-        && (context.intent !== 'trial_rule' || !potentialApprovalScenarios(context, hit).length)) continue
+        && (context.intent !== 'trial_rule' || !potentialApprovalScenarios(context, hit).length)) {
+        exclude(hit, 'scope')
+        continue
+      }
       const key = JSON.stringify([hit.documentId, hit.version, hit.passageId])
       if (guide && matchesBusinessEvidence(guide, hit) && !guidedHits.has(key)) guidedHits.set(key, hit)
-      if (guidedOnly) continue
+      if (guidedOnly) {
+        if (!guidedHits.has(key)) exclude(hit, 'guide')
+        continue
+      }
       const score = matchScore(context, hit)
-      if (score > 0 && !hits.has(key)) hits.set(key, { hit, score })
+      if (score <= 0) exclude(hit, 'relevance')
+      else if (hits.has(key)) exclude(hit, 'duplicate')
+      else hits.set(key, { hit, score })
     }
     signal.throwIfAborted()
   }
@@ -117,14 +129,14 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
   const useGuideQuery = guide && (guide.task !== 'trialPreparation' || rankEvidence)
     && guide.query !== context.primaryQuery && guide.query !== context.fallbackQuery
   if (useGuideQuery) await collect(guide.query, true)
-  if (guidedHits.size) return { passages: [...guidedHits.values()], matchedGuide: guide }
+  if (guidedHits.size) return { excluded, passages: [...guidedHits.values()], matchedGuide: guide }
 
   const extraTerms = /缺勤|缺课|没有上课/u.test(context.topicQuestion) ? '缺课 请假 到课记录 补课'
     : /开班.{0,6}(?:清单|检查|准备)/u.test(context.topicQuestion) ? '建群交接 首课通知 开班名单'
       : undefined
   if (extraTerms && context.intent === 'method') await collect(extraTerms)
   await collect(context.primaryQuery)
-  if (guidedHits.size) return { passages: [...guidedHits.values()], matchedGuide: guide }
+  if (guidedHits.size) return { excluded, passages: [...guidedHits.values()], matchedGuide: guide }
   const firstHits = [...hits.values()]
   const hasUsefulEvidence = firstHits.some(({ hit }) => {
     if (context.intent === 'trial_rule') {
@@ -140,9 +152,13 @@ export async function retrieveEvidence(context: AgentContext, search: Search, ru
     await collect(context.fallbackQuery)
   }
 
-  if (guidedHits.size) return { passages: [...guidedHits.values()], matchedGuide: guide }
+  if (guidedHits.size) return { excluded, passages: [...guidedHits.values()], matchedGuide: guide }
   const matches = [...hits.values()].sort((left, right) => Number(left.hit.category === 'leader_script')
     - Number(right.hit.category === 'leader_script') || right.score - left.score
     || Number(right.hit.status === 'reviewed') - Number(left.hit.status === 'reviewed')).map(({ hit }) => hit)
-  return { passages: rankEvidence ? rankEvidence(matches, context.topicQuestion) : matches }
+  const passages = rankEvidence ? rankEvidence(matches, context.topicQuestion) : matches
+  for (const hit of matches) {
+    if (!passages.some(item => item.referenceId === hit.referenceId)) exclude(hit, 'rank')
+  }
+  return { passages, excluded }
 }

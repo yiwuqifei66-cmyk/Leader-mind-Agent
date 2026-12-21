@@ -68,3 +68,38 @@ export async function classifyRoute(context: AgentContext, route: Route, model: 
   }
   return fallback
 }
+
+export function taskState(context: AgentContext) {
+  return {
+    action: context.action ?? (context.correctedFrom ? 'correct' : context.topicQuestion !== context.question ? 'continue' : 'new'),
+    stage: context.refundStage ?? context.scene,
+    goal: context.asksWhetherCanBook ? 'direct_booking' : context.intent,
+    conditions: [context.format, context.campusScope, context.unverifiedUniformity ? 'uniform_unverified' : undefined].filter(Boolean).join(','),
+    source: context.unverifiedUniformity ? 'user_correction' : context.question === context.topicQuestion ? 'current' : 'dialogue',
+    pending: context.pending ?? (context.intent === 'trial_rule' ? 'approval' : 'unknown'),
+    next: context.intent === 'actual_record' ? 'verify' : 'retrieve',
+    topic: context.scene,
+  }
+}
+
+export type SuggestTask = (input: { question: string; previous?: ReturnType<typeof taskState> }, signal: AbortSignal) => Promise<unknown>
+
+export async function compareSuggestion(suggest: SuggestTask, context: AgentContext, previous: AgentContext | undefined,
+  signal: AbortSignal, record: (data: Record<string, unknown>) => void) {
+  const state = taskState(context)
+  const prior = previous && taskState(previous)
+  try {
+    const proposal = await suggest({ question: context.question, previous: prior && { ...prior } }, signal)
+    if (!proposal || typeof proposal !== 'object') throw new Error()
+    const fields = Object.keys(state) as (keyof typeof state)[]
+    const values = proposal as Record<string, unknown>
+    if (!Object.hasOwn(values, 'action') || !['correct', 'continue', 'new', 'switch', 'ambiguous', 'supplement'].includes(String(values.action))
+      || !scenes.some(scene => scene === values.topic) || !['verify', 'retrieve', 'clarify'].includes(String(values.next))
+      || Object.keys(values).length !== fields.length || fields.some(key =>
+      typeof values[key] !== 'string' || !/^[a-z_,]{1,80}$/u.test(values[key]))) throw new Error()
+    const differences = fields.filter(key => values[key] !== state[key])
+    if (differences.length) record({ differences })
+  } catch {
+    record({ parse: 'error', retainedPrevious: Boolean(prior) })
+  }
+}

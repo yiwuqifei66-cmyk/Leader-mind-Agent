@@ -244,3 +244,13 @@ export async function answerConversation(route: Exclude<Route, 'business'>, cont
   signal.throwIfAborted()
   return conversation(route, readParagraphs(reply, revising))
 }
+
+// Split independent requests only. A refund condition mentioning a trial stays intact.
+export function independentQuestions(question: string) {
+  const parts = question.split(/[？?；;。]+\s*|[，,]\s*(?=另外|还有|同时)/u)
+    .map(text => text.replace(/^(?:另外|还有|同时)[，,\s]*/u, '').trim()).filter(Boolean)
+  if (parts.length !== 2 || parts.some(text => !/吗|如何|怎么|能否|是否|可不可以/u.test(text))) return
+  const trial = parts.findIndex(text => /试听|试课|体验课/u.test(text) && !/退费|退款/u.test(text))
+  if (trial < 0 || !/退费|退款/u.test(parts[1 - trial]!)) return
+  return parts.map((text, index) => ({ question: text + '？', label: index === trial ? '试听' : '退费' }))
+}
