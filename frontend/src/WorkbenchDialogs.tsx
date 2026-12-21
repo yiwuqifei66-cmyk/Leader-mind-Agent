@@ -99,7 +99,7 @@ export function DeleteConversationDialog({ title, onClose, onDelete }: DeleteCon
   return (
     <WorkbenchDialog title="删除对话" onClose={onClose} initialFocus={cancelButton} busy={deleting}>
       <form onSubmit={(event) => void confirmDeletion(event)}>
-        <p className="dialog-copy delete-conversation-copy">确定删除「{title}」吗？删除后该对话的记录与附件将无法恢复。</p>
+        <p className="dialog-copy delete-conversation-copy">确定删除「{title}」吗？删除后该对话的记录与附件将无法恢复。已提交的反馈仍保留，可在试用反馈中查看。</p>
         {error && <p className="dialog-copy" role="alert">{error}</p>}
         {deleting && <span className="sr-only" role="status">正在删除对话</span>}
         <div className="dialog-actions">

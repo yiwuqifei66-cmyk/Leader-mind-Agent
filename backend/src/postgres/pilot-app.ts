@@ -1,5 +1,5 @@
 import { profile } from './profile.js';
-import { localAddress, rehearsalAddress, workbenchHosts } from './address.js';
+import { localAddress, productionAddress, rehearsalAddress, workbenchHosts } from './address.js';
 import { inspectPostgresJobs } from './jobs.js';
 import { registerScriptRoutes } from './script-routes.js';
 import Fastify, { type FastifyRequest, type InjectOptions } from 'fastify';
@@ -17,6 +17,9 @@ import { ModelCatalog } from '../model-catalog.js';
 import type { SubmitResult } from './workbench.js';
 import type { AttachmentMediaType } from '../contracts.js';
 import { openPostgresRehearsal } from './connection.js';
+import { registrationInfo } from '../account-access.js';
+import { registerSecurityRoutes } from '../account-security-routes.js';
+import { credentialTransport } from '../credential-transport.js';
 import { accountCookie, accountSessionSeconds, legacyCookie } from '../account-auth.js';
 import { RequestError, type Conversation } from '../contracts.js';
 import { WorkbenchError, type ConversationHistory } from './workbench.js';
@@ -84,11 +87,14 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     return (await requireAccount(request)).ownerId;
   }
   try {
-    const app = Fastify({ logger: false });
+    const transport = credentialTransport(process.env.WORKBENCH_STORAGE === 'postgres-production');
+    const app = Fastify({ logger: false, trustProxy: transport.trustProxy });
     await app.register(cookie);
 
-    const address = profile.local ? localAddress(process.env) : rehearsalAddress(process.env);
-    const allowedHosts = workbenchHosts(address.port, process.env);
+    const address = profile.production ? productionAddress(process.env)
+      : profile.local ? localAddress(process.env) : rehearsalAddress(process.env);
+    const allowedHosts = profile.production ? new Set(['jiaowu.luisclaw.cloud', '127.0.0.1:3001'])
+      : workbenchHosts(address.port, process.env);
     const pending = new Set<Promise<void>>();
     const active = new Map<string, { owner: string; conversationId: string; controller: AbortController }>();
     app.addHook('onClose', async () => {
@@ -103,6 +109,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     });
 
     app.addHook('onRequest', async (request) => {
+      transport.requireSecure(request);
       if (request.raw.socket.localPort === address.port && !allowedHosts.has(request.headers.host ?? '')) {
         throw new RequestError(403, 'ORIGIN_FORBIDDEN', '请通过本机工作台地址访问。');
       }
@@ -174,6 +181,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       });
     });
 
+    registerSecurityRoutes(app, accounts, requireAccount);
     app.post('/api/auth/login', async (request, reply) => {
       accounts.limit('login:' + request.ip, 12);
       if (
@@ -208,6 +216,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
         !session && Boolean(await accounts.legacyOwner(request.cookies[legacyCookie]));
       return {
         authenticationRequired: true,
+        ...registrationInfo(accounts.registration),
         user: session ? toPublicUser(session.user) : null,
         legacyAvailable,
       };
@@ -220,6 +229,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       return {
         authenticationRequired: true,
         user: null,
+        ...registrationInfo(accounts.registration),
         legacyAvailable,
       };
     });
@@ -414,7 +424,7 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       if (hosting?.serve(request, reply)) return;
       return reply.code(404).send({ error: { code: 'NOT_FOUND', message: '找不到这条记录。' } });
     });
-    if (profile.local) {
+    if (profile.local || profile.production) {
       // A session-level lock prevents a second server from interrupting a live run.
       const lease = await store.pool.connect();
       try {
@@ -433,9 +443,8 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
     await app.ready();
 
     return {
-      listen: (address: { host: string; port: number }) => {
-        const expected = profile.local ? localAddress(process.env) : rehearsalAddress(process.env);
-        if (address.host !== expected.host || address.port !== expected.port || process.env.NODE_ENV === 'production') {
+      listen: (expected: { host: string; port: number }) => {
+        if (address.host !== expected.host || address.port !== expected.port) {
           throw new Error('Invalid rehearsal address');
         }
         return app.listen({ host: address.host, port: address.port });

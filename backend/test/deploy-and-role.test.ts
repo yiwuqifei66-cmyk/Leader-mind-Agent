@@ -37,7 +37,7 @@ status: reviewed
   const reg = await trialApp.inject({
     method: 'POST',
     url: '/api/auth/register',
-    payload: { username: 'trial.teacher', password: 'password123' },
+    payload: { username: 'trial.teacher', password: 'Training password123' },
   })
   assert.equal(reg.statusCode, 201)
   assert.equal(reg.json().user.role, 'leader')

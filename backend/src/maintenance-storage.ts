@@ -4,7 +4,10 @@ import { openDatabase, storageTarget } from './database.js'
 import { WorkbenchStore } from './workbench-store.js'
 
 interface MaintenanceStore {
-  setRole(username: string, role: AccountRole): Promise<boolean>
+  issueInvitation(username: string): string | Promise<string>
+  revokeInvitation(username: string): void | Promise<void>
+  disable(username: string, actor: string): void | Promise<void>
+  setRole(username: string, role: AccountRole, actor?: string): Promise<boolean>
   listAllFeedback(): Promise<FeedbackItem[]>
 }
 
@@ -16,7 +19,10 @@ export async function withMaintenanceStore<T>(task: (store: MaintenanceStore) =>
     const store = await openPostgresRehearsal(target.schema)
     try {
       return await task({
-        setRole: (name, role) => store.auth.setRole(name, role),
+        issueInvitation: name => store.auth.issueInvitation(name),
+        revokeInvitation: name => store.auth.revokeInvitation(name),
+        disable: (name, actor) => store.auth.disable(name, actor),
+        setRole: (name, role, actor) => store.auth.setRole(name, role, actor),
         listAllFeedback: () => store.workbench.listAllFeedback(),
       })
     } finally {
@@ -26,7 +32,10 @@ export async function withMaintenanceStore<T>(task: (store: MaintenanceStore) =>
   const db = openDatabase()
   try {
     return await task({
-      setRole: async (name, role) => new AccountAuth(db, '').setRole(name, role),
+      issueInvitation: name => new AccountAuth(db, '').issueInvitation(name),
+      revokeInvitation: name => new AccountAuth(db, '').revokeInvitation(name),
+      disable: (name, actor) => new AccountAuth(db, '').disable(name, actor),
+      setRole: async (name, role, actor) => new AccountAuth(db, '').setRole(name, role, actor),
       listAllFeedback: async () => new WorkbenchStore(db).listAllFeedback(),
     })
   } finally {

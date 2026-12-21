@@ -1,3 +1,6 @@
+import { accountChangeKey, notifyOtherTabs } from './AccountSecurity'
+import { passwordProblem } from '../../backend/src/password-policy'
+import { canSendCredentials, protectCredentialForm } from './credentialForm'
 import { Eye, EyeOff } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
@@ -8,12 +11,12 @@ import { readWorkbenchPreferences } from './workbenchPreferences'
 import './account.css'
 
 type AccountState = {
+  registration?: 'invite' | 'closed'
   authenticationRequired: boolean
   user: AccountUser | null
   legacyAvailable: boolean
 }
-type Credentials = { username: string; password: string; claimLegacy?: boolean }
-const accountChangeKey = 'leader-mind-agent.account-change'
+type Credentials = { username: string; password: string; claimLegacy?: boolean; invitation?: string }
 
 const strengthLevels = {
   weak: { value: 28, label: '弱' },
@@ -28,19 +31,11 @@ function passwordStrength(password: string, username: string): keyof typeof stre
   const stem = folded.replace(/^[\p{N}\p{P}\p{S}]+|[\p{N}\p{P}\p{S}]+$/gu, '')
   const accountName = username.trim().normalize('NFKC').toLowerCase()
   const commonWord = /^(?:password|passw0rd|passwd|qwerty|admin|welcome|letmein|iloveyou|密码)$/u.test(stem)
-  if (characters.length < 8 || distinct < 5 || /^(.{1,16})\1+$/su.test(folded) || commonWord
+  if (passwordProblem(password, username) || distinct < 5 || /^(.{1,16})\1+$/su.test(folded) || commonWord
     || (stem && stem === accountName) || (/^\p{N}+$/u.test(folded) && characters.length < 14)) return 'weak'
   if (/\p{L}/u.test(folded) && distinct >= 8
     && (characters.length >= 16 || (characters.length >= 12 && /[\p{N}\p{P}\p{S}]/u.test(folded)))) return 'strong'
   return 'medium'
-}
-
-function notifyOtherTabs() {
-  try {
-    window.localStorage.setItem(accountChangeKey, crypto.randomUUID())
-  } catch {
-    // Other tabs can still recheck the session when they regain focus.
-  }
 }
 
 function authError(error: unknown) {
@@ -123,7 +118,7 @@ export function AccountGate() {
               <path d="m8 20-3 1.8a1.9 1.9 0 0 0 0 3.3l14 8.5a3.8 3.8 0 0 0 4 0l14-8.5a1.9 1.9 0 0 0 0-3.3L34 20m-26 9-3 1.8a1.9 1.9 0 0 0 0 3.3l14 8.5a3.8 3.8 0 0 0 4 0l14-8.5a1.9 1.9 0 0 0 0-3.3L34 29"
                 transform="translate(0 -2) scale(1 .99)" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
             </svg>
-            Leader 智能体
+            教务智能体
           </div>
           <div className="leader-entry-copy">
             <p>教务工作台</p>
@@ -135,7 +130,7 @@ export function AccountGate() {
           </div>
         </div>
         <div className="leader-auth-panel">
-          {state ? <AccountForm legacyAvailable={state.legacyAvailable} authenticate={authenticate} /> : (
+          {state ? <AccountForm key={state.registration ?? 'open'} registration={state.registration} legacyAvailable={state.legacyAvailable} authenticate={authenticate} /> : (
             <div className="leader-auth-content">
               <h1>进入工作台</h1>
               {error ? <>
@@ -153,10 +148,12 @@ export function AccountGate() {
   )
 }
 
-function AccountForm({ legacyAvailable, authenticate }: {
+function AccountForm({ legacyAvailable, registration, authenticate }: {
+  registration?: AccountState['registration']
   legacyAvailable: boolean
   authenticate: (mode: 'login' | 'register', credentials: Credentials) => Promise<void>
 }) {
+  const [invitation, setInvitation] = useState('')
   const [registering, setRegistering] = useState(false)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -164,17 +161,35 @@ function AccountForm({ legacyAvailable, authenticate }: {
   const [claimLegacy, setClaimLegacy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const requirement = registering ? passwordProblem(password, username) : undefined
   const strength = registering && password ? passwordStrength(password, username) : undefined
+  useEffect(() => protectCredentialForm(window, document, () => setShowPassword(false), () => {
+    setPassword('')
+    setInvitation('')
+  }), [])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (busy) return
+    setShowPassword(false)
+    if (!canSendCredentials(window.location, window.isSecureContext)) {
+      setError('请通过工作台的 HTTPS 地址操作账号。')
+      return
+    }
+    if (requirement) {
+      setError(requirement)
+      return
+    }
+    if (registering && claimLegacy && !window.confirm('确认将本浏览器的旧记录关联到新账号？若共用电脑或归属不明确，请取消勾选。')) return
     setBusy(true)
     setError('')
     try {
       await authenticate(registering ? 'register' : 'login', {
-        username, password, ...(registering && legacyAvailable ? { claimLegacy } : {}),
+        username, password, ...(registering && registration === 'invite' ? { invitation: invitation.trim() } : {}),
+        ...(registering && legacyAvailable ? { claimLegacy } : {}),
       })
     } catch (failure) {
+      setShowPassword(false)
       setError(authError(failure))
     } finally {
       setBusy(false)
@@ -182,6 +197,7 @@ function AccountForm({ legacyAvailable, authenticate }: {
   }
 
   function toggleMode() {
+    setInvitation('')
     setRegistering(!registering)
     setPassword('')
     setShowPassword(false)
@@ -192,16 +208,22 @@ function AccountForm({ legacyAvailable, authenticate }: {
   return (
     <div className="leader-auth-content">
       <h1>{registering ? '注册工作台账号' : '进入工作台'}</h1>
-      <p>{registering ? '创建原版工作台的专属账号。' : '登录后继续使用教务工作台。'}</p>
+      <p>{registering ? registration === 'invite' ? '请用负责人核实的账号和邀请码注册。' : '创建教务工作台的专属账号。' : '登录后继续使用教务工作台。'}</p>
       <form className="leader-auth-form" onSubmit={submit} aria-busy={busy}>
         <label htmlFor="leader-username">工作台账号</label>
         <input id="leader-username" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false}
           required disabled={busy} maxLength={32} value={username} onChange={(event) => setUsername(event.target.value)} />
         {registering && <small>3–32 个字母、数字、点、下划线或短横线，以字母或数字开头。</small>}
+        {registering && registration === 'invite' && <>
+          <label htmlFor="leader-invitation">一次性邀请码</label>
+          <input id="leader-invitation" type="password" autoComplete="one-time-code" autoCapitalize="none" spellCheck={false}
+            required disabled={busy} maxLength={80} value={invitation} onChange={e => setInvitation(e.target.value)} />
+          <small>仅供指定账号使用。过期后请联系负责人重新签发。</small>
+        </>}
         <label htmlFor="leader-password">密码</label>
         <div className="leader-auth-password">
           <input id="leader-password" name="password" type={showPassword ? 'text' : 'password'} autoComplete={registering ? 'new-password' : 'current-password'}
-            required disabled={busy} minLength={registering ? 8 : undefined} maxLength={128} value={password}
+            required disabled={busy} value={password} aria-describedby={registering ? 'password-policy' : undefined}
             onChange={(event) => setPassword(event.target.value)} />
           <button type="button" disabled={busy} aria-label={showPassword ? '隐藏密码' : '显示密码'} onClick={() => setShowPassword(!showPassword)}>
             {showPassword ? <EyeOff size={19} aria-hidden="true" /> : <Eye size={19} aria-hidden="true" />}
@@ -212,7 +234,8 @@ function AccountForm({ legacyAvailable, authenticate }: {
             <meter min={0} max={100} value={strengthLevels[strength].value} aria-label="密码强度" />
             <small>密码强度 {strengthLevels[strength].label}</small>
           </div>
-        ) : registering && <small>8–128 个字符。</small>}
+        ) : null}
+        {registering && <small id="password-policy">{requirement ?? '密码符合 15–128 个字符的要求。'}</small>}
         {registering && legacyAvailable && (
           <label className="leader-auth-claim">
             <input type="checkbox" disabled={busy} checked={claimLegacy} onChange={(event) => setClaimLegacy(event.target.checked)} />
@@ -224,10 +247,10 @@ function AccountForm({ legacyAvailable, authenticate }: {
           {registering ? (busy ? '正在注册…' : '注册并进入') : (busy ? '正在登录…' : '登录')}
         </button>
       </form>
-      <p className="leader-auth-switch">
+      {registration !== 'closed' && <p className="leader-auth-switch">
         {registering ? '已有账号？' : '还没有账号？'}
-        <button type="button" disabled={busy} onClick={toggleMode}>{registering ? '返回登录' : '自助注册'}</button>
-      </p>
+        <button type="button" disabled={busy} onClick={toggleMode}>{registering ? '返回登录' : registration === 'invite' ? '凭邀请注册' : '自助注册'}</button>
+      </p>}
     </div>
   )
 }

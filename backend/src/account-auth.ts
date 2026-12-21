@@ -1,4 +1,6 @@
-import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
+import { credentials, invalidLogin, newPassword, verifyPassword } from './password.js'
+import { eventSchema, noAccount, sessionExpired, grantName, grantSchema, invalidGrant, inviteDigest, newGrant, registrationMode } from './account-access.js'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { RequestError, type AccountRole, type AccountUser } from './contracts.js'
 import { writeTransaction } from './database.js'
@@ -9,26 +11,12 @@ export const accountSessionSeconds = 7 * 24 * 60 * 60
 const tokenPattern = /^[\w-]{43}$/
 const usernamePattern = /^[a-z0-9][a-z0-9._-]{2,31}$/
 const attemptWindow = 60_000
-const dummySalt = randomBytes(16).toString('hex')
-const dummyHash = Buffer.alloc(64)
 
-type Account = AccountUser & { ownerId: string; passwordSalt: string; passwordHash: string }
+type Account = AccountUser & { ownerId: string; disabledAt: string | null; passwordSalt: string; passwordHash: string }
 type AccountSession = { user: AccountUser; ownerId: string }
 
 export function sessionDigest(token: string): string {
   return createHash('sha256').update(token).digest('hex')
-}
-
-function derivePassword(password: string, salt: string): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    scrypt(password, salt, 64, (error, key) => error ? reject(error) : resolve(key))
-  })
-}
-
-function credentials(username: unknown, password: unknown) {
-  const name = typeof username === 'string' ? username.trim().toLowerCase() : ''
-  const secret = typeof password === 'string' && password.length <= 128 ? password : ''
-  return { name, secret }
 }
 
 function parseDefaultRole(value: string | undefined): AccountRole {
@@ -42,6 +30,7 @@ export class AccountAuth {
   private readonly attempts = new Map<string, { expiresAt: number; count: number }>()
   private readonly usernameAttempts = new Map<string, { expiresAt: number; count: number }>()
   private readonly leaderIds = new Set<string>()
+  readonly registration = registrationMode()
   private readonly defaultRole: AccountRole
 
   constructor(
@@ -49,7 +38,9 @@ export class AccountAuth {
     leaderUsernames = process.env.WORKBENCH_LEADER_USERNAMES ?? '',
     defaultRole: AccountRole = parseDefaultRole(process.env.WORKBENCH_DEFAULT_ROLE),
   ) {
-    this.defaultRole = defaultRole
+    this.defaultRole = this.registration === 'open' ? defaultRole : 'member'
+    db.exec(grantSchema(false))
+    db.exec(eventSchema(false))
     db.exec(`
       CREATE TABLE IF NOT EXISTS workbench_accounts (
         id TEXT PRIMARY KEY NOT NULL,
@@ -67,6 +58,9 @@ export class AccountAuth {
       CREATE INDEX IF NOT EXISTS account_sessions_account ON workbench_account_sessions(account_id);
     `)
     writeTransaction(db, () => {
+      if (!db.prepare('PRAGMA table_info(workbench_accounts)').all().some(({ name }) => name === 'disabled_at')) {
+        db.exec('ALTER TABLE workbench_accounts ADD COLUMN disabled_at TEXT')
+      }
       if (!db.prepare('PRAGMA table_info(workbench_accounts)').all().some(({ name }) => name === 'role')) {
         db.exec("ALTER TABLE workbench_accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('leader', 'member'))")
       }
@@ -81,9 +75,68 @@ export class AccountAuth {
     }
   }
 
-  setRole(username: string, role: AccountRole): boolean {
-    return Number(this.db.prepare('UPDATE workbench_accounts SET role = ? WHERE username = ?')
-      .run(role, username.trim().toLowerCase()).changes) > 0
+  private record(accountId: string, actor: string, action: string) {
+    this.db.prepare(`INSERT INTO workbench_account_events (event_id,account_id,actor,action,occurred_at)
+      VALUES (?,?,?,?,?)`).run(randomUUID(), accountId, actor, action, new Date().toISOString())
+  }
+
+  setRole(username: string, role: AccountRole, actor = 'local-admin'): boolean {
+    return writeTransaction(this.db, () => {
+      const account = this.findAccount(grantName(username))
+      if (!account || account.disabledAt) return false
+      this.db.prepare('UPDATE workbench_accounts SET role=? WHERE id=?').run(role, account.id)
+      this.record(account.id, actor, 'role-' + role)
+      return true
+    })
+  }
+
+  private revokeSessions(id: string) {
+    this.db.prepare('DELETE FROM workbench_account_sessions WHERE account_id=?').run(id)
+  }
+
+  revokeAll(user: AccountUser, token: string) {
+    writeTransaction(this.db, () => {
+      if (this.current(token)?.user.id !== user.id) sessionExpired()
+      this.revokeSessions(user.id)
+      this.record(user.id, user.id, 'logout-all')
+    })
+  }
+
+  private clearReset(name: string) {
+    this.db.prepare("DELETE FROM workbench_account_grants WHERE username=? AND purpose='reset'").run(name)
+  }
+
+  disable(username: string, actor: string) {
+    writeTransaction(this.db, () => {
+      const account = this.findAccount(grantName(username))
+      if (!account || account.disabledAt) noAccount()
+      this.db.prepare("UPDATE workbench_accounts SET role='member',disabled_at=? WHERE id=?")
+        .run(new Date().toISOString(), account.id)
+      this.revokeSessions(account.id)
+      this.db.prepare('DELETE FROM workbench_account_grants WHERE username=?').run(account.username)
+      this.record(account.id, actor, 'disable')
+    })
+  }
+
+  private replacePassword(user: AccountUser, encoded: Awaited<ReturnType<typeof newPassword>>, action: string) {
+    this.db.prepare('UPDATE workbench_accounts SET password_salt=?,password_hash=? WHERE id=?')
+      .run(encoded.salt, encoded.hash, user.id)
+    this.clearReset(user.username)
+    this.revokeSessions(user.id)
+    this.record(user.id, user.id, action)
+  }
+
+  async changePassword(user: AccountUser, token: string, current: unknown, next: unknown) {
+    const account = this.findAccount(user.username)
+    if (!account || account.disabledAt || account.id !== user.id) sessionExpired()
+    await verifyPassword(credentials(user.username, current).secret, account)
+    if (current === next) throw new RequestError(400, 'INVALID_PASSWORD', '新密码需与原密码不同。')
+    const encoded = await newPassword(next, account.username)
+    writeTransaction(this.db, () => {
+      if (this.current(token)?.user.id !== user.id ||
+        this.findAccount(user.username)?.passwordHash !== account.passwordHash) sessionExpired()
+      this.replacePassword(account, encoded, 'change-password')
+    })
   }
 
   private user({ id, username, role }: AccountUser): AccountUser {
@@ -105,7 +158,7 @@ export class AccountAuth {
       SELECT account.id, account.username, account.role, account.owner_id AS ownerId
       FROM workbench_account_sessions AS session
       JOIN workbench_accounts AS account ON account.id = session.account_id
-      WHERE session.digest = ? AND session.expires_at > ?
+      WHERE session.digest = ? AND session.expires_at > ? AND account.disabled_at IS NULL
     `).get(sessionDigest(token), Date.now()) as (AccountUser & { ownerId: string }) | undefined
     if (row) return { user: this.user(row), ownerId: row.ownerId }
   }
@@ -133,18 +186,33 @@ export class AccountAuth {
     attempts.set(key, attempt)
   }
 
+  issueInvitation(username: string) {
+    const name = grantName(username)
+    const grant = newGrant()
+    return writeTransaction(this.db, () => {
+      if (this.findAccount(name)) throw new Error('Existing account')
+      this.db.prepare(`INSERT INTO workbench_account_grants (username,purpose,digest,expires_at)
+        VALUES (?,'invite',?,?) ON CONFLICT (username,purpose)
+        DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at`).run(name, grant.digest, grant.expiresAt)
+      return grant.code
+    })
+  }
+
+  revokeInvitation(username: string) {
+    this.db.prepare("DELETE FROM workbench_account_grants WHERE username=? AND purpose='invite'").run(grantName(username))
+  }
+
   async register(username: unknown, password: unknown, claimLegacy: boolean, legacyToken: string | undefined,
-    previousToken: string | undefined) {
+    previousToken: string | undefined, invitation?: unknown) {
+    const invitationDigest = inviteDigest(this.registration, invitation)
     const { name, secret } = credentials(username, password)
     if (!usernamePattern.test(name)) {
       throw new RequestError(400, 'INVALID_USERNAME', '账号需为 3–32 个英文字母、数字、点、下划线或短横线，并以字母或数字开头。')
     }
-    if (secret.length < 8 || !secret.trim()) {
-      throw new RequestError(400, 'INVALID_PASSWORD', '密码须为 8–128 个字符。')
-    }
-    const salt = randomBytes(16).toString('hex')
-    const hash = (await derivePassword(secret, salt)).toString('hex')
+    const { salt, hash } = await newPassword(secret, name)
     return writeTransaction(this.db, () => {
+      if (invitationDigest && !this.db.prepare(`DELETE FROM workbench_account_grants
+        WHERE username=? AND purpose='invite' AND digest=? AND expires_at>?`).run(name, invitationDigest, Date.now()).changes) invalidGrant()
       if (this.findAccount(name)) throw new RequestError(409, 'ACCOUNT_EXISTS', '该账号已被注册，可以直接登录。')
       const id = randomUUID()
       let ownerId = this.legacyOwner(claimLegacy ? legacyToken : undefined)
@@ -167,14 +235,18 @@ export class AccountAuth {
     const validName = usernamePattern.test(name)
     if (validName) this.countAttempt(this.usernameAttempts, name, 8)
     const account = validName ? this.findAccount(name) : undefined
-    const hash = await derivePassword(secret, account?.passwordSalt ?? dummySalt)
-    const expected = account ? Buffer.from(account.passwordHash, 'hex') : dummyHash
-    if (!timingSafeEqual(hash, expected) || !account) {
-      throw new RequestError(401, 'INVALID_CREDENTIALS', '账号或密码不正确。')
-    }
-    const token = writeTransaction(this.db, () => this.issue(account.id, previousToken))
+    const upgrade = await verifyPassword(secret, account?.disabledAt ? undefined : account)
+    if (!account) return invalidLogin()
+    const result = writeTransaction(this.db, () => {
+      const current = this.findAccount(name)
+      if (!current || current.disabledAt || current.id !== account.id || current.passwordHash !== account.passwordHash ||
+          current.passwordSalt !== account.passwordSalt) return invalidLogin()
+      if (upgrade) this.db.prepare('UPDATE workbench_accounts SET password_salt=?,password_hash=? WHERE id=?')
+        .run(upgrade.salt, upgrade.hash, current.id)
+      return { user: this.user(current), token: this.issue(current.id, previousToken) }
+    })
     this.usernameAttempts.delete(name)
-    return { user: this.user(account), token }
+    return result
   }
 
   revoke(token: string | undefined) {
@@ -185,7 +257,7 @@ export class AccountAuth {
 
   private findAccount(username: string): Account | undefined {
     return this.db.prepare(`
-      SELECT id, username, role, owner_id AS ownerId, password_salt AS passwordSalt, password_hash AS passwordHash
+      SELECT id, username, role, disabled_at AS disabledAt, owner_id AS ownerId, password_salt AS passwordSalt, password_hash AS passwordHash
       FROM workbench_accounts WHERE username = ?
     `).get(username) as Account | undefined
   }

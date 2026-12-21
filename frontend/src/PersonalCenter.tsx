@@ -1,3 +1,4 @@
+import { AccountSecurity } from './AccountSecurity'
 import { Moon, Sun, UserRound } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
@@ -133,6 +134,7 @@ export function PersonalCenter({
         </div>
       </fieldset>
       <MemorySettingsPanel onStartTemporary={onStartTemporary} />
+      {onLogout && accountName && <AccountSecurity accountName={accountName} />}
       {onLogout && (
         <div>
           <button type="button" className="button-secondary" disabled={loggingOut} onClick={() => void logout()}>

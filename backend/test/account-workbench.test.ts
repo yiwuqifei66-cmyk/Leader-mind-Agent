@@ -136,7 +136,7 @@ test('accounts protect the workbench, retain data on re-login and revoke the old
   assert.equal(user.role, 'member')
   const record = db.prepare('SELECT password_salt, password_hash FROM workbench_accounts WHERE id = ?').get(user.id)
   assert.match(String(record?.password_salt), /^[\da-f]{32}$/)
-  assert.match(String(record?.password_hash), /^[\da-f]{128}$/)
+  assert.match(String(record?.password_hash), /^scrypt\$16384\$8\$5\$[\da-f]{128}$/)
   assert.equal((await app.inject({ method: 'POST', url: '/api/auth/register',
     payload: { ...credentials, username: 'FIRST.USER' } })).statusCode, 409)
   const wrong = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { ...credentials, password: 'wrong' } })

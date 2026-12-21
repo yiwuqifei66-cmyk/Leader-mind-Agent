@@ -1,5 +1,7 @@
+import { credentials, invalidLogin, newPassword, verifyPassword } from '../password.js'
 import { profile } from './profile.js'
-import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
+import { eventSchema, noAccount, sessionExpired, grantName, grantSchema, invalidGrant, inviteDigest, newGrant, registrationMode } from '../account-access.js'
+import { randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { accountSessionSeconds, sessionDigest } from '../account-auth.js'
 import { RequestError, type AccountRole, type AccountUser } from '../contracts.js'
@@ -8,25 +10,11 @@ const tokenPattern = /^[\w-]{43}$/
 const usernamePattern = /^[a-z0-9][a-z0-9._-]{2,31}$/
 const schemaPattern = profile.pattern
 const attemptWindow = 60_000
-const dummySalt = randomBytes(16).toString('hex')
-const dummyHash = Buffer.alloc(64)
 
-type Account = AccountUser & { ownerId: string; passwordSalt: string; passwordHash: string }
+type Account = AccountUser & { ownerId: string; disabledAt: string | null; passwordSalt: string; passwordHash: string }
 export type AccountSession = { user: AccountUser; ownerId: string }
 
 type PgError = Error & { code?: string; constraint?: string; detail?: string }
-
-function derivePassword(password: string, salt: string): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    scrypt(password, salt, 64, (error, key) => (error ? reject(error) : resolve(key)))
-  })
-}
-
-function credentials(username: unknown, password: unknown) {
-  const name = typeof username === 'string' ? username.trim().toLowerCase() : ''
-  const secret = typeof password === 'string' && password.length <= 128 ? password : ''
-  return { name, secret }
-}
 
 function parseDefaultRole(value: string | undefined): AccountRole {
   const normalized = value?.trim().toLowerCase()
@@ -73,8 +61,10 @@ export class PostgresAccountAuth {
   private readonly usernameAttempts = new Map<string, { expiresAt: number; count: number }>()
   private readonly leaderIds = new Set<string>()
   private readonly leaderUsernames: string[]
+  readonly registration = registrationMode()
   private readonly defaultRole: AccountRole
   private readonly schema: string
+  private securityReady = false
   private leaderIdsLoaded: boolean
   private leaderIdsPromise: Promise<void> | undefined
 
@@ -85,7 +75,7 @@ export class PostgresAccountAuth {
     defaultRole: AccountRole = parseDefaultRole(process.env.WORKBENCH_DEFAULT_ROLE),
   ) {
     this.schema = assertValidSchema(schema)
-    this.defaultRole = defaultRole
+    this.defaultRole = this.registration === 'open' ? defaultRole : 'member'
     this.leaderUsernames = parseLeaderUsernames(leaderUsernames)
     this.leaderIdsLoaded = this.leaderUsernames.length === 0
   }
@@ -101,13 +91,76 @@ export class PostgresAccountAuth {
     return auth
   }
 
-  async setRole(username: string, role: AccountRole): Promise<boolean> {
-    return this.withTransaction(async (client) => {
-      const result = await client.query(
-        'UPDATE workbench_accounts SET role = $1 WHERE username = $2',
-        [role, username.trim().toLowerCase()],
-      )
-      return (result.rowCount ?? 0) > 0
+  private async record(client: PoolClient, accountId: string, actor: string, action: string) {
+    await client.query(`INSERT INTO workbench_account_events (event_id,account_id,actor,action,occurred_at)
+      VALUES ($1,$2,$3,$4,$5)`, [randomUUID(), accountId, actor, action, new Date().toISOString()])
+  }
+
+  async setRole(username: string, role: AccountRole, actor = 'local-admin'): Promise<boolean> {
+    return this.withTransaction(async client => {
+      const account = await this.findAccount(client, grantName(username), true)
+      if (!account || account.disabledAt) return false
+      await client.query('UPDATE workbench_accounts SET role=$1 WHERE id=$2', [role, account.id])
+      await this.record(client, account.id, actor, 'role-' + role)
+      return true
+    })
+  }
+
+  private async verifySession(client: PoolClient, user: AccountUser, token: string) {
+    const account = await this.findAccount(client, user.username, true)
+    if (!account || account.id !== user.id || account.disabledAt) sessionExpired()
+    const session = await client.query(`SELECT 1 FROM workbench_account_sessions WHERE account_id=$1
+      AND digest=$2 AND expires_at>$3 FOR UPDATE`, [user.id, sessionDigest(token), Date.now()])
+    if (!session.rowCount) sessionExpired()
+    return account
+  }
+
+  private async revokeSessions(client: PoolClient, id: string) {
+    await client.query('DELETE FROM workbench_account_sessions WHERE account_id=$1', [id])
+  }
+
+  async revokeAll(user: AccountUser, token: string) {
+    await this.withTransaction(async client => {
+      await this.verifySession(client, user, token)
+      await this.revokeSessions(client, user.id)
+      await this.record(client, user.id, user.id, 'logout-all')
+    })
+  }
+
+  async disable(username: string, actor: string) {
+    await this.withTransaction(async client => {
+      const account = await this.findAccount(client, grantName(username), true)
+      if (!account || account.disabledAt) noAccount()
+      await client.query("UPDATE workbench_accounts SET role='member',disabled_at=$1 WHERE id=$2",
+        [new Date().toISOString(), account.id])
+      await this.revokeSessions(client, account.id)
+      await client.query('DELETE FROM workbench_account_grants WHERE username=$1', [account.username])
+      await this.record(client, account.id, actor, 'disable')
+    })
+  }
+
+  private async clearReset(client: PoolClient, name: string) {
+    await client.query("DELETE FROM workbench_account_grants WHERE username=$1 AND purpose='reset'", [name])
+  }
+
+  private async replacePassword(client: PoolClient, user: AccountUser, encoded: Awaited<ReturnType<typeof newPassword>>, action: string) {
+    await client.query('UPDATE workbench_accounts SET password_salt=$1,password_hash=$2 WHERE id=$3',
+      [encoded.salt, encoded.hash, user.id])
+    await this.clearReset(client, user.username)
+    await this.revokeSessions(client, user.id)
+    await this.record(client, user.id, user.id, action)
+  }
+
+  async changePassword(user: AccountUser, token: string, current: unknown, next: unknown) {
+    const account = await this.withTransaction(client => this.findAccount(client, user.username))
+    if (!account || account.disabledAt || account.id !== user.id) sessionExpired()
+    await verifyPassword(credentials(user.username, current).secret, account)
+    if (current === next) throw new RequestError(400, 'INVALID_PASSWORD', '新密码需与原密码不同。')
+    const encoded = await newPassword(next, user.username)
+    await this.withTransaction(async client => {
+      const locked = await this.verifySession(client, user, token)
+      if (locked.passwordHash !== account.passwordHash) sessionExpired()
+      await this.replacePassword(client, user, encoded, 'change-password')
     })
   }
 
@@ -128,7 +181,7 @@ export class PostgresAccountAuth {
           account.owner_id AS "ownerId"
         FROM workbench_account_sessions AS session
         JOIN workbench_accounts AS account ON account.id = session.account_id
-        WHERE session.digest = $1 AND session.expires_at > $2`,
+        WHERE session.digest = $1 AND session.expires_at > $2 AND account.disabled_at IS NULL`,
         [sessionDigest(token), Date.now()],
       )
       const row = result.rows[0]
@@ -141,24 +194,49 @@ export class PostgresAccountAuth {
     this.countAttempt(this.attempts, key, maximum)
   }
 
+  async issueInvitation(username: string) {
+    const name = grantName(username)
+    const grant = newGrant()
+    return this.withTransaction(async client => {
+      if (await this.findAccount(client, name)) throw new Error('Existing account')
+      await client.query(grantSchema(true))
+      await client.query(`INSERT INTO workbench_account_grants (username,purpose,digest,expires_at)
+        VALUES ($1,'invite',$2,$3) ON CONFLICT (username,purpose)
+        DO UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at`, [name, grant.digest, grant.expiresAt])
+      return grant.code
+    })
+  }
+
+  async revokeInvitation(username: string) {
+    await this.withTransaction(async client => {
+      await client.query(grantSchema(true))
+      await client.query("DELETE FROM workbench_account_grants WHERE username=$1 AND purpose='invite'", [grantName(username)])
+    })
+  }
+
   async register(
     username: unknown,
     password: unknown,
     claimLegacy: boolean,
     legacyToken: string | undefined,
     previousToken: string | undefined,
+    invitation?: unknown,
   ): Promise<{ user: AccountUser; token: string }> {
+    const invitationDigest = inviteDigest(this.registration, invitation)
     const { name, secret } = credentials(username, password)
     if (!usernamePattern.test(name)) {
       throw new RequestError(400, 'INVALID_USERNAME', '账号需为 3–32 个英文字母、数字、点、下划线或短横线，并以字母或数字开头。')
     }
-    if (secret.length < 8 || !secret.trim()) {
-      throw new RequestError(400, 'INVALID_PASSWORD', '密码须为 8–128 个字符。')
-    }
     await this.ensureLeaderAllowlist()
-    const salt = randomBytes(16).toString('hex')
-    const hash = (await derivePassword(secret, salt)).toString('hex')
+    const { salt, hash } = await newPassword(secret, name)
     return this.withTransaction(async (client) => {
+      if (invitationDigest) {
+        const grants = await client.query("SELECT to_regclass('workbench_account_grants') AS available")
+        if (!grants.rows[0]?.available) invalidGrant()
+        const consumed = await client.query(`DELETE FROM workbench_account_grants
+          WHERE username=$1 AND purpose='invite' AND digest=$2 AND expires_at>$3`, [name, invitationDigest, Date.now()])
+        if (!consumed.rowCount) invalidGrant()
+      }
       if (await this.findAccount(client, name)) {
         throw new RequestError(409, 'ACCOUNT_EXISTS', '该账号已被注册，可以直接登录。')
       }
@@ -200,14 +278,18 @@ export class PostgresAccountAuth {
     const account = validName
       ? await this.withTransaction((client) => this.findAccount(client, name))
       : undefined
-    const hash = await derivePassword(secret, account?.passwordSalt ?? dummySalt)
-    const expected = account ? Buffer.from(account.passwordHash, 'hex') : dummyHash
-    if (expected.length !== hash.length || !timingSafeEqual(hash, expected) || !account) {
-      throw new RequestError(401, 'INVALID_CREDENTIALS', '账号或密码不正确。')
-    }
-    const token = await this.withTransaction((client) => this.issue(client, account.id, previousToken))
+    const upgrade = await verifyPassword(secret, account?.disabledAt ? undefined : account)
+    if (!account) return invalidLogin()
+    const result = await this.withTransaction(async client => {
+      const current = await this.findAccount(client, name, true)
+      if (!current || current.disabledAt || current.id !== account.id || current.passwordHash !== account.passwordHash ||
+          current.passwordSalt !== account.passwordSalt) return invalidLogin()
+      if (upgrade) await client.query('UPDATE workbench_accounts SET password_salt=$1,password_hash=$2 WHERE id=$3',
+        [upgrade.salt, upgrade.hash, current.id])
+      return { user: this.user(current), token: await this.issue(client, current.id, previousToken) }
+    })
     this.usernameAttempts.delete(name)
-    return { user: this.user(account), token }
+    return result
   }
 
   async revoke(token: string | undefined): Promise<void> {
@@ -273,8 +355,22 @@ export class PostgresAccountAuth {
       await client.query('BEGIN')
       begun = true
       await client.query(`SET LOCAL search_path TO "${this.schema}"`)
+      if (!this.securityReady) {
+        const check = await client.query(`SELECT
+          to_regclass('workbench_account_events') IS NOT NULL AND
+          to_regclass('workbench_account_grants') IS NOT NULL AND EXISTS (
+            SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
+            AND table_name='workbench_accounts' AND column_name='disabled_at') AS ready`)
+        if (!check.rows[0]?.ready) {
+          await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [this.schema + ':accounts'])
+          await client.query('ALTER TABLE workbench_accounts ADD COLUMN IF NOT EXISTS disabled_at TEXT')
+          await client.query(grantSchema(true))
+          await client.query(eventSchema(true))
+        }
+      }
       const result = await work(client)
       await client.query('COMMIT')
+      this.securityReady = true
       return result
     } catch (error) {
       if (begun) {
@@ -323,17 +419,18 @@ export class PostgresAccountAuth {
     return result.rows[0]?.id
   }
 
-  private async findAccount(client: PoolClient, username: string): Promise<Account | undefined> {
+  private async findAccount(client: PoolClient, username: string, lock = false): Promise<Account | undefined> {
     const result = await client.query<Account>(
       `SELECT
         id AS "id",
         username AS "username",
         role AS "role",
         owner_id AS "ownerId",
+        disabled_at AS "disabledAt",
         password_salt AS "passwordSalt",
         password_hash AS "passwordHash"
       FROM workbench_accounts
-      WHERE username = $1`,
+      WHERE username = $1 ${lock ? 'FOR UPDATE' : ''}`,
       [username],
     )
     return result.rows[0]
