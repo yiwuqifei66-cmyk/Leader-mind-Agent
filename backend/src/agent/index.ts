@@ -20,9 +20,11 @@ import type { WikiContext } from '../wiki-query.js'
 import type { AgentContext } from './context.js'
 import { courseQuote, quoteGuidance, quoteRequest } from './wiki-quote.js'
 import { priceDraftTopic, safePriceDraft } from './wiki-draft.js'
+import { fragments, topics, type Diagnose, type GuardHit } from './diagnostics.js'
 import { guardPolicyClaims, refundFallback } from './policy-guard.js'
 
 export function createAcademicAgent(options: {
+  diagnose?: Diagnose
   search: Search; model?: ModelClient; chunkDelay?: number; rankEvidence?: EvidenceRanker
   catalog?: Catalog; readDocument?: ReadDocument
   webSearch?: WebSearchProvider
@@ -42,6 +44,13 @@ export function createAcademicAgent(options: {
       const previous = input.attachment ? undefined : previousTaskTurn(input.history)?.answer?.attachmentEvidence
       const observed = attachment ? await readAttachment(attachment, input.question, options.model, signal, previous) : undefined
       let context = prepareContext(input, observed)
+      const { diagnose } = options
+      const previousTask = previousTaskTurn(input.history)
+      diagnose?.('input', { retained: input.history.length, previous: topics(previousTask?.question ?? ''),
+        task: topics(context.topicQuestion), intent: context.intent, scene: context.scene,
+        action: context.correctedFrom ? 'correct' : context.topicQuestion !== context.question ? 'continue' : 'new',
+        campus: context.campus ? 'unvalidated' : 'unknown', format: context.format,
+        source: observed ? 'attachment_or_dialogue' : 'dialogue' })
       const knowledgeLoopEnabled = Boolean(options.model && (options.catalog || options.readDocument))
       const last = input.history.at(-1)?.answer
       const previousQuote = last?.citations.some(hit => hit.documentId === 'team-edu-v1-course-pricing') ? last.title : undefined
@@ -120,9 +129,17 @@ export function createAcademicAgent(options: {
         let matchedGuide: typeof guide
         if (route === 'business' && context.intent !== 'actual_record' && !direct && !askAppointmentChange) {
           onPhase?.('retrieving')
-          const evidence = await retrieveEvidence(context, options.search, input.runId, signal,
+          const search: Search = async (id, query, abort, scope) => {
+            diagnose?.('tool', { proposed: 'rules', actual: 'search_knowledge', terms: topics(query),
+              campus: Boolean(scope?.campus), format: scope?.format })
+            const matches = await options.search(id, query, abort, scope)
+            diagnose?.('evidence', { candidates: fragments(matches) })
+            return matches
+          }
+          const evidence = await retrieveEvidence(context, search, input.runId, signal,
             () => onPhase?.('checking_scope'), options.rankEvidence, guide)
           passages = evidence.passages
+          diagnose?.('evidence', { selected: fragments(passages), filter: 'scope_relevance_rank' })
           for (const passage of passages) observedSources.set(passage.referenceId, passage)
           matchedGuide = evidence.matchedGuide
         }
@@ -179,7 +196,14 @@ export function createAcademicAgent(options: {
         if (!priceTopic) throw new RequestError(409, 'WIKI_CHANGED', '引用资料已变化，请重新提问。')
         result = safePriceDraft(priceTopic)
       }
-      if (!fileCatalog && !direct) result = guardPolicyClaims(context, result, observedSources)
+      const before = result
+      let hit: GuardHit | undefined
+      if (!fileCatalog && !direct) result = guardPolicyClaims(context, result, observedSources, value => { hit = value })
+      diagnose?.('evidence', { cited: fragments(result.referenceIds.flatMap(id => observedSources.get(id) ?? [])) })
+      diagnose?.('output', { before: topics(before.title), after: topics(result.title),
+        beforeKind: before.kind, afterKind: result.kind, replaced: result !== before,
+        retainedTask: context.scene === 'trial' ? /试听|试课/u.test(result.title) : undefined,
+        rule: result === before ? 'pass' : 'policy.other', ...hit })
       validateResult(result)
       const { deliverable, steps } = result
       const body = deliverable && (deliverable.kind !== 'steps' || deliverable.text !== steps.join('\n'))

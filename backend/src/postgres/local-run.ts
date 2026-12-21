@@ -1,3 +1,4 @@
+import { runDiagnostics } from '../agent/diagnostics.js'
 import { quoteGuidance, quoteRequest } from '../agent/wiki-quote.js'
 import { runProgress } from './run-progress.js'
 import { sanitizeWebUrl, type WebSearchProvider } from '../web-search.js'
@@ -24,19 +25,26 @@ async function loadInput(store: PostgresRehearsalHandle, owner: string, job: Sub
   }
   const input: AgentInput = { runId: job.runId, question: current.question, history: [],
     ...(current.webSearch ? { webSearch: true } : {}) }
+  const history = { truncated: Math.max(0, index - 12), incomplete: 0, invalidated: 0, retained: [] as string[] }
   for (const item of conversation.items.slice(Math.max(0, index - 12), index)) {
     const run = item.latestRun
     const answer = run?.answer as Answer | null
-    if (!run || run.status !== 'completed' || !answer) continue
+    if (!run || run.status !== 'completed' || !answer) {
+      history.incomplete++
+      continue
+    }
     try {
       for (const citation of answer.citations) await evidence.preview(owner, run.id, citation)
     } catch (error) {
       if (error instanceof RequestError && [404, 409].includes(error.statusCode)) {
+        history.invalidated += input.history.length + 1
+        history.retained = []
         input.history = []
         continue
       }
       throw error
     }
+    history.retained.push(run.id)
     input.history.push({ question: item.question, answer })
   }
   const previous = input.history.findLast(turn => !isSocialAnswer(turn.answer))
@@ -52,7 +60,7 @@ async function loadInput(store: PostgresRehearsalHandle, owner: string, job: Sub
     const { question, topicQuestion } = prepareContext(input)
     input.personalMemory = await store.personal.context(owner, topicQuestion === question ? question : topicQuestion + ' ' + question)
   }
-  return input
+  return { input, history }
 }
 
 // Rehearsals default to local rules. The local workbench supplies its configured catalog.
@@ -62,9 +70,12 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
   const progress = runProgress(workbench, owner, job)
   let sequence = job.sequence
   try {
-    const input = await loadInput(store, owner, job)
+    const { input, history } = await loadInput(store, owner, job)
     cancellation?.throwIfAborted()
-    const { modelId } = await workbench.ownedRun(owner, job.runId)
+    let retryOf: string | undefined
+    const { modelId } = await workbench.ownedRun(owner, job.runId, id => { retryOf = id })
+    const diagnose = runDiagnostics(job.runId, retryOf)
+    diagnose('input', { history, model: modelId ?? 'local-rules', build: 'unknown', prompt: 'unknown' })
     const model = models.resolve(modelId ?? "local-rules").client
     if (!model) input.webSearch = false
     const prior = input.history.at(-1)?.answer?.title
@@ -95,6 +106,7 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
     }
     let guides: WikiGuide[] = []
     const agent = createAcademicAgent({
+      diagnose,
       webSearch: model ? webSearch : undefined,
       catalog: (_runId, signal) => {
         signal.throwIfAborted()

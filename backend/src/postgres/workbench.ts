@@ -663,19 +663,20 @@ export class PostgresWorkbench {
     });
   }
 
-  async ownedRun(ownerId: string, runId: string): Promise<Run> {
+  async ownedRun(ownerId: string, runId: string, onRetry?: (id: string) => void): Promise<Run> {
     return this.withTransaction(async client => {
       const { rows } = await client.query<ProgressRow & {
         id: string; conversation_id: string; message_id: string; status: string;
-        sequence: string; text: string; answer: string | null; error: string | null; model_id: string | null;
+        retry_of: string | null; sequence: string; text: string; answer: string | null; error: string | null; model_id: string | null;
       }>(
-        `SELECT r.id, r.conversation_id, r.message_id, r.status, r.sequence, r.text, r.answer, r.error,
+        `SELECT r.id, r.retry_of, r.conversation_id, r.message_id, r.status, r.sequence, r.text, r.answer, r.error,
                 to_jsonb(r)->>'thinking' AS thinking, to_jsonb(r)->>'trace' AS trace, to_jsonb(m)->>'model_id' AS model_id
          FROM runs r JOIN conversations c ON r.conversation_id = c.id JOIN messages m ON m.id = r.message_id
          WHERE c.session_id = $1 AND r.id = $2`, [ownerId, runId],
       );
       const row = rows[0];
       if (!row) throw new WorkbenchError('NOT_FOUND', 'Run not found');
+      if (row.retry_of) onRetry?.(row.retry_of);
       return {
         id: row.id, conversationId: row.conversation_id, messageId: row.message_id,
         status: parseRunStatus(row.status), sequence: Number(row.sequence), text: row.text,

@@ -26,7 +26,10 @@ export type Catalog = (runId: string, signal: AbortSignal) => KnowledgeCatalogEn
 export type ReadDocument = (runId: string, documentId: string, section: string | undefined,
   signal: AbortSignal) => SearchMatch[] | Promise<SearchMatch[]>
 
+import { fragments, topics, type Diagnose } from './diagnostics.js'
+
 type LoopOptions = {
+  diagnose?: Diagnose
   observed?: Map<string, SearchMatch>
   wiki?: WikiContext
   priceTopic?: string
@@ -402,7 +405,7 @@ function publicKeywords(query: string, input: AgentInput, context: AgentContext,
   })
 }
 
-export async function runKnowledgeLoop({ input, context, model, search, webSearch, catalog, readDocument, signal, onPhase, onThinking, wiki, priceTopic,
+export async function runKnowledgeLoop({ diagnose, input, context, model, search, webSearch, catalog, readDocument, signal, onPhase, onThinking, wiki, priceTopic,
   observed = new Map<string, SearchMatch>() }:
   LoopOptions): Promise<AgentResult> {
   signal.throwIfAborted()
@@ -445,6 +448,7 @@ export async function runKnowledgeLoop({ input, context, model, search, webSearc
     signal.throwIfAborted()
     const remainingWebSearches = maxWebSearches - webSearchCalls
     const excerptLimit = isScenarioWiki ? SCENARIO_OBSERVATION_LIMIT : maxExcerptLength
+    diagnose?.('evidence', { sent: fragments(observed.values()) })
     const payload = { ...stableInput, observations: [...observed.values()].map(hit => observe(hit, excerptLimit)), toolHistory,
       remainingToolCalls: maxToolCalls - count,
       ...(webSearchEnabled ? { webObservations: [...observedWeb.values()], webSearchEnabled, remainingWebSearches } : {}) }
@@ -466,6 +470,8 @@ export async function runKnowledgeLoop({ input, context, model, search, webSearc
       throw error
     }
     signal.throwIfAborted()
+    const proposed = 'tool' in decision ? decision.tool.action : decision.action
+    const proposal = 'tool' in decision && 'query' in decision.tool ? topics(decision.tool.query) : []
     let tool: ToolAction
     if ('tool' in decision) {
       tool = decision.tool
@@ -474,15 +480,20 @@ export async function runKnowledgeLoop({ input, context, model, search, webSearc
         tool = { action: 'search_knowledge', query: context.primaryQuery }
       }
     } else if (!requiresLookup && !(internalFirst && decision.result.webSources?.length)) {
+      diagnose?.('tool', { proposed, actual: proposed })
       return finish(decision.result)
     } else if (count === 0) {
       tool = { action: 'search_knowledge', query: context.primaryQuery }
     } else if (decision.action === 'conversation' && !(allowConversationDraft && decision.result.conversationMode === 'draft')) {
       throw invalidResult('loop:business_conversation')
     } else {
+      diagnose?.('tool', { proposed, actual: proposed })
       return finish(decision.result)
     }
 
+    diagnose?.('tool', { proposed, proposal, actual: tool.action,
+      reason: proposed === tool.action ? 'model' : proposed === 'search_web' ? 'internal_first' : 'lookup_required',
+      terms: 'query' in tool ? topics(tool.query) : [], campus: Boolean(conditions.campus), format: conditions.format })
     if (count === maxToolCalls) {
       if (isScenarioWiki) return safeInsufficientScenarioAnswer(wiki?.guides)
       throw invalidResult('loop:tool_budget')
@@ -526,6 +537,10 @@ export async function runKnowledgeLoop({ input, context, model, search, webSearc
     const usable = matches.filter((hit) => fitsKnownScope(context, hit)
       && isUsableKnowledgePassage(withoutTeamSampleMetadata(hit).text)
       && (!isScenarioWiki || isReviewedSharedPolicy(hit))).slice(0, maxMatches)
+    diagnose?.('evidence', { candidates: fragments(matches), selected: fragments(usable),
+      excluded: matches.map(hit => usable.includes(hit) ? null : !fitsKnownScope(context, hit) ? 'scope'
+        : !isUsableKnowledgePassage(withoutTeamSampleMetadata(hit).text) ? 'empty'
+          : isScenarioWiki && !isReviewedSharedPolicy(hit) ? 'unreviewed' : 'limit') })
     for (const hit of usable) if (!observed.has(hit.referenceId)) observed.set(hit.referenceId, hit)
     onThinking?.(`[可用片段] ${usable.length} 段\n`)
     toolHistory.push({ ...tool, matches: usable.length })

@@ -1,3 +1,4 @@
+import type { GuardHit } from './diagnostics.js'
 import type { AgentResult } from '../contracts.js'
 import type { AgentContext } from './context.js'
 import { fitsKnownScope } from './evidence.js'
@@ -44,13 +45,16 @@ export function refundFallback(question: string, parentMessage: boolean): AgentR
 
 /** Check the final copyable answer before any text is streamed. Never retain unsafe drafts in other fields. */
 export function guardPolicyClaims(
-  context: AgentContext, result: AgentResult, observed: ReadonlyMap<string, SearchMatch>,
+  context: AgentContext, result: AgentResult, observed: ReadonlyMap<string, SearchMatch>, report?: (hit: GuardHit) => void,
 ): AgentResult {
   if (result.kind === 'needs_verification' || result.kind === 'attachment_read') return result
   const question = context.topicQuestion === context.question ? context.question
     : [context.topicQuestion, context.question].join(' ')
   const fields = [result.title, result.conclusion, ...result.steps, result.deliverable?.text, result.followUp]
-  const claims = fields.flatMap(value => value ? sentences(value) : [])
+  const names = ['title', 'conclusion', ...result.steps.map((_, i) => 'steps.' + i), 'deliverable', 'followUp']
+  const locations = fields.flatMap((value, index) => value ? sentences(value).map((line, i) =>
+    ({ line, field: names[index]!, sentence: i + 1 })) : [])
+  const claims = locations.map(item => item.line)
   const approved = result.referenceIds.map(id => observed.get(id))
     .filter(isReviewedSharedPolicy).filter(hit => fitsKnownScope(context, hit))
 
@@ -94,6 +98,10 @@ export function guardPolicyClaims(
     if (lacksDecisionEvidence || conflatedFees || unsupported(refundTopic, riskyTerms)) {
       const parentMessage = result.deliverable?.kind === 'parent_message'
         || (/家长/u.test(question) && /回复|怎么说|话术|怎么回|直接发/u.test(question))
+      const hit = locations.find(item => riskyTerms(item.line))
+      report?.({ rule: lacksDecisionEvidence ? 'refund.decision' : conflatedFees ? 'refund.fees' : 'refund.claim',
+        field: hit?.field ?? 'question', sentence: hit?.sentence ?? 1,
+        crossSentence: Boolean(hit && !refundTopic.test(hit.line) && !refundTopic.test(question)) })
       return refundFallback(question, parentMessage)
     }
   }
