@@ -103,3 +103,20 @@ export function feeFact(line: string) {
 export function priceKey(fact: NonNullable<ReturnType<typeof feeFact>>) {
   return JSON.stringify([fact.format, fact.condition, fact.amount])
 }
+
+// Complete forms only. A matching prefix cannot license a trailing case result.
+export function trialFact(line: string) {
+  const price = feeFact(line)
+  if (price) return { type: 'price' as const, price }
+  for (const prefix of ['', '线上', '线下']) {
+    for (const subject of ['试听', '试听预约', '试课', '体验课']) {
+      const start = prefix + subject
+      if (line === start + '可直接安排' || line === start + '可直接安排,无需先审') {
+        return { type: 'direct' as const, format: channel(prefix) }
+      }
+      if (line === start + '前必须通过审核,再安排试听') {
+        return { type: 'review' as const, format: channel(prefix) }
+      }
+    }
+  }
+}

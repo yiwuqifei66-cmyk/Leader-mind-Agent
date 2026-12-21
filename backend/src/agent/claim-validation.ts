@@ -1,4 +1,4 @@
-import { has, words } from './terms.js'
+import { channel, feeFact, feeLines, has, trialFact, words } from './terms.js'
 import type { SearchMatch } from './retrieval.js'
 
 const refund = words('返款', '返还学费', '退款', '退费', '退还', '退回', '退钱', '退课', '退学费', '原款', '原个人款', '违约金', '手续费', '应退', '扣费')
@@ -42,6 +42,37 @@ export function sentences(text: string) {
 }
 
 type Location = { line: string; field: string; sentence: number }
+
+const trialLabels = new Set(['试听', '试听预约', '试听安排', '试听审批', '试听费用', '线上试听', '线下试听', '待核实', '试课前的准备', '写作', '对话答复'])
+const trialPrompts = new Set(['请核对线上试听流程', '先核对学员的学习目标和可预约时段', '现有资料不足', '您好,稍后向您反馈',
+  '以上依据含脱敏演示资料,办理时以教务确认的现行口径为准', '以上含个人资料,仅供工作准备参考',
+  '以上含经验话术,办理事项以适用的现行制度为准'])
+
+export function bindTrialClaims(locations: Location[], approved: SearchMatch[], format: ReturnType<typeof channel>) {
+  const arrangements = new Set<string>()
+  for (const source of approved) {
+    for (const raw of feeLines(source.text)) {
+      if (raw.includes('?')) continue
+      for (const line of sentences(raw)) {
+        const fact = trialFact(line)
+        if (!fact || fact.type === 'price') continue
+        const scope = source.scope?.format
+        const actual = fact.format ?? (scope === 'online' || scope === 'offline' ? scope : undefined)
+        if (actual === format) arrangements.add(line)
+      }
+    }
+  }
+  const prices: NonNullable<ReturnType<typeof feeFact>>[] = []
+  for (const location of locations) {
+    const { line, field } = location
+    if ((field === 'title' || field === 'conclusion') && trialLabels.has(line)) continue
+    if (trialPrompts.has(line) || arrangements.has(line)) continue
+    const fact = trialFact(line)
+    if (fact?.type !== 'price') return { rejected: location }
+    prices.push(fact.price)
+  }
+  return { prices }
+}
 
 type Facet = 'payment' | 'application' | 'materials' | 'period' | 'amount' | 'approval' | 'settlement' | 'condition' | 'unknown'
 

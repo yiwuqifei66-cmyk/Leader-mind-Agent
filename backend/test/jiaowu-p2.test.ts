@@ -393,6 +393,72 @@ test('R2-01 seven supported invoice forms preserve the receipt citation', () => 
   }
 })
 
+// Synthetic guard fixtures only. No live booking or approval records are available.
+const bookingMethod = '线上试听预约怎么操作？'
+const directRule = '线上试听可直接安排。'
+const directSource: SearchMatch = { ...evidence, documentId: 'trial', referenceId: 'direct',
+  title: '试听安排', section: '试听', scope: { campus: { kind: 'all' }, format: 'online' }, text: directRule }
+
+async function trialCandidate(question: string, text: string, paragraphs: string[], title = '试听安排', followUp?: string) {
+  const chunks: string[] = []
+  const agent = createAcademicAgent({
+    chunkDelay: 0, search: () => [{ ...directSource, text }], catalog: () => [],
+    model: { async generate({ input }) {
+      if (!JSON.parse(input).observations.length) return { action: 'search_knowledge', query: question }
+      return { action: 'answer', kind: 'answered', title, paragraphs, followUp,
+        deliverableKind: 'steps', referenceIds: ['direct'] }
+    } },
+  })
+  const result = await agent.generate(input(question), delta => chunks.push(delta), signal)
+  assert.ok(chunks.length)
+  const body = result.deliverable!.text
+  assert.equal(body, result.steps.join('\n'))
+  assert.equal(chunks.join(''), [result.conclusion ?? result.title, body, result.followUp].filter(Boolean).join('\n\n'))
+  return result
+}
+
+for (const [issue, question, claims] of [
+  ['P0-01', bookingMethod, ['您的申请已审核通过。', '您的试听预约已确认。']],
+  ['P1-01', bookingMethod, ['无需支付任何费用。', '线上试听无需支付任何费用。', '线上试听预约不产生任何费用。']],
+  ['P1-01', '线上试听预约得掏银子不？', ['线上试听预约一分钱都不用出。']],
+] as const) {
+  test('Round 4 ' + issue + ' rejects unbound sentences before streaming ' + question, async () => {
+    for (const claim of claims) {
+      for (const result of [
+        await trialCandidate(question, directRule, [claim]),
+        await trialCandidate(question, directRule, [directRule + claim]),
+        await trialCandidate(question, directRule, ['线上试听可直接安排，' + claim]),
+        await trialCandidate(question, directRule, [directRule], claim),
+        await trialCandidate(question, directRule, [directRule], '试听', claim),
+      ]) {
+        assert.equal(result.kind, 'insufficient')
+        assert.deepEqual(result.referenceIds, [])
+        assert.match(result.deliverable!.text, /核实/u)
+        assert.ok(!JSON.stringify(result).includes(claim.slice(0, -1)))
+      }
+      const source = { ...directSource, text: directRule + claim }
+      for (const field of [{ conclusion: claim }, { notices: [claim] }, { clarifications: [{ id: 'x', label: '试听', fill: claim }] },
+        { deliverable: { kind: 'parent_message' as const, text: claim } }]) {
+        const result = guardPolicyClaims(prepareContext(input(question)), {
+          kind: 'answered', title: '试听', steps: [directRule], referenceIds: ['direct'], ...field,
+        }, new Map([['direct', source]]))
+        assert.equal(result.kind, 'insufficient')
+        assert.deepEqual(result.referenceIds, [])
+        assert.ok(!JSON.stringify(result).includes(claim))
+      }
+    }
+  })
+}
+
+test('Round 4 preserves cited booking, conditional prices and negative polarity through streaming', async () => {
+  for (const rule of [directRule, '仅首次线上试听预约收费50元。', '线上试听预约不免费。']) {
+    const result = await trialCandidate(bookingMethod, rule, [rule])
+    assert.equal(result.kind, 'answered')
+    assert.deepEqual(result.referenceIds, ['direct'])
+    assert.equal(result.deliverable?.text, rule)
+  }
+})
+
 test('R2-02 channel, price, polarity and restriction must all agree', () => {
   const source = { ...evidence, title: '线上试听', text: '仅首次线上试听预约收费50元。' }
   const conflict = { ...source, referenceId: 'other', documentId: 'other', text: '线上试听预约免费。' }

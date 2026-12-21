@@ -10,7 +10,7 @@ import { activeAttachment, attachmentAnswer, readAttachment, readsAttachmentDire
 import { businessEvidenceGuide } from './business-evidence.js'
 import { composeBusinessAnswer, shouldComposeBusinessAnswer } from './compose.js'
 import { formatLabel, campusKey, getCampus, isConditionReply, prepareContext, withClassifiedScene } from './context.js'
-import { answerConversation, independentQuestions, businessDraft, checklistTopic, isDraftRequest, previousTaskTurn, routeConversation } from './dialogue.js'
+import { answerConversation, independentQuestions, businessDraft, checklistTopic, fixedConversationDraft, isDraftRequest, previousTaskTurn, routeConversation } from './dialogue.js'
 import { answerFileRequest, isFileRequest } from './file-request.js'
 import { runKnowledgeLoop, type Catalog, type ReadDocument } from './loop.js'
 import type { ModelClient } from './model-client.js'
@@ -164,6 +164,7 @@ export function createAcademicAgent(options: {
       } else if (priceTopic) {
         answer = safePriceDraft(priceTopic)
       }
+      let generatedText = usedKnowledgeLoop
       if (answer) {
         onPhase?.('composing')
       } else {
@@ -215,6 +216,8 @@ export function createAcademicAgent(options: {
           && words('家长').test(context.topicQuestion)) {
           answer = refundFallback(context.topicQuestion, true)
         } else if (route !== 'business') {
+          generatedText = Boolean(model && route !== 'social' && route !== 'clarify'
+            && !(route === 'draft' && fixedConversationDraft(context)))
           answer = await answerConversation(route, context, input, model, signal, onThinking)
         } else if (context.intent === 'actual_record') {
           answer = verificationAnswer(context.topicQuestion)
@@ -248,7 +251,10 @@ export function createAcademicAgent(options: {
           ...(observed.mediaType.startsWith('image/') && sourceText ? { sourceText } : {}) }
       }
 
-      if (model && !quote && !fileCatalog && !usedKnowledgeLoop && !(knowledgeLoopEnabled && fixedBusiness) && shouldComposeBusinessAnswer(result, context)) {
+      // Keep the fixed rescheduling instructions intact, including the proposed time.
+      if (model && !quote && !fileCatalog && !usedKnowledgeLoop && !context.appointmentChange
+        && !(knowledgeLoopEnabled && fixedBusiness) && shouldComposeBusinessAnswer(result, context)) {
+        generatedText = true
         result = await composeBusinessAnswer(result, context, input.history, model, signal, onThinking)
         result = retainAppliedMemory(result, input.personalMemory)
       }
@@ -266,7 +272,8 @@ export function createAcademicAgent(options: {
       let hit: GuardHit | undefined
       const skipped = fileCatalog || direct || result.kind === 'needs_verification' || result.kind === 'attachment_read'
       try {
-        if (!skipped) result = guardPolicyClaims(context, result, observedSources, value => { hit = value })
+        if (!skipped) result = guardPolicyClaims(context, result, observedSources, value => { hit = value },
+          generatedText ? 'candidate' : 'local')
       } catch (error) {
         diagnose?.('output', { status: 'error', rule: 'policy.error' })
         throw error

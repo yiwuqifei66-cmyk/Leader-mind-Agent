@@ -7,7 +7,7 @@ import type { SearchMatch } from './retrieval.js'
 import { isReviewedSharedPolicy } from './wiki-scene.js'
 
 import { channel, priceAssertion, feeLines, priceKey, trialSubject, feeFact, feeQuestion, has, words, type Matcher } from './terms.js'
-import { sentences, unsupportedClaim } from './claim-validation.js'
+import { bindTrialClaims, sentences, unsupportedClaim } from './claim-validation.js'
 
 const supervisionTopic = words('投诉', '督导', '听课', '巡班', '教学检查', '教师违规')
 const transferTopic = words('转班', '调班', '换班')
@@ -39,6 +39,7 @@ export function refundFallback(question: string, parentMessage: boolean): AgentR
 /** Check the final copyable answer before any text is streamed. Never retain unsafe drafts in other fields. */
 export function guardPolicyClaims(
   context: AgentContext, result: AgentResult, observed: ReadonlyMap<string, SearchMatch>, report?: (hit: GuardHit) => void,
+  origin: 'candidate' | 'local' = 'candidate',
 ): AgentResult {
   if (result.kind === 'needs_verification' || result.kind === 'attachment_read') return result
   const question = context.topicQuestion === context.question ? context.question
@@ -62,6 +63,16 @@ export function guardPolicyClaims(
 
   const scoped = features().output
   const strict = scoped && features().claims
+  const format = context.format ?? channel(question)
+  const trialMethod = origin === 'candidate' && context.intent === 'method' && context.scene === 'trial'
+  const binding = trialMethod ? bindTrialClaims(locations, approved, format) : undefined
+  if (binding?.rejected) {
+    const { field, sentence } = binding.rejected
+    report?.({ rule: 'trial.evidence', field, sentence, crossSentence: sentence > 1 })
+    return checkWithStaff('请核实试听安排与费用', [
+      '请向负责教务核实适用制度和收费条件。个案进度请由有权限的经办人核对业务记录。',
+    ], result.deliverable?.kind === 'parent_message')
+  }
   const hit = unsupportedClaim(question, locations, approved, strict, scoped)
   if (hit) {
     const parent = result.deliverable?.kind === 'parent_message'
@@ -81,11 +92,10 @@ export function guardPolicyClaims(
     }
     return refundFallback(question, parent)
   }
-  const trial = trialSubject.test(question) || claims.some(line =>
+  const trial = trialMethod || trialSubject.test(question) || claims.some(line =>
     trialSubject.test(line.replaceAll('试听优惠价', '').replaceAll('试听结束', '')) && priceAssertion.test(line))
-  const prices = claims.filter(line => priceAssertion.test(line))
+  const prices = binding?.prices ?? claims.filter(line => priceAssertion.test(line)).map(feeFact)
   if (trial && (prices.length || (result.kind === 'answered' && feeQuestion.test(question)))) {
-    const format = context.format ?? channel(question)
     const facts = new Set<string>()
     let citedPrice = false
     // An omitted conflicting source can veto a claim, but cannot support one.
@@ -101,14 +111,12 @@ export function guardPolicyClaims(
         if (approved.includes(source)) citedPrice = true
       }
     }
-    const supported = prices.length && prices.every(line => {
-      const price = feeFact(line)
-      return price && facts.has(priceKey({ ...price, format: price.format ?? format }))
-    })
+    const supported = prices.length && prices.every(price =>
+      price && facts.has(priceKey({ ...price, format: price.format ?? format })))
     if (!citedPrice || facts.size !== 1 || !supported) {
       const message = '请向校区教务核实适用的试听费用及减免条件。'
       // Preserve independent reminders on an already insufficient, steps-only answer.
-      if (result.kind === 'insufficient' && !result.referenceIds.length && !result.deliverable
+      if (!trialMethod && result.kind === 'insufficient' && !result.referenceIds.length && !result.deliverable
         && locations.filter(item => priceAssertion.test(item.line)).every(item => item.field.startsWith('steps.'))) {
         result.steps = result.steps.map(step => sentences(step).some(line => priceAssertion.test(line)) ? message : step)
         return result
