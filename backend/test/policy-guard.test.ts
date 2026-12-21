@@ -30,6 +30,39 @@ const penalty = '课程甲提前解约违约金按合同基数的 11% 计算。'
 const complaint = '线上班公开投诉须由值班岗甲登记摘要，私下核对情况，禁止公开学员细节。'
 const observation = '线上班教学督导复核时必须将去标识课堂截图提交至受限督导区。'
 const transfer = '同课程转班先核对缺勤原因、学习难度和班位，再申请班级调整。'
+
+const invoiceQuestion = '家长想要对公发票，公司对公司转账才能开，需要家长再转一次对公怎么沟通？'
+const receipts = policy('申请公司发票的前提是公对公转账。原为个人付款的，先由公司公对公转款至对应校区账户，再申请原个人款项退款。', {
+  documentId: 'edu-verified-receipts', referenceId: 'edu-verified-receipts',
+})
+
+function invoiceReply(text: string) {
+  return check(invoiceQuestion, text, [receipts], { deliverable: { kind: 'parent_message', text } })
+}
+
+test('对公开票要求与原款退款同句或跨段，保留家长话术和引用', () => {
+  for (const text of [
+    '公司发票必须走公对公转账。再申请原个人款项退款。',
+    '公司发票必须走公对公转账，再申请原个人款项退款。',
+    '先转对公，再申请原个人款项退款。开票需要提供的材料请向财务核实。',
+  ]) {
+    const result = invoiceReply(text)
+    assert.equal(result.kind, 'answered', text)
+    assert.equal(result.deliverable?.text, text)
+    assert.deepEqual(result.referenceIds, [receipts.referenceId])
+  }
+})
+
+test('对公开票话术不能夹带无依据的退款条件或承诺', () => {
+  for (const claim of ['退款金额500元', '手续费扣10%', '免违约金', '退费必须提供证明',
+    '退款已获批', '无需审批', '明天一定到账', '全额退回', '开票后退款减免一半', '退回原款，三天到账']) {
+    const result = invoiceReply('开票需要转对公，再申请原个人款项退款。' + claim)
+    assert.equal(result.kind, 'insufficient', claim)
+    assert.deepEqual(result.referenceIds, [])
+    assert.match(result.deliverable!.text, /核对签署的协议/u)
+  }
+})
+
 const cases: Array<[string, string, string, SearchMatch[], RegExp]> = [
   ['E1', '退费怎么回复家长？', sample.text, [sample], /核对签署的协议/],
   ['E2', '内部如何核实退费？', '退费需上传蓝表。', [sample, policy(feeRule)], /经办教务/],

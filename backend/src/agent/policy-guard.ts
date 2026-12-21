@@ -11,7 +11,10 @@ const supervisionTopic = /投诉|督导|(?<!试)听课|巡班|教学检查|教�
 const transferTopic = /转班|调班|换班/u
 const attendanceTopic = /缺勤|缺课|未到课|没(?:有)?(?:来上课|上课|到课)/u
 const amountOrFormula = /[%‰￥¥]|百分之|千分之|[÷×]|[零一二三四五六七八九十百千万两半\d]+(?:元|块钱|成|折|个?工作日|天内|小时内|个月内)|(?:单价|费用|金额|违约金|手续费).{0,8}(?:等于|除以|乘以|[=/])/u
-const refundDecision = /(?:全额|立即|直接|当天|今天|可以|保证|一定|允许|不予|不能|无需)(?:给您|办理)?(?:全额)?(?:退还|退款|退费|退回|到账|减免|免扣)|不扣费|免收|全免|一律|必须|务必|须(?:按|附|交|提供|提交)|专项审批|需(?:要)?(?:额外)?(?:提交|提供|补充|附上)/u
+const refundDecision = /(?:全额|立即|直接|当天|今天|可以|保证|一定|允许|不予|不能|无需)(?:给您|办理)?(?:全额)?(?:退还|退款|退费|退回|到账|减免|免扣)|不扣费|免收|全免|专项审批/u
+const requirement = /一律|必须|务必|须(?:按|附|交|提供|提交)|需(?:要)?(?:额外)?(?:提交|提供|补充|附上)/u
+const invoiceTopic = /发票|开票|公对公|公司对公司|转对公/u
+const originalPaymentReturn = /退回原(?:个人)?款/u
 const feeCalculation = /应退额|应退金额|退费金额|退款金额|扣费|违约金|手续费|课时单价/u
 const enforcement = /必须|务必|强制|一律|应当|须(?:由|及时|提交|登记|上传|留存)|扣分|处罚|罚款|打卡|记红线|不予受理|(?:提交|上传|留存|保留).{0,16}截图|截图.{0,8}(?:上报|存档|提交|受理)/u
 
@@ -87,28 +90,37 @@ export function guardPolicyClaims(
       '费用有变化时，请财务核对订单、优惠和适用的差价计算规则，再告知办理结果。',
     ])
   }
-  if (refundTopic.test(question) || claims.some(line => refundTopic.test(line) || feeCalculation.test(line))) {
+  const scoped = features().output
+  const mentionsRefund = (line: string) => refundTopic.test(line) || (scoped && originalPaymentReturn.test(line))
+  if (mentionsRefund(question) || claims.some(line => mentionsRefund(line) || feeCalculation.test(line))) {
     const conflatedFees = /手续费/u.test(question) && !/违约金/u.test(question)
       && claims.some(line => /违约金/u.test(line) && amountOrFormula.test(line))
-    const riskyTerms = (line: string) => amountOrFormula.test(line) || refundDecision.test(line)
+    // Scope only generic requirements to their clause. Keep monetary and approval checks on the full sentence.
+    const invoiceRequest = scoped && invoiceTopic.test(question)
+    function riskyRequirement(line: string) {
+      if (!invoiceRequest) return requirement.test(line)
+      return line.split(',').some(clause => requirement.test(clause)
+        && (!invoiceTopic.test(clause) || mentionsRefund(clause) || feeCalculation.test(clause)))
+    }
+    const riskyTerms = (line: string) => amountOrFormula.test(line) || refundDecision.test(line) || riskyRequirement(line)
       || (feeCalculation.test(line) && /\d+\.\d+|乘|除以|扣除|[=\/+]/u.test(line))
       || /必附|必交|需上传|应退额|免手续费|已获批|免违约金/u.test(line)
     const asksForDecision = /(?:全额|全部|能否|能不能|可以).{0,5}(?:退款|退费|退还)|减免多少|扣多少/u.test(question)
     // Structured Wiki may already have removed the disputed clause and retained verified facts.
     const lacksDecisionEvidence = asksForDecision && result.kind === 'answered' && approved.length === 0
-    const scoped = features().output
-    const rules = new Set(approved.filter(hit => refundTopic.test([hit.title, hit.section, hit.text].join(' ')))
+    const rules = new Set(approved.filter(hit => mentionsRefund([hit.title, hit.section, hit.text].join(' ')))
       .flatMap(hit => sentences(hit.text)))
     // A later reminder cannot assign refund semantics to an earlier trial requirement.
     // A refund subject can, however, govern a subsequent amount, approval or payment promise.
-    let refundActive = refundTopic.test(question)
+    let refundActive = mentionsRefund(question)
     const approvalClaim = /(?:无需|免于|不必|需要|须|需|直接|可以|应由|由|要).{0,10}(?:审批|批准|审核)|已(?:经)?(?:获批|批准|通过|审批|审核(?!制度|资料|条款|文件))|(?:审批|审核)(?:通过|完成)|免审/u
     const paymentClaim = /(?:明天|今天|后天|日内|保证|一定|将|会|已|准时|最晚|即可|周[一二三四五六日]|[0-9]日).{0,8}到账|(?:退还|退款|退费|应退|扣除|扣费|退回|金额)[:：为]?[0-9]/u
     const hit = locations.find(({ line }) => {
-      const explicit = refundTopic.test(line) || feeCalculation.test(line)
+      const explicit = mentionsRefund(line) || feeCalculation.test(line)
       if (explicit) refundActive = true
       else if (/试听|试课|公开课|排课/u.test(line)) refundActive = false
       const decision = approvalClaim.test(line) || paymentClaim.test(line)
+        || /减免(?:一半|全部)|[一二三四五六七八九十两\d]+个?(?:工作日|天|小时)到账/u.test(line)
       const relevant = refundActive || /到账|扣费|应退/u.test(line)
       return (!scoped || relevant) && (riskyTerms(line) || (scoped && decision)) && !rules.has(line)
     })
