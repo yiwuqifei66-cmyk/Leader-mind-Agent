@@ -191,7 +191,8 @@ test('DeepSeek streams reasoning before completion and decodes split UTF-8 and S
   const controller = new AbortController()
   t.after(() => controller.abort())
   const thoughts: string[] = []
-  const result = model.generate({ ...request, onThinking(delta) {
+  let packets = 0
+  const result = model.generate({ ...request, onFirstPacket() { packets++ }, onThinking(delta) {
     thoughts.push(delta)
     reasoningReceived.resolve()
   } }, controller.signal)
@@ -201,12 +202,14 @@ test('DeepSeek streams reasoning before completion and decodes split UTF-8 and S
   }
   send(': heartbeat\r\n\r\n' + responseEvent('response.reasoning_text.delta', { delta: '先核对🙂' }))
   await Promise.race([reasoningReceived.promise, result.then(() => assert.fail('Reasoning arrived after completion'))])
+  assert.equal(packets, 1)
   assert.deepEqual(thoughts, ['先核对🙂'])
   send(responseEvent('response.reasoning_summary_text.delta', { delta: '再确认' }))
   send(responseEvent('response.output_text.delta', { delta: '{"title":"证据' }))
   send(responseEvent('response.output_text.delta', { delta: '齐全🙂"}' }))
   send(responseEvent('response.completed', { response: { status: 'completed', output: [] } }))
   assert.deepEqual(await result, { title: '证据齐全🙂' })
+  assert.equal(packets, 1)
   assert.deepEqual(thoughts, ['先核对🙂', '再确认'])
 })
 

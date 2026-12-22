@@ -1,0 +1,190 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { compactReview, modelVerifier, planning, type Claim } from '../src/agent/loop.js'
+import { exercise, pass, plan, receipt } from './structured-fixture.js'
+
+const deny = { pass: false, issues: [{ field: 'deliverable.text', reason: 'private' }] }
+const trial = '填写申请表并回传，语音审核后核场次，通知地点时间，确认到课。'
+const notice = '仅供执行本流程的教务人员核对。'
+const audit = '课程是否经过教育局审核，目前还不能确认，我会核对可提供的材料后回复您。'
+
+async function replay(tasks: ReturnType<typeof plan>[], id: string, source: string, rows: Claim[],
+  verdict = pass as { pass: boolean; issues: { field: string; reason: string }[] }, initial?: Claim[]) {
+  const events: Record<string, unknown>[] = []
+  const drafts: { tasks: unknown; facts: unknown }[] = []
+  const inputs: string[] = []
+  const instructions: string[] = []
+  let checks = 0
+  const run = await exercise({
+    search: () => [{ ...receipt, text: source, referenceId: id }],
+    verifyReferences: () => { checks++; return true },
+    diagnose: (_, data) => events.push(data),
+    model: { async generate(request) {
+      const input = JSON.parse(request.input)
+      request.onFirstPacket?.()
+      if (!input.tasks) return { tasks }
+      drafts.push(input)
+      instructions.push(request.instructions)
+      return { claims: drafts.length === 1 && initial ? initial : rows }
+    } },
+    verifier: modelVerifier({ async generate(request) {
+      request.onFirstPacket?.()
+      instructions.push(request.instructions)
+      inputs.push(request.input)
+      return verdict
+    } }),
+  }, '', tasks[0])
+  return { ...run, drafts, inputs, events, instructions, checks }
+}
+
+function row(id: string, text: string, parentText: string | null, taskId = 'a') {
+  return { taskId, text, parentText, referenceIds: [id] }
+}
+
+test('Q3 Q5 Q7 final parent draft includes the risk response and exact source', async () => {
+  assert.ok(planning.includes('即使没有明确要求回复'))
+  for (const [id, question, text] of [
+    ['p4', '家长问注册资本', '我会核对登记信息，不能凭注册资本判断履约能力。'],
+    ['p7', '家长遇到风控问能否分次付', '请先暂停付款，不能拆单绕过，请财务核查。'],
+    ['p8', '家长问收款方不同能否付款', '请先不付款，我会核对双方全称和代收依据。'],
+  ] as const) {
+    const run = await replay([plan(question, 'parent_message')], id, text, [row(id, text, text)])
+    assert.equal(run.result.deliverable?.text, '您好，' + text)
+    assert.deepEqual(run.result.referenceIds, [id])
+    assert.ok(run.instructions[0]?.includes('首要安全动作'))
+  }
+})
+
+test('mixed audience correction keeps facts and tasks and checks sources twice', async () => {
+  const tasks = [plan('如何操作并回复家长'), { ...plan('回复', 'parent_message'), id: 'b' }]
+  const text = '先暂停付款，交财务核实。'
+  const rows = [row('p7', text, null), row('p7', text, text, 'b')]
+  const wrong = [row('p7', text, '错误受众'), rows[1]!]
+  const run = await replay(tasks, 'p7', text, rows, pass, wrong)
+  assert.equal(run.drafts.length, 2)
+  assert.deepEqual(run.drafts[1].tasks, run.drafts[0].tasks)
+  assert.deepEqual(run.drafts[1].facts, run.drafts[0].facts)
+  assert.ok(run.instructions[1]?.includes('Invalid audience'))
+  assert.equal(run.checks, 2)
+  assert.equal(run.reviews.length, 1)
+  assert.equal(run.result.kind, 'answered')
+  assert.ok(!run.stream.join('').includes('错误受众'))
+  const failed = await replay(tasks, 'p7', text, wrong)
+  assert.equal(failed.drafts.length, 2)
+  assert.equal(failed.reviews.length, 0)
+  assert.equal(failed.events.at(-1)?.code, 'Invalid audience')
+})
+
+test('Q4 review checks subquestions even within one task and rejects unsupported endorsement', async () => {
+  const task = plan('有许可证吗？课程经教育局审核了吗？', 'parent_message')
+  const text = '核对主体、许可、课程与可展示材料。'
+  for (const answer of ['', audit, '课程已经审核。', '课程未通过审核。']) {
+    const run = await replay([task], 'p5', text, [row('p5', text, '我会核对许可。' + answer)], answer === audit ? pass : deny)
+    assert.ok(run.instructions.at(-1)?.includes('遗漏核心子问题'))
+    assert.ok(run.instructions[0]?.includes(audit))
+    assert.equal(run.result.kind, answer === audit ? 'answered' : 'needs_verification')
+    assert.equal(run.reviews.length, 1)
+  }
+  assert.ok(planning.includes('不同 id'))
+})
+
+test('Q8 method excludes the usage notice and diagnoses only the field', async () => {
+  const id = 'edu-verified-trial/p1'
+  for (const leaked of [false, true]) {
+    const run = await replay([plan('怎样安排试听')], id, notice + trial,
+      [row(id, leaked ? notice + trial : trial, null)], leaked ? deny : pass)
+    assert.ok(run.instructions[0]?.includes('可执行步骤'))
+    assert.ok(run.instructions[1]?.includes('candidate.deliverable.kind'))
+    if (leaked) {
+      assert.deepEqual(run.events.at(-1)?.issues, ['deliverable.text'])
+      assert.ok(!JSON.stringify(run.events).includes('private'))
+      assert.deepEqual(run.stream, [])
+    } else {
+      assert.equal(run.result.deliverable?.text, trial)
+      assert.deepEqual(run.result.referenceIds, [id])
+    }
+  }
+})
+
+test('first review is compact and model timings contain no source text', async () => {
+  const run = await replay([plan('如何办理')], 'p', trial, [row('p', trial, null)])
+  assert.deepEqual(JSON.parse(run.inputs[0]!), JSON.parse(JSON.stringify(compactReview(run.reviews[0]!))))
+  for (const stage of ['planning', 'compose', 'verify']) {
+    const event = run.events.find(item => item.stage === stage)!
+    for (const key of ['inputChars', 'firstPacketMs', 'structuredMs', 'remainingMs']) {
+      assert.equal(typeof event[key], 'number', stage + key)
+    }
+  }
+  assert.ok(!JSON.stringify(run.events).includes(trial))
+})
+
+test('two timeouts stop before publication', async () => {
+  const run = await exercise({ verifierTimeoutMs: 10, verifier: async () => new Promise(() => {}) })
+  assert.equal(run.reviews.length, 2)
+  assert.deepEqual(run.stream, [])
+  assert.equal(run.result.kind, 'needs_verification')
+})
+
+test('one courtesy greeting is allowed, repeated greetings and promises remain reviewable', async () => {
+  for (const suffix of ['', '您好，', '保证免费。']) {
+    const run = await replay([plan('回复家长', 'parent_message')], 'p', trial,
+      [row('p', trial, trial + suffix)], suffix ? deny : pass)
+    assert.equal(run.reviews[0]?.candidate.deliverable?.text, '您好，' + trial + suffix)
+    assert.ok(run.instructions[1]?.includes('一次纯礼貌问候'))
+    assert.equal(run.result.kind, suffix ? 'needs_verification' : 'answered')
+  }
+})
+
+test('repair never bypasses citation validation or starts with little budget', async t => {
+  const start = performance.now()
+  const clock = t.mock.method(performance, 'now', () => start)
+  for (const expired of [false, true]) {
+    let attempts = 0
+    const run = await exercise({
+      model: { async generate(request) {
+        if (!JSON.parse(request.input).tasks) return { tasks: [plan('内部流程')] }
+        attempts++
+        if (expired) clock.mock.mockImplementation(() => start + 44_000)
+        return { claims: [attempts === 1
+          ? row(receipt.referenceId, receipt.text, '不得发布')
+          : row('unobserved', receipt.text, null)] }
+      } },
+    })
+    assert.equal(attempts, expired ? 1 : 2)
+    assert.equal(run.result.kind, 'needs_verification')
+    assert.deepEqual(run.stream, [])
+    assert.equal(run.reviews.length, 0)
+  }
+})
+
+test('both compact forms restore denied evidence, visible text and conflicting facts exactly', async () => {
+  for (const body of [trial + '保证免费。', notice + trial, trial + '您好，']) {
+    const run = await exercise({
+      search: () => [{ ...receipt, text: body }, { ...receipt, passageId: 'r2', referenceId: 'conflict', text: '未经主管确认不得向家长承诺免费。' }],
+      verifier: async () => deny,
+    }, body, plan('请回复家长', 'parent_message'))
+    const review = run.reviews[0]!
+    assert.equal(review.facts.length, 2)
+    for (const retry of [false, true]) {
+      const packed = compactReview(review, retry)
+      assert.ok(JSON.stringify(packed).length < JSON.stringify(review).length)
+      assert.deepEqual(packed.facts, review.facts)
+      assert.deepEqual(packed.tasks.map(task => ({ originalQuestion: packed.originalQuestion, ...task })), review.tasks)
+      const candidate = packed.candidate
+      const claims = candidate.claims.map(claim => {
+        if (!('textFromFact' in claim)) return claim
+        const { textFromFact, ...rest } = claim
+        return { ...rest, text: packed.facts[textFromFact]!.text }
+      })
+      assert.deepEqual(candidate.deliverable, { kind: 'parent_message', sameAs: 'steps joined by newline' })
+      assert.deepEqual(candidate.conclusion, { sameAs: 'title' })
+      assert.deepEqual({
+        ...candidate, claims, conclusion: candidate.title,
+        deliverable: { kind: candidate.deliverable!.kind, text: candidate.steps.join('\n') },
+        excerpts: candidate.excerpts?.map(item => ({
+          referenceId: item.referenceId, quote: claims[item.quoteFromClaimIndex!]!.text,
+        })),
+      }, review.candidate)
+    }
+  }
+})

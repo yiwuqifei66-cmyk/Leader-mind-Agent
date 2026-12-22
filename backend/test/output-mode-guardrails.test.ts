@@ -108,7 +108,7 @@ test('单段家长稿', async () => {
   const source = { ...booking, title: '试听沟通', section: '效果反馈', referenceId: 'feedback', text }
   const task = plan('家长担心学习效果，给我一段能直接发微信的话。', 'parent_message')
   const { result, stream, thinking } = await exercise({ search: () => [source] }, text, task, [source.referenceId])
-  const paragraph = '您好，相关安排如下。' + text
+  const paragraph = '您好，' + text
   assert.equal(result.kind, 'answered')
   assert.equal(result.conclusion, '家长沟通草稿')
   assert.deepEqual(result.steps, [paragraph])
@@ -126,7 +126,7 @@ test('周末试听先核对再回复，拒绝保证约上', async () => {
   const source = { ...booking, text: [text, promise].join('\n') }
   const search = () => [source]
   const { result, stream, thinking } = await exercise({ search }, text, task, [source.referenceId])
-  const paragraph = '您好，相关安排如下。' + text
+  const paragraph = '您好，' + text
   assert.equal(result.kind, 'answered')
   assert.equal(result.conclusion, '家长沟通草稿')
   assert.deepEqual(result.steps, [paragraph])
@@ -137,7 +137,7 @@ test('周末试听先核对再回复，拒绝保证约上', async () => {
   assert.deepEqual(thinking, [])
 
   const denied = await exercise({ search, verifier: async () => reject }, promise, task, [source.referenceId])
-  assert.equal(denied.reviews[0]?.candidate.deliverable?.text, '您好，相关安排如下。' + promise)
+  assert.equal(denied.reviews[0]?.candidate.deliverable?.text, '您好，' + promise)
   assert.equal(denied.result.kind, 'needs_verification')
   assert.ok(!JSON.stringify(denied.result).includes(promise))
   assert.deepEqual([denied.result.referenceIds, denied.stream, denied.thinking], [[], [], []])

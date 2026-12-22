@@ -3,6 +3,7 @@ export type ModelRequest = {
   input: string
   schema: Record<string, unknown>
   reasoningEffort?: 'none' | 'low' | 'medium'
+  onFirstPacket?: () => void
   onThinking?: (delta: string) => void
   image?: { mediaType: string; bytes: Uint8Array }
 }
@@ -42,6 +43,21 @@ function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined
+}
+
+export function trackFirstPacket(response: Response, request: ModelRequest) {
+  if (!request.onFirstPacket || !response.body) return response
+  let notify: (() => void) | undefined = request.onFirstPacket
+  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      if (chunk.length && notify) {
+        notify()
+        notify = undefined
+      }
+      controller.enqueue(chunk)
+    },
+  }))
+  return new Response(body)
 }
 
 async function decodeAnswer(response: Response, signal: AbortSignal): Promise<unknown> {
@@ -116,7 +132,7 @@ export function createChatCompletionsModel(
         signal.throwIfAborted()
         throw new Error(`模型服务请求失败（HTTP ${response.status}）。`)
       }
-      return decodeAnswer(response, signal)
+      return decodeAnswer(trackFirstPacket(response, request), signal)
     },
   }
 }

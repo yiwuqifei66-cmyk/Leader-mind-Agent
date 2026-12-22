@@ -1,4 +1,4 @@
-import { ModelOutputError, type ModelClient, type ModelRequest } from './agent/model-client.js'
+import { trackFirstPacket, ModelOutputError, type ModelClient, type ModelRequest } from './agent/model-client.js'
 
 export const deepSeekModelIds = ['deepseek-flash', 'deepseek-v4-pro'] as const
 type DeepSeekModelId = typeof deepSeekModelIds[number]
@@ -87,9 +87,14 @@ async function outputEvents(response: Response, request: ModelRequest, signal: A
   try {
     signal.throwIfAborted()
     if (!reader) throw new Error()
+    let firstPacket = request.onFirstPacket
     while (!completedOutput) {
       const { value, done } = await reader.read()
       signal.throwIfAborted()
+      if (value?.length && firstPacket) {
+        firstPacket()
+        firstPacket = undefined
+      }
       pending += decoder.decode(value, { stream: !done })
       const endings = /\r\n|[\r\n]/g
       let start = 0
@@ -158,7 +163,7 @@ export function createDeepSeekModel(model: DeepSeekModelId, apiKey: string, fetc
       }
       const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
       return contentType.includes('application/json') && !contentType.includes('text/event-stream')
-        ? outputJson(response, signal) : outputEvents(response, request, signal)
+        ? outputJson(trackFirstPacket(response, request), signal) : outputEvents(response, request, signal)
     },
   }
 }

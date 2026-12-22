@@ -10,7 +10,7 @@ const internal = '转主管确认适用范围。'
 const policy = { ...receipt, referenceId: 'p5', text: license + review + internal }
 const claims = [
   { taskId: 'a', referenceIds: ['p5'], text: license, parentText: '您好，我先核对签约主体、地域、课程和适用许可。' },
-  { taskId: 'b', referenceIds: ['p5'], text: review, parentText: '您好，我们会核实可展示材料，不能推定监管背书。' },
+  { taskId: 'b', referenceIds: ['p5'], text: review, parentText: '您好，课程是否经过教育局审核，目前还不能确认，我会核对可提供的材料后回复您。不能推定监管背书。' },
   { taskId: 'b', referenceIds: ['p5'], text: internal, parentText: null },
 ]
 
@@ -34,7 +34,7 @@ test('Q4 two tasks reuse one Wiki source, with one greeting and separate staff d
   const events: Record<string, unknown>[] = []
   const { result, reviews, stream } = await consultation(claims, events)
   assert.equal(result.deliverable?.kind, 'parent_message')
-  assert.equal(result.deliverable.text, '您好，相关安排如下。我先核对签约主体、地域、课程和适用许可。\n我们会核实可展示材料，不能推定监管背书。')
+  assert.equal(result.deliverable.text, '您好，我先核对签约主体、地域、课程和适用许可。\n课程是否经过教育局审核，目前还不能确认，我会核对可提供的材料后回复您。不能推定监管背书。')
   assert.deepEqual(result.referenceIds, ['p5'])
   assert.equal(result.followUp, '内部核对：' + internal)
   assert.ok(!stream.join('').includes(internal))

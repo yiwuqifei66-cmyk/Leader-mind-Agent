@@ -41,9 +41,9 @@ export async function exercise(options: Partial<Options> = {}, text = receipt.te
       return calls.length === 1 ? { tasks: [task] } : { claims: [{ taskId: task.id, text, ...(task.intent === 'parent_message' && { parentText: text }), referenceIds: ids }] }
     } },
     ...options,
-    verifier: Object.hasOwn(options, 'verifier') && !options.verifier ? undefined : async (review, abort, compact) => {
+    verifier: Object.hasOwn(options, 'verifier') && !options.verifier ? undefined : async (review, abort, retry, measure) => {
       reviews.push(review)
-      return options.verifier ? options.verifier(review, abort, compact) : pass
+      return options.verifier ? options.verifier(review, abort, retry, measure) : pass
     },
   })
   const result = await agent.generate({ runId: 'run', question: task.query, history: [] },

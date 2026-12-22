@@ -9,7 +9,7 @@ import type { EvidenceRanker, Search, SearchMatch } from './retrieval.js'
 import { applicable, fitsKnownScope } from './evidence.js'
 import { attachmentAnswer, readAttachment } from './attachment-reader.js'
 import { noticesForReferences, webReferenceNotice, sampleNotice, personalNotice, leaderScriptNotice, webOnlyNotice } from './answer.js'
-import { planning, composing, planSchema, claimSchema, readTasks, readReferences, verify,
+import { planning, compositionRules, planSchema, claimSchema, readTasks, readReferences, verify,
   type Claim, type Task, type Verifier } from './loop.js'
 
 type Options = {
@@ -139,9 +139,9 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
   }).filter((step): step is string => Boolean(step))
   const parentDraft = tasks.every(task => task.intent === 'parent_message')
   if (parentDraft) {
-    const greeting = '您好，相关安排如下。'
+    const greeting = '您好，'
     const sentences = steps.map(step => {
-      for (const prefix of [greeting, '您好，', '您好！', '您好。']) {
+      for (const prefix of [greeting, '您好！', '您好。']) {
         if (step.startsWith(prefix)) return step.slice(prefix.length).trim()
       }
       return step
@@ -192,10 +192,30 @@ export function createAcademicAgent(options: Options): AgentAdapter {
     const deadline = performance.now() + (input.webSearch && options.webSearch ? 60_000 : 45_000)
     let stage = 'planning'
     let started = performance.now()
+    let timing: Record<string, number | null> = {}
+    function measure(client: ModelClient): ModelClient {
+      return { async generate(request, abort) {
+        const sent = performance.now()
+        const metrics = timing
+        metrics.inputChars = request.input.length
+        metrics.firstPacketMs = null
+        metrics.structuredMs = null
+        const output = await client.generate({
+          ...request,
+          onFirstPacket() {
+            metrics.firstPacketMs ??= Math.round(performance.now() - sent)
+          },
+        }, abort)
+        metrics.structuredMs = Math.round(performance.now() - sent)
+        return output
+      } }
+    }
     function record(code: string, details: Record<string, unknown> = {}) {
-      options.diagnose?.('output', { runId: input.runId, stage, code, elapsedMs: Math.round(performance.now() - started), ...details })
+      options.diagnose?.('output', { runId: input.runId, stage, code, elapsedMs: Math.round(performance.now() - started),
+        remainingMs: Math.max(0, Math.floor(deadline - performance.now())), ...timing, ...details })
     }
     function begin(next: string) {
+      timing = {}
       stage = next
       started = performance.now()
     }
@@ -203,7 +223,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
     const generate: ModelClient['generate'] = async (request, abort) => {
       abort.throwIfAborted()
       try {
-        return await model.generate(request, abort)
+        return await measure(model).generate(request, abort)
       } catch {
         abort.throwIfAborted()
         throw new RequestError(502, 'INVALID_AGENT_RESULT', '回复格式暂时无法校验，请重试。')
@@ -269,12 +289,28 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           })),
         }))
         onPhase?.('composing')
-        begin('compose')
-        const output = await generate({ instructions: composing, schema: claimSchema,
-          reasoningEffort: 'medium', input: JSON.stringify({ ...context, tasks, facts, webSources, guides }) }, signal)
-        record('ok')
-        begin('readReferences')
-        const draft = readReferences(output, tasks, observed)
+        const draftInput = JSON.stringify({ ...context, tasks, facts, webSources, guides })
+        const constraints = compositionRules(tasks)
+        const compose = async (feedback?: string) => {
+          begin(feedback ? 'composeRetry' : 'compose')
+          const instructions = feedback
+            ? constraints + '\n上次字段错误：' + feedback + '。只按原 tasks、facts 和字段约束重新生成，不得改变意图或新增事实。'
+            : constraints
+          const output = await generate({ instructions, schema: claimSchema(tasks),
+            reasoningEffort: 'medium', input: draftInput }, signal)
+          record('ok')
+          begin('readReferences')
+          return readReferences(output, tasks, observed)
+        }
+        const draft = await compose().catch(error => {
+          const repairable = ['Invalid audience', 'Missing parent text', 'Invalid structure']
+          if (!(error instanceof Error) || !repairable.includes(error.message)) throw error
+          // Reserve a full verification window plus time for correction and source checks.
+          if (deadline - performance.now() < verifierTimeoutMs(options.verifierTimeoutMs) + 3000) throw error
+          record(error.message)
+          const field = error.message === 'Invalid structure' ? 'claims 的 JSON 字段' : 'claims[].parentText'
+          return compose(field + ' ' + error.message)
+        })
         claims = draft.claims
         record('ok', { coverage: tasks.map(task => claims.filter(claim => claim.taskId === task.id && claim.referenceIds.length).length) })
         begin('render')
@@ -325,7 +361,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       }
       const timeout = verifierTimeoutMs(options.verifierTimeoutMs)
       begin('verify')
-      let verdict = await verify(verifier, review, signal, timeout)
+      let verdict = await verify(verifier, review, signal, timeout, false, measure)
       record(verdict.code, { issues: verdict.issues })
       if (verdict.code === 'timeout') {
         // Leave time for the final source check and publication.
@@ -335,7 +371,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           return fallback()
         }
         begin('verifyRetry')
-        verdict = await verify(verifier, review, signal, Math.min(timeout, remaining), true)
+        verdict = await verify(verifier, review, signal, Math.min(timeout, remaining), true, measure)
         record(verdict.code, { issues: verdict.issues })
       }
       signal.throwIfAborted()
