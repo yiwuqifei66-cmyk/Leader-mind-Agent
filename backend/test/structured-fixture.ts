@@ -22,7 +22,7 @@ export function fixtureModel(intent: Task['intent'] = 'reference', query?: strin
     if (input.candidate) return pass
     if (!input.tasks) return { tasks: [plan(query ?? input.question, intent)] }
     const hit = select(input.facts)
-    return { clarification: null, claims: hit ? [{ taskId: 'a', text: hit.text, referenceIds: [hit.referenceId] }] : [] }
+    return { clarification: null, claims: hit ? [{ taskId: 'a', text: hit.text, parentText: intent === 'parent_message' ? hit.text : null, referenceIds: [hit.referenceId] }] : [] }
   } }
 }
 
@@ -38,12 +38,12 @@ export async function exercise(options: Partial<Options> = {}, text = receipt.te
     model: { async generate(request) {
       calls.push(JSON.parse(request.input))
       request.onThinking?.('秘密')
-      return calls.length === 1 ? { tasks: [task] } : { claims: [{ taskId: task.id, text, referenceIds: ids }] }
+      return calls.length === 1 ? { tasks: [task] } : { claims: [{ taskId: task.id, text, ...(task.intent === 'parent_message' && { parentText: text }), referenceIds: ids }] }
     } },
     ...options,
-    verifier: Object.hasOwn(options, 'verifier') && !options.verifier ? undefined : async (review, abort) => {
+    verifier: Object.hasOwn(options, 'verifier') && !options.verifier ? undefined : async (review, abort, compact) => {
       reviews.push(review)
-      return options.verifier ? options.verifier(review, abort) : pass
+      return options.verifier ? options.verifier(review, abort, compact) : pass
     },
   })
   const result = await agent.generate({ runId: 'run', question: task.query, history: [] },

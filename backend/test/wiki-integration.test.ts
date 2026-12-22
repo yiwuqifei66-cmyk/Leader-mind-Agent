@@ -251,7 +251,7 @@ test('published links guide the model, citations bind to original reviewed passa
     if (data.candidate) return pass
     if (!data.tasks) return { tasks: [plan('课程报价', 'parent_message')] }
     seen = data
-    return { claims: [{ taskId: 'a', text: seen.facts[0].text, referenceIds: [seen.facts[0].id] }] }
+    return { claims: [{ taskId: 'a', text: seen.facts[0].text, parentText: seen.facts[0].text, referenceIds: [seen.facts[0].id] }] }
   } })
   knowledge.importMarkdown(quote())
   const wiki = new WikiStore(db)

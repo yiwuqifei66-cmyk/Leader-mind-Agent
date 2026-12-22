@@ -200,11 +200,21 @@ export function wikiContext(wiki: WikiStore, knowledge: KnowledgeStore, context:
 
   if (!scored.length) return emptyWikiContext()
 
-  scored.sort((a, b) =>
-    (b.tier - a.tier)
-    || (b.priority - a.priority)
-    || (b.specificity - a.specificity),
-  )
+  const byRelevance = (a: typeof scored[number], b: typeof scored[number]) =>
+    (b.tier - a.tier) || (b.priority - a.priority) || (b.specificity - a.specificity)
+  scored.sort(byRelevance)
+
+  // Preserve a leading structured scenario and ambiguous ties. For ordinary guides,
+  // prefer a focused title to scattered body matches in a long overview.
+  const first = scored[0]!
+  if (!isStructuredScenarioId(first.page.id) && (!scored[1] || byRelevance(first, scored[1]) !== 0)) {
+    for (const candidate of scored) {
+      if (isStructuredScenarioId(candidate.page.id)) continue
+      const matches = tokenize(candidate.page.title).filter(term => queryTokens.has(term)).length
+      if (matches >= 2) candidate.tier += queryTokens.size + matches
+    }
+    scored.sort(byRelevance)
+  }
 
   let best: {
     page: WikiPage & { version: number }

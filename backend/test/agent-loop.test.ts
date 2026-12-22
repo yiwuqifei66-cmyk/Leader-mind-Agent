@@ -37,7 +37,9 @@ for (const [env, override, deadline] of [
     else process.env.AGENT_VERIFIER_TIMEOUT_MS = env
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const ready = Promise.withResolvers<AbortSignal>()
-    const pending = exercise({ verifierTimeoutMs: override, verifier: async (_, signal) => {
+    const retry = Promise.withResolvers<AbortSignal>()
+    const pending = exercise({ verifierTimeoutMs: override, verifier: async (_, signal, compact) => {
+      if (compact) retry.resolve(signal)
       ready.resolve(signal)
       return new Promise(() => {})
     } })
@@ -45,6 +47,9 @@ for (const [env, override, deadline] of [
     t.mock.timers.tick(deadline - 1)
     assert.equal(signal.aborted, false)
     t.mock.timers.tick(1)
+    const second = await retry.promise
+    t.mock.timers.tick(deadline)
+    assert.equal(second.aborted, true)
     const { result, stream, thinking } = await pending
     assert.equal(signal.aborted, true)
     assert.equal(result.kind, 'needs_verification')
@@ -176,7 +181,8 @@ for (const intent of ['method', 'checklist', 'trial_rule', 'parent_message', 'fi
         if (!data.tasks) return { tasks: [{ ...plan('公司发票', intent), missing: ['校区', '请提供制度'] }] }
         events.push('compose')
         assert.deepEqual(data.tasks[0].missing, [])
-        return { claims: [{ taskId: 'a', text: receipt.text, referenceIds: [data.facts[0].id] }] }
+        const parentText = intent === 'parent_message' ? receipt.text : null
+        return { claims: [{ taskId: 'a', parentText, text: receipt.text, referenceIds: [data.facts[0].id] }] }
       } },
     })
     assert.deepEqual(events, ['search', 'compose'])

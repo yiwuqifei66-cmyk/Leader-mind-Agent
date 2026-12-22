@@ -832,3 +832,29 @@ test('scope edits, newline heading injection, and draft related-page links are b
   assert.equal(scopeTamper.statusCode, 400)
   assert.equal(scopeTamper.json().error.code, 'INVALID_SCENARIO_SCOPE')
 })
+
+for (const [topicQuestion, title, competingTitle, body] of [
+  ['家长担心报名后中途换老师，怎么安抚和回复？', '师资质疑与试听后换老师', '注册资本与资金安全', '家长担心报名后，怎么安抚和回复？'],
+  ['线下试听安排流程', '线下试听安排', '试听后咨询话术速查', '线下咨询安排流程，试听安排流程。'],
+]) {
+  test('具体标题优先于正文散词：' + title, t => {
+    const db = openDatabase(':memory:')
+    t.after(() => db.close())
+    const knowledge = new KnowledgeStore(db)
+    const wiki = new WikiStore(db)
+    for (const [id, heading, text] of [
+      ['specific', title, '请先核对当期排班和实际可用时段。'],
+      ['general', competingTitle, body],
+    ] as const) {
+      knowledge.importMarkdown(policyDoc({ id, title: heading, section: '办理', text }))
+      const draft = wiki.propose({
+        id: 'edu-review-' + id, title: heading, kind: 'policy', body: text,
+        aliases: [], links: [], sources: [{ documentId: id, version: '1', passageId: 'p1' }],
+      }, 'reviewer')
+      wiki.approve(draft.id, draft.revision, 'reviewer')
+    }
+    const context = wikiContext(wiki, knowledge, { question: topicQuestion, topicQuestion })
+    assert.equal(context.guides[0]?.title, title)
+    assert.equal(context.passages[0]?.documentId, 'specific')
+  })
+}

@@ -118,6 +118,7 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
   const ids = [...new Set(claims.flatMap(claim => claim.referenceIds))]
   const cited = ids.map(id => observed.get(id)!)
   const notices = noticesForReferences(cited, ids)
+  const internal: string[] = []
   const steps = claims.map(claim => {
     const task = tasks.find(item => item.id === claim.taskId)!
     const hits = claim.referenceIds.map(id => observed.get(id)!)
@@ -129,18 +130,33 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
     if (task.intent !== 'method' && (hits.length !== 1 || !hits[0]!.text.includes(claim.text))) throw Error('Expected exact quote')
     switch (task.intent) {
       case 'checklist': return '□ ' + claim.text
-      case 'parent_message': return '您好，相关安排如下。' + claim.text
+      case 'parent_message':
+        if (!claim.parentText) internal.push(claim.text)
+        return claim.parentText?.trim()
       case 'reference': return '待核参考原文：' + claim.text
       default: return claim.text
     }
-  })
+  }).filter((step): step is string => Boolean(step))
+  const parentDraft = tasks.every(task => task.intent === 'parent_message')
+  if (parentDraft) {
+    const greeting = '您好，相关安排如下。'
+    const sentences = steps.map(step => {
+      for (const prefix of [greeting, '您好，', '您好！', '您好。']) {
+        if (step.startsWith(prefix)) return step.slice(prefix.length).trim()
+      }
+      return step
+    })
+    if (sentences.some(sentence => !sentence)) throw Error('Missing parent text')
+    steps.splice(0, steps.length, greeting + [...new Set(sentences)].join('\n'))
+  }
   if (intent === 'conversation' && tasks.length === 1 && !ids.length) {
     return { kind: 'conversation', conversationMode: 'general', title: '回复', steps, referenceIds: [] }
   }
-  const kind = tasks.length === 1 && (intent === 'checklist' || intent === 'parent_message') ? intent : 'steps'
+  const kind = parentDraft ? 'parent_message' : tasks.length === 1 && intent === 'checklist' ? intent : 'steps'
   const title = kind === 'checklist' ? '办理清单' : kind === 'parent_message' ? '家长沟通草稿'
     : notices.length ? '资料参考，办理前请核实' : '教务答复'
   return { kind: 'answered', title, conclusion: title, steps, referenceIds: ids,
+    ...(internal.length && { followUp: '内部核对：' + [...new Set(internal)].join('\n') }),
     excerpts: claims.flatMap(claim => claim.referenceIds.filter(id => observed.get(id)!.text.includes(claim.text))
       .map(referenceId => ({ referenceId, quote: claim.text }))),
     deliverable: { kind, text: steps.join('\n') }, notices }
@@ -173,6 +189,16 @@ export function createAcademicAgent(options: Options): AgentAdapter {
     signal.throwIfAborted()
     const { model, verifier, verifyReferences } = options
     if (!model || !verifier) return fallback()
+    const deadline = performance.now() + (input.webSearch && options.webSearch ? 60_000 : 45_000)
+    let stage = 'planning'
+    let started = performance.now()
+    function record(code: string, details: Record<string, unknown> = {}) {
+      options.diagnose?.('output', { runId: input.runId, stage, code, elapsedMs: Math.round(performance.now() - started), ...details })
+    }
+    function begin(next: string) {
+      stage = next
+      started = performance.now()
+    }
     let candidate: AgentResult
     const generate: ModelClient['generate'] = async (request, abort) => {
       abort.throwIfAborted()
@@ -196,15 +222,17 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       const tasks = readTasks(await generate({ instructions: planning, input: JSON.stringify(context),
         reasoningEffort: 'medium', schema: planSchema }, signal)).map(task => ({ ...task, missing: [] }))
       signal.throwIfAborted()
-      options.diagnose?.('input', { tasks: tasks.length })
+      record('ok', { intents: tasks.map(task => task.intent), risks: tasks.map(task => task.commitmentRisk) })
       const hasRecord = tasks.some(task => task.intent === 'actual_record')
       const searchable = hasRecord
         ? tasks.filter(task => task.intent !== 'actual_record' && task.intent !== 'conversation')
         : tasks
       if (!searchable.length) return recordGuidance()
       onPhase?.('retrieving')
+      begin('retrieve')
       const evidence = await retrieve(options, input, searchable, signal)
       signal.throwIfAborted()
+      record('ok', { guides: evidence.wiki.flatMap(snapshot => snapshot.guides.map(guide => guide.id)) })
       if (tasks.some(task => task.commitmentRisk)) return commitmentGuidance()
       if (hasRecord) return recordGuidance()
 
@@ -241,33 +269,52 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           })),
         }))
         onPhase?.('composing')
-        const draft = readReferences(await generate({ instructions: composing, schema: claimSchema,
-          reasoningEffort: 'medium', input: JSON.stringify({ ...context, tasks, facts, webSources, guides }) }, signal), tasks, observed)
+        begin('compose')
+        const output = await generate({ instructions: composing, schema: claimSchema,
+          reasoningEffort: 'medium', input: JSON.stringify({ ...context, tasks, facts, webSources, guides }) }, signal)
+        record('ok')
+        begin('readReferences')
+        const draft = readReferences(output, tasks, observed)
         claims = draft.claims
+        record('ok', { coverage: tasks.map(task => claims.filter(claim => claim.taskId === task.id && claim.referenceIds.length).length) })
+        begin('render')
         candidate = draft.clarification
           ? clarify(tasks, claims, observed, draft.clarification)
           : render(tasks, claims, observed)
+        record('ok')
         if (webSources?.length) {
           candidate.webSources = webSources
           candidate.notices = [...(candidate.notices ?? []), webReferenceNotice]
         }
         if (selectedFile) candidate.files = [selectedFile]
       }
-      if ([candidate.title, ...candidate.steps, candidate.deliverable?.text ?? ''].join('').length > 32000) return fallback()
+      begin('validateResult')
+      if ([candidate.title, ...candidate.steps, candidate.followUp, candidate.deliverable?.text].join('').length > 32000) throw Error('Oversize')
       validateResult(candidate)
+      record('ok')
+      begin('validateNoticeIsolation')
       validateNoticeIsolation(candidate, claims)
+      record('ok')
       signal.throwIfAborted()
       onPhase?.('verifying_citations')
       const hits = candidate.referenceIds.map(id => observed.get(id)!)
-      const current = async () => {
+      const current = async (phase: string) => {
+        begin(phase)
         signal.throwIfAborted()
-        if (hits.length && (!verifyReferences || !await verifyReferences(input.runId, candidate.referenceIds, signal, hits))) return false
-        for (const snapshot of wiki) {
-          if (!await snapshot.isCurrent()) return false
+        if (hits.length && (!verifyReferences || !await verifyReferences(input.runId, candidate.referenceIds, signal, hits))) {
+          record('stale_reference', { current: false })
+          return false
         }
+        for (const snapshot of wiki) {
+          if (!await snapshot.isCurrent()) {
+            record('stale_wiki', { current: false })
+            return false
+          }
+        }
+        record('ok', { current: true })
         return true
       }
-      if (!await current()) return fallback()
+      if (!await current('currentBefore')) return fallback()
       const facts = [...observed.values()].map(({ referenceId: id, text, scope, status }) => ({
         id, text, scope: scope ?? {}, status,
       }))
@@ -276,13 +323,34 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         candidate: { ...candidate, claims },
         facts,
       }
-      const passed = await verify(verifier, review, signal,
-        verifierTimeoutMs(options.verifierTimeoutMs)).catch(() => false)
+      const timeout = verifierTimeoutMs(options.verifierTimeoutMs)
+      begin('verify')
+      let verdict = await verify(verifier, review, signal, timeout)
+      record(verdict.code, { issues: verdict.issues })
+      if (verdict.code === 'timeout') {
+        // Leave time for the final source check and publication.
+        const remaining = Math.floor(deadline - performance.now()) - 1000
+        if (remaining < 1000) {
+          record('budget_exhausted')
+          return fallback()
+        }
+        begin('verifyRetry')
+        verdict = await verify(verifier, review, signal, Math.min(timeout, remaining), true)
+        record(verdict.code, { issues: verdict.issues })
+      }
       signal.throwIfAborted()
-      if (passed === 'commitmentRisk') return commitmentGuidance()
-      if (!passed || !await current()) return fallback()
+      if (verdict.code === 'commitmentRisk') return commitmentGuidance()
+      if (verdict.code !== 'pass' || !await current('currentAfter')) return fallback()
     } catch (error) {
+      const failures = ['Invalid structure', 'Invalid claims', 'Invalid citation', 'Missing claim', 'Missing parent text',
+        'Invalid audience', 'Invalid clarification', 'Unsupported clarification', 'Missing source', 'Untrusted policy',
+        'Expected exact quote', 'Oversize', 'Reserved notice', 'Invalid verdict', 'Invalid agent result', 'Invalid structured answer']
+      const reason = signal.reason
+      const abortCode = reason?.name === 'TimeoutError' || reason?.code === 'AGENT_TIMEOUT' ? 'run_timeout' : 'cancelled'
+      const code = error instanceof Error && failures.includes(error.message) ? error.message : 'exception'
+      record(signal.aborted ? abortCode : code)
       signal.throwIfAborted()
+      if (stage === 'verify' || stage === 'verifyRetry' || stage === 'currentBefore' || stage === 'currentAfter') return fallback()
       if (error instanceof RequestError &&
         ['INVALID_AGENT_RESULT', 'ATTACHMENT_UNREADABLE', 'MODEL_IMAGE_UNSUPPORTED'].includes(error.code)) throw error
       return fallback()
