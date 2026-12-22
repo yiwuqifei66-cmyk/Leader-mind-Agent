@@ -1,4 +1,5 @@
-﻿import { RequestError, validateResult, type AgentAdapter, type AgentInput, type AgentResult, type DownloadableFile } from '../contracts.js'
+﻿import { ModelConnectionError, ModelOutputError } from './model-client.js'
+import { RequestError, validateResult, type AgentAdapter, type AgentInput, type AgentResult, type DownloadableFile } from '../contracts.js'
 import { isUsableKnowledgePassage } from '../knowledge.js'
 import type { WikiContext } from '../wiki-query.js'
 import { normalizeWebSearchHits, type WebSearchProvider } from '../web-search.js'
@@ -192,7 +193,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
     const deadline = performance.now() + (input.webSearch && options.webSearch ? 60_000 : 45_000)
     let stage = 'planning'
     let started = performance.now()
-    let timing: Record<string, number | null> = {}
+    let timing: Record<string, number | string | null> = {}
     function measure(client: ModelClient): ModelClient {
       return { async generate(request, abort) {
         const sent = performance.now()
@@ -200,12 +201,26 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         metrics.inputChars = request.input.length
         metrics.firstPacketMs = null
         metrics.structuredMs = null
+        metrics.firstContentMs = null
+        metrics.lastProgressMs = null
+        metrics.httpStatus = null
         const output = await client.generate({
           ...request,
+          onResponse(status) { metrics.httpStatus = status },
+          onProgress() {
+            metrics.lastProgressMs = Math.round(performance.now() - sent)
+            metrics.firstContentMs ??= metrics.lastProgressMs
+          },
           onFirstPacket() {
             metrics.firstPacketMs ??= Math.round(performance.now() - sent)
           },
-        }, abort)
+        }, abort).catch(error => {
+          metrics.errorKind = abort.aborted ? (abort.reason?.name === 'TimeoutError' || abort.reason?.code === 'AGENT_TIMEOUT' ? 'timeout' : 'aborted')
+            : error instanceof ModelConnectionError ? (metrics.firstPacketMs === null ? 'connection' : 'stream_error')
+            : error instanceof ModelOutputError ? 'invalid_output'
+            : Number(metrics.httpStatus) >= 400 ? 'http' : 'unknown'
+          throw error
+        })
         metrics.structuredMs = Math.round(performance.now() - sent)
         return output
       } }
@@ -222,11 +237,23 @@ export function createAcademicAgent(options: Options): AgentAdapter {
     let candidate: AgentResult
     const generate: ModelClient['generate'] = async (request, abort) => {
       abort.throwIfAborted()
-      try {
-        return await measure(model).generate(request, abort)
-      } catch {
-        abort.throwIfAborted()
-        throw new RequestError(502, 'INVALID_AGENT_RESULT', '回复格式暂时无法校验，请重试。')
+      const originalStage = stage
+      for (let attempt = 0; ; attempt++) {
+        const limit = AbortSignal.timeout(15_000)
+        const combined = AbortSignal.any([abort, limit])
+        try {
+          const result = await measure(model).generate(request, combined)
+          combined.throwIfAborted()
+          return result
+        } catch (error) {
+          abort.throwIfAborted()
+          const transient = limit.aborted || error instanceof ModelConnectionError
+          if (!transient || attempt || deadline - performance.now() < 18_000) {
+            throw new RequestError(502, 'INVALID_AGENT_RESULT', '回复格式暂时无法校验，请重试。')
+          }
+          record(limit.aborted ? 'timeout' : 'connection')
+          begin(originalStage + 'TransportRetry')
+        }
       }
     }
     try {
@@ -250,10 +277,17 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       if (!searchable.length) return recordGuidance()
       onPhase?.('retrieving')
       begin('retrieve')
-      const evidence = await retrieve(options, input, searchable, signal)
+      const commitmentRisk = tasks.some(task => task.commitmentRisk)
+      const evidence = await retrieve(options, input, searchable, signal).catch(error => {
+        signal.throwIfAborted()
+        if (!commitmentRisk) throw error
+        record('retrieval_failed')
+        return null
+      })
       signal.throwIfAborted()
+      if (!evidence) return commitmentGuidance()
       record('ok', { guides: evidence.wiki.flatMap(snapshot => snapshot.guides.map(guide => guide.id)) })
-      if (tasks.some(task => task.commitmentRisk)) return commitmentGuidance()
+      if (commitmentRisk) return commitmentGuidance()
       if (hasRecord) return recordGuidance()
 
       let claims: Claim[] = []

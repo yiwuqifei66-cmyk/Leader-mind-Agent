@@ -3,6 +3,8 @@ export type ModelRequest = {
   input: string
   schema: Record<string, unknown>
   reasoningEffort?: 'none' | 'low' | 'medium'
+  onResponse?: (status: number) => void
+  onProgress?: () => void
   onFirstPacket?: () => void
   onThinking?: (delta: string) => void
   image?: { mediaType: string; bytes: Uint8Array }
@@ -13,6 +15,7 @@ export interface ModelClient {
   generate(request: ModelRequest, signal: AbortSignal): Promise<unknown>
 }
 
+export class ModelConnectionError extends Error {}
 export class ModelOutputError extends Error {}
 
 type ChatCompletionsConfig = {

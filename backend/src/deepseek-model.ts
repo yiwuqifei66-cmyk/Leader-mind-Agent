@@ -1,4 +1,4 @@
-import { trackFirstPacket, ModelOutputError, type ModelClient, type ModelRequest } from './agent/model-client.js'
+import { ModelConnectionError, trackFirstPacket, ModelOutputError, type ModelClient, type ModelRequest } from './agent/model-client.js'
 
 export const deepSeekModelIds = ['deepseek-flash', 'deepseek-v4-pro'] as const
 type DeepSeekModelId = typeof deepSeekModelIds[number]
@@ -56,22 +56,28 @@ async function outputEvents(response: Response, request: ModelRequest, signal: A
     const payload = data.join('\n')
     eventType = ''
     data = []
-    if (!payload || payload === '[DONE]') return
+    if (!payload) return
+    if (payload === '[DONE]') throw new Error()
     signal.throwIfAborted()
     const event = object(JSON.parse(payload))
     if (!event) throw new Error()
     switch (event.type ?? name) {
       case 'response.reasoning_text.delta':
       case 'response.reasoning_summary_text.delta':
-        if (typeof event.delta === 'string' && event.delta) request.onThinking?.(event.delta)
+        if (typeof event.delta === 'string' && event.delta) {
+          request.onProgress?.()
+          request.onThinking?.(event.delta)
+        }
         break
       case 'response.output_text.delta':
         if (typeof event.delta !== 'string') throw new Error()
+        if (event.delta) request.onProgress?.()
         output.push(event.delta)
         break
       case 'response.completed': {
         const result = object(event.response)
         if (result?.status !== 'completed' || !Array.isArray(result.output)) throw new Error()
+        request.onProgress?.()
         completedOutput = result.output
         break
       }
@@ -89,7 +95,10 @@ async function outputEvents(response: Response, request: ModelRequest, signal: A
     if (!reader) throw new Error()
     let firstPacket = request.onFirstPacket
     while (!completedOutput) {
-      const { value, done } = await reader.read()
+      const { value, done } = await reader.read().catch(() => {
+        signal.throwIfAborted()
+        throw new ModelConnectionError('DeepSeek 响应流中断。')
+      })
       signal.throwIfAborted()
       if (value?.length && firstPacket) {
         firstPacket()
@@ -114,8 +123,9 @@ async function outputEvents(response: Response, request: ModelRequest, signal: A
     signal.throwIfAborted()
     if (!completedOutput) throw new Error()
     return output.length ? JSON.parse(output.join('')) as unknown : decodeCompletedOutput(completedOutput)
-  } catch {
+  } catch (error) {
     signal.throwIfAborted()
+    if (error instanceof ModelConnectionError) throw error
     throw new ModelOutputError('DeepSeek 未返回完整有效的结构化内容。')
   } finally {
     signal.removeEventListener('abort', cancel)
@@ -154,8 +164,9 @@ export function createDeepSeekModel(model: DeepSeekModelId, apiKey: string, fetc
         })
       } catch {
         signal.throwIfAborted()
-        throw new Error('无法连接 DeepSeek。')
+        throw new ModelConnectionError('无法连接 DeepSeek。')
       }
+      request.onResponse?.(response.status)
       if (!response.ok || response.redirected) {
         await response.body?.cancel().catch(() => undefined)
         signal.throwIfAborted()
@@ -163,7 +174,10 @@ export function createDeepSeekModel(model: DeepSeekModelId, apiKey: string, fetc
       }
       const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
       return contentType.includes('application/json') && !contentType.includes('text/event-stream')
-        ? outputJson(trackFirstPacket(response, request), signal) : outputEvents(response, request, signal)
+        ? outputJson(trackFirstPacket(response, request), signal).then(value => {
+          request.onProgress?.()
+          return value
+        }) : outputEvents(response, request, signal)
     },
   }
 }

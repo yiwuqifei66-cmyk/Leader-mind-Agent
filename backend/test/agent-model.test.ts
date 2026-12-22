@@ -242,3 +242,30 @@ test('DeepSeek cancels a waiting SSE reader and preserves the abort reason', asy
   await cancelled.promise
   assert.equal(body.locked, false)
 })
+
+test('heartbeat and partial streams abort without accepting output or retaining the reader', async () => {
+  for (const partial of [false, true]) {
+    const controller = new AbortController()
+    const events: (number | string)[] = []
+    const body = new ReadableStream({
+      start(stream) {
+        const delta = partial ? responseEvent('response.output_text.delta', { delta: '{}' }) : ''
+        stream.enqueue(new TextEncoder().encode(': heartbeat\n\n' + delta))
+      },
+      cancel() { events.push('cancel') },
+    })
+    const model = createDeepSeekModel('deepseek-flash', apiKey, async () => new Response(body))
+    const result = model.generate({
+      ...request,
+      onResponse(status) { events.push(status) },
+      onFirstPacket() {
+        events.push('packet')
+        setImmediate(() => controller.abort())
+      },
+      onProgress() { events.push('content') },
+    }, controller.signal)
+    await assert.rejects(result, error => error === controller.signal.reason)
+    assert.deepEqual(events, [200, 'packet', ...(partial ? ['content'] : []), 'cancel'])
+    assert.equal(body.locked, false)
+  }
+})

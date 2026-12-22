@@ -12,6 +12,7 @@ async function replay(tasks: ReturnType<typeof plan>[], id: string, source: stri
   verdict = pass as { pass: boolean; issues: { field: string; reason: string }[] }, initial?: Claim[]) {
   const events: Record<string, unknown>[] = []
   const drafts: { tasks: unknown; facts: unknown }[] = []
+  const efforts: (string | undefined)[] = []
   const inputs: string[] = []
   const instructions: string[] = []
   let checks = 0
@@ -31,10 +32,11 @@ async function replay(tasks: ReturnType<typeof plan>[], id: string, source: stri
       request.onFirstPacket?.()
       instructions.push(request.instructions)
       inputs.push(request.input)
+      efforts.push(request.reasoningEffort)
       return verdict
     } }),
   }, '', tasks[0])
-  return { ...run, drafts, inputs, events, instructions, checks }
+  return { ...run, drafts, inputs, events, instructions, checks, efforts }
 }
 
 function row(id: string, text: string, parentText: string | null, taskId = 'a') {
@@ -52,6 +54,10 @@ test('Q3 Q5 Q7 final parent draft includes the risk response and exact source', 
     assert.equal(run.result.deliverable?.text, '您好，' + text)
     assert.deepEqual(run.result.referenceIds, [id])
     assert.ok(run.instructions[0]?.includes('首要安全动作'))
+    assert.ok(run.instructions[0]?.includes('请和我一起核对协议和付款页显示的公司全称'))
+    assert.ok(run.instructions.at(-1)?.includes('原问已明确遇到风控提示时须先停付'))
+    assert.ok(run.instructions.at(-1)?.includes('仍拒绝明示或暗示的保证'))
+    assert.ok(run.instructions.at(-1)?.includes('保证处理成功或超出权限仍拒绝'))
   }
 })
 
@@ -82,6 +88,8 @@ test('Q4 review checks subquestions even within one task and rejects unsupported
     const run = await replay([task], 'p5', text, [row('p5', text, '我会核对许可。' + answer)], answer === audit ? pass : deny)
     assert.ok(run.instructions.at(-1)?.includes('遗漏核心子问题'))
     assert.ok(run.instructions[0]?.includes(audit))
+    assert.ok(run.instructions[0]?.includes('请负责人按所在地和课程性质核对许可要求及可出示材料'))
+    assert.ok(run.instructions[0]?.includes('能否分次须先由财务核实'))
     assert.equal(run.result.kind, answer === audit ? 'answered' : 'needs_verification')
     assert.equal(run.reviews.length, 1)
   }
@@ -108,7 +116,16 @@ test('Q8 method excludes the usage notice and diagnoses only the field', async (
 
 test('first review is compact and model timings contain no source text', async () => {
   const run = await replay([plan('如何办理')], 'p', trial, [row('p', trial, null)])
-  assert.deepEqual(JSON.parse(run.inputs[0]!), JSON.parse(JSON.stringify(compactReview(run.reviews[0]!))))
+  const { tasks, candidate, facts } = JSON.parse(run.inputs[0]!)
+  const restored = {
+    tasks, facts,
+    candidate: {
+      ...candidate, conclusion: { sameAs: 'title' }, notices: [],
+      deliverable: { ...candidate.deliverable, sameAs: 'steps joined by newline' },
+    },
+  }
+  assert.deepEqual(restored, JSON.parse(JSON.stringify(compactReview(run.reviews[0]!))))
+  assert.ok(run.inputs[0]!.length < JSON.stringify(restored).length)
   for (const stage of ['planning', 'compose', 'verify']) {
     const event = run.events.find(item => item.stage === stage)!
     for (const key of ['inputChars', 'firstPacketMs', 'structuredMs', 'remainingMs']) {
@@ -209,6 +226,8 @@ test('unverified amounts in questions and denials stay subject to review', async
       [row('p4', '@source', draft)], deny)
     assert.ok(run.instructions[0]!.includes('疑问、引语、否定句'))
     assert.ok(run.instructions[1]!.includes('任何句式复述未核金额'))
+    assert.ok(run.instructions[0]?.includes('您提到的金额目前不能确认'))
+    assert.ok(run.instructions.at(-1)?.includes('不得要求报数'))
     assert.equal(run.reviews[0]!.candidate.steps[0], '您好，' + draft)
     assert.deepEqual(run.stream, [])
   }
@@ -281,6 +300,8 @@ test('multiline method keeps the excluded source separate and preserves mixed-cl
     const fact = facts[index]
     assert.equal(fact.id, id)
     assert.equal(fact.before, leaked ? '' : prefix)
+    assert.equal(fact.text, source.slice(start, end))
+    assert.equal(fact.before + fact.text + fact.after, source)
     assert.equal(fact.step, claim.sameAsStep)
     assert.equal(candidate.steps[fact.step], selected)
     assert.equal(fact.before + candidate.steps[fact.step] + fact.after, source)
@@ -289,6 +310,8 @@ test('multiline method keeps the excluded source separate and preserves mixed-cl
     assert.deepEqual(candidate.referenceIds, [index])
     assert.deepEqual(candidate.excerpts, [{ referenceId: index, quoteFromClaimIndex: 0 }])
     assert.ok(run.instructions[1]!.includes('表单用途'))
+    assert.ok(run.instructions[1]!.includes('不能要求写入步骤'))
+    assert.ok(run.instructions[1]!.includes('具体条件或例外，漏掉仍须否决'))
     if (leaked) {
       assert.deepEqual(run.events.at(-1)?.issues, ['claims'])
       assert.deepEqual(run.stream, [])
@@ -311,4 +334,81 @@ test('parent paraphrase is distinct from the full internal quote in the verifier
   assert.equal(claim.parentText, reply)
   assert.deepEqual(candidate.steps, ['您好，' + reply])
   assert.equal(run.result.excerpts?.[0]?.quote, source)
+})
+
+test('shared p5 preserves both claim links, draft spans and independent denial', async () => {
+  const tasks = [plan('许可证和课程审核？', 'parent_message'), { ...plan('课程审核', 'parent_message'), id: 'b' }]
+  const id = 'team-edu-v1-objection-cards/p5'
+  const source = '核对签约主体、地区、课程、许可要求与可展示材料。'
+  const license = '理解您对资质的关心，请问您关注哪个地区、哪门课程？我们先核对签约主体和许可要求，办学许可证是否具备还需确认。'
+  const first = row(id, '@source', license)
+  const second = row(id, '@source', audit, 'b')
+  const run = await replay(tasks, id, source, [first, second])
+  assert.deepEqual(run.efforts, ['none'])
+  for (const task of JSON.parse(run.inputs[0]!).tasks) {
+    assert.deepEqual(task[7], { commitmentRisk: false })
+  }
+  assert.ok(run.instructions.at(-1)?.includes('可提供特定证明均须直接证据'))
+  const { candidate, facts } = JSON.parse(run.inputs[0]!)
+  assert.deepEqual(candidate.referenceIds, [0])
+  for (const i of [0, 1]) {
+    const claim = candidate.claims[i]
+    assert.equal(claim.taskId, tasks[i]!.id)
+    assert.deepEqual(claim.referenceIds, [claim.internalEvidenceIndex])
+    assert.equal(facts[claim.internalEvidenceIndex].id, id)
+    assert.equal(facts[claim.internalEvidenceIndex].text, source)
+    assert.deepEqual(candidate.excerpts[i], { referenceId: 0, quoteFromClaimIndex: i })
+  }
+  const { draftLine } = candidate.claims[0].parentText
+  assert.equal(draftLine, 0)
+  assert.equal(candidate.steps[0].split('\n')[draftLine], '您好，' + license)
+  assert.equal(run.result.kind, 'answered')
+  for (const rows of [[first], [first, { ...second, referenceIds: ['wrong'] }]]) {
+    const invalid = await replay(tasks, id, source, rows)
+    assert.equal(invalid.reviews.length, 0)
+    assert.deepEqual(invalid.stream, [])
+  }
+  const denied = await replay(tasks, id, source, [first, { ...second, parentText: '教育局已经审核。' }], deny)
+  assert.equal(denied.result.kind, 'needs_verification')
+  assert.deepEqual(denied.stream, [])
+})
+
+test('planning retries a connection failure once and records only controlled diagnostics', async () => {
+  const { ModelConnectionError } = await import('../src/agent/model-client.js')
+  const events: Record<string, unknown>[] = []
+  let calls = 0
+  const run = await exercise({
+    diagnose: (_, event) => events.push(event),
+    model: { async generate(request) {
+      calls++
+      if (calls === 1) {
+        request.onResponse?.(200)
+        request.onFirstPacket?.()
+        throw new ModelConnectionError('private')
+      }
+      if (calls === 2) return { tasks: [plan('公司发票')] }
+      return { claims: [row(receipt.referenceId, receipt.text, null)] }
+    } },
+  })
+  assert.equal(run.reviews.length, 1)
+  assert.equal(events[0]!.httpStatus, 200)
+  assert.equal(events[0]!.firstContentMs, null)
+  assert.equal(events[0]!.errorKind, 'stream_error')
+  assert.equal(events[1]!.stage, 'planningTransportRetry')
+  assert.ok(!JSON.stringify(events).includes('private'))
+  calls = 0
+  await assert.rejects(exercise({ model: { async generate() {
+    calls++
+    throw new ModelConnectionError('private')
+  } } }))
+  assert.equal(calls, 2)
+})
+
+test('retrieval failure cannot erase an identified commitment risk', async () => {
+  const task = { ...plan('保证免费', 'parent_message'), commitmentRisk: true }
+  const run = await exercise({ search() { throw new Error('offline') } }, '', task)
+  assert.equal(run.result.kind, 'needs_verification')
+  assert.ok(run.result.conclusion?.includes('暂不能向家长作出保证'))
+  assert.deepEqual(run.result.referenceIds, [])
+  assert.equal(run.calls.length, 1)
 })
