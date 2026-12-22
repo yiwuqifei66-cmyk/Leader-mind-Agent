@@ -265,3 +265,50 @@ test('parent review distinguishes answer status from draft type and still reject
     if (!allowed) assert.deepEqual(run.stream, [])
   }
 })
+
+test('multiline method keeps the excluded source separate and preserves mixed-clause violations', async () => {
+  const id = 'edu-verified-trial/p1'
+  const prefix = '仅供执行本流程的教务人员核对，'
+  const body = ['个案以适用校区的现行规定和已签协议为准。', '发送申请表，回传后供资格审核与备课使用。', trial].join('\n')
+  const source = prefix + body + '\n另查对应记录。'
+  for (const leaked of [false, true]) {
+    const selected = leaked ? prefix + body : body
+    const verdict = leaked ? { pass: false, issues: [{ field: 'candidate.claims', reason: 'private' }] } : pass
+    const run = await replay([plan('线下试听流程')], id, source, [row(id, selected, null)], verdict)
+    const { facts, candidate } = JSON.parse(run.inputs[0]!)
+    const claim = candidate.claims[0]
+    const [index, start, end] = claim.textSpan
+    const fact = facts[index]
+    assert.equal(fact.id, id)
+    assert.equal(fact.before, leaked ? '' : prefix)
+    assert.equal(fact.step, claim.sameAsStep)
+    assert.equal(candidate.steps[fact.step], selected)
+    assert.equal(fact.before + candidate.steps[fact.step] + fact.after, source)
+    assert.equal(source.slice(start, end), selected)
+    assert.deepEqual(claim.referenceIds, [index])
+    assert.deepEqual(candidate.referenceIds, [index])
+    assert.deepEqual(candidate.excerpts, [{ referenceId: index, quoteFromClaimIndex: 0 }])
+    assert.ok(run.instructions[1]!.includes('表单用途'))
+    if (leaked) {
+      assert.deepEqual(run.events.at(-1)?.issues, ['claims'])
+      assert.deepEqual(run.stream, [])
+    } else {
+      assert.equal(run.result.deliverable?.text, body)
+      assert.deepEqual(run.result.referenceIds, [id])
+    }
+  }
+})
+
+test('parent paraphrase is distinct from the full internal quote in the verifier request', async () => {
+  const id = 'team-edu-v1-objection-cards/p1'
+  const source = '核对记录来源，逐项核实评价。分清登记日期和团队经历。'
+  const reply = '请问是哪条记录？我会逐项核实评价，分开确认登记日期和团队经历。'
+  const run = await replay([plan('家长质疑差评与年限', 'parent_message')], id, source, [row(id, '@source', reply)])
+  const { candidate, facts } = JSON.parse(run.inputs[0]!)
+  const [claim] = candidate.claims
+  assert.equal(facts[claim.internalEvidenceIndex].text, source)
+  assert.equal(facts[claim.referenceIds[0]].id, id)
+  assert.equal(claim.parentText, reply)
+  assert.deepEqual(candidate.steps, ['您好，' + reply])
+  assert.equal(run.result.excerpts?.[0]?.quote, source)
+})
