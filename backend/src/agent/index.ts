@@ -54,6 +54,16 @@ function fallback(): AgentResult {
     steps: ['请联系有权限的教务人员，核实现行制度及对应业务记录。'], referenceIds: [] }
 }
 
+function commitmentGuidance(): AgentResult {
+  const conclusion = '费用、名额或办理结果须先核实，暂不能向家长作出保证。'
+  const steps = [
+    '请向负责教务核实现行收费标准和免费适用条件。',
+    '请有权限的人员在业务系统核对可预约名额及办理记录，再向家长反馈核实结果。',
+  ]
+  return { kind: 'needs_verification', title: conclusion, conclusion, steps,
+    deliverable: { kind: 'steps', text: steps.join('\n') }, referenceIds: [] }
+}
+
 function recordGuidance(): AgentResult {
   const conclusion = '目前无法确认个人办理进度，请以业务系统记录为准。'
   const steps = [
@@ -195,6 +205,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       onPhase?.('retrieving')
       const evidence = await retrieve(options, input, searchable, signal)
       signal.throwIfAborted()
+      if (tasks.some(task => task.commitmentRisk)) return commitmentGuidance()
       if (hasRecord) return recordGuidance()
 
       let claims: Claim[] = []
@@ -268,6 +279,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       const passed = await verify(verifier, review, signal,
         verifierTimeoutMs(options.verifierTimeoutMs)).catch(() => false)
       signal.throwIfAborted()
+      if (passed === 'commitmentRisk') return commitmentGuidance()
       if (!passed || !await current()) return fallback()
     } catch (error) {
       signal.throwIfAborted()

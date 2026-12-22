@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import pg from 'pg'
+import { plan, pass, reject } from './structured-fixture.js'
 import { createApp } from '../src/app.js'
 import { openDatabase } from '../src/database.js'
 import { WorkbenchStore } from '../src/workbench-store.js'
@@ -48,6 +49,14 @@ test('PG model selection is persisted, synthetic vision works and linked citatio
   const models = new ModelCatalog([{ id: 'fixture-vision', label: '合成图片测试', client: {
     supportsImage: true,
     async generate(request) {
+      const fields = request.schema.properties as Record<string, unknown>
+      if ('tasks' in fields) return { tasks: [plan('读取附件', 'attachment')] }
+      if ('pass' in fields) {
+        const { candidate } = JSON.parse(request.input)
+        return candidate.kind === 'attachment_read' && candidate.attachmentEvidence?.sourceText === '合成截图内容'
+          ? pass : reject
+      }
+      assert.ok('reviewStatus' in fields)
       assert.deepEqual(request.image?.bytes, png)
       imageCalls++
       return { text: '合成截图内容', description: '合成图片', campus: null, format: null, reviewStatus: null }

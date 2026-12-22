@@ -77,7 +77,13 @@ test('post-cutover recovery preserves newly committed messages, attachments, and
         id: answerId, kind: 'answered', title: '新增内容', steps: [], citations: [],
       })
       const quote = await wb.submit(owner, conversation.id, randomUUID(), '线上课多少钱，优惠从什么时候开始算？')
-      await evidence.answerQuote(owner, quote.runId, quote.sequence)
+      const match = await evidence.register(owner, quote.runId, key, { format: 'online' })
+      // publish completes the run and marks its references visible to preview in one transaction.
+      await evidence.publish(owner, quote.runId, quote.sequence, {
+        id: randomUUID(), kind: 'answered', title: match.title, steps: [match.text], citations: [],
+      }, [match.referenceId], match.text)
+      const originalPreview = await evidence.preview(owner, quote.runId, key)
+      assert.equal(originalPreview.text, match.text)
       const before = await wb.history(owner, conversation.id)
       const report = await copyPostgresRecovery(client, source, target)
       targetOwned = true
@@ -106,6 +112,8 @@ test('post-cutover recovery preserves newly committed messages, attachments, and
       await assert.rejects(independent.history(owner, removed.id))
       assert.deepEqual(await independent.history(owner, conversation.id), before)
       assert.deepEqual(Buffer.from((await independent.download(owner, submission.attachmentId!)).bytes), bytes)
+      const restoredEvidence = new PostgresEvidenceStore(pool, restored)
+      assert.deepEqual(await restoredEvidence.preview(owner, quote.runId, key), originalPreview)
       await assert.rejects(independent.download(other, submission.attachmentId!))
       writeFileSync(changes, '{"data":{"version":1},"sha256":"broken"}')
       await assert.rejects(restoreWorkbench(client, db, source, full, changes), /integrity/)

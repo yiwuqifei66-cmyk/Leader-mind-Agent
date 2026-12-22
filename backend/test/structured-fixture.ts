@@ -12,7 +12,7 @@ export const receipt: SearchMatch = {
 export const pass = { pass: true, issues: [] }
 export const reject = { pass: false, issues: [{ field: 'steps', reason: '缺少依据' }] }
 export function plan(query: string, intent: Task['intent'] = 'method') {
-  return { id: 'a', intent, scene: '教务', action: 'new', query, missing: [], scope: { campus: null, format: null } }
+  return { id: 'a', intent, scene: '教务', action: 'new', query, commitmentRisk: false, missing: [], scope: { campus: null, format: null } }
 }
 
 export function fixtureModel(intent: Task['intent'] = 'reference', query?: string,

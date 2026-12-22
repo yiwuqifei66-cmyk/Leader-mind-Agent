@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import pg from 'pg'
+import { ModelCatalog } from '../src/model-catalog.js'
+import { fixtureModel, pass, reject } from './structured-fixture.js'
 import { createApp } from '../src/app.js'
 import { AccountAuth, accountCookie } from '../src/account-auth.js'
 import { openDatabase } from '../src/database.js'
@@ -60,7 +62,21 @@ test('PG documents enforce account visibility, current versions, download owners
       const text = '私人记录 quartz 只供本人阅读，用于核对个人检索和下载权限。'
       const file = await personal.upload(owner, 'notes.md', Buffer.from(text))
       const failed = await personal.upload(owner, 'invalid.txt', Buffer.from([255]))
-      app = await createPostgresPilot(schema)
+      const queries = ['notes.md', 'test.pdf']
+      const models = new ModelCatalog([{ id: 'fixture-file', label: '文件测试', client: {
+        async generate(request, signal) {
+          const input = JSON.parse(request.input)
+          if (input.candidate) {
+            const [claim] = input.candidate.claims
+            const fact = input.facts.find((item: { id: string }) => item.id === claim?.referenceIds[0])
+            return fact && fact.text === claim.text && input.candidate.referenceIds[0] === fact.id ? pass : reject
+          }
+          const query = input.tasks ? input.tasks[0].query : queries.shift()
+          assert.ok(query)
+          return fixtureModel('file', query).generate(request, signal)
+        },
+      } }])
+      app = await createPostgresPilot(schema, { models })
       const get = (path: string, token = teacher.token) => app!.inject({
         method: 'GET', url: '/api/knowledge/' + path, cookies: { [accountCookie]: token },
       })

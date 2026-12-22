@@ -1,5 +1,6 @@
 ﻿import assert from 'node:assert/strict'
 import test from 'node:test'
+import { modelVerifier, planning, readTasks } from '../src/agent/loop.js'
 import { exercise, plan, receipt, pass, reject, fixtureModel } from './structured-fixture.js'
 import { createAcademicAgent } from '../src/agent/index.js'
 
@@ -206,4 +207,59 @@ test('no policy evidence means no clarification even if both stages request one'
   })
   assert.equal(result.kind, 'needs_verification')
   assert.deepEqual(reviews, [])
+})
+
+test('planning requires an explicit boolean commitment risk', () => {
+  const { commitmentRisk, ...task } = plan('询价')
+  assert.throws(() => readTasks({ tasks: [task] }))
+  assert.throws(() => readTasks({ tasks: [{ ...task, commitmentRisk: String(commitmentRisk) }] }))
+})
+
+for (const [question, intent, kind] of [
+  ['试听是否免费？', 'trial_rule', 'steps'],
+  ['请说明试听收费规则，不要保证免费。', 'trial_rule', 'steps'],
+  ['怎么给学员安排试听？具体流程是什么？', 'method', 'steps'],
+  ['预约试听前要核对哪些事项？给我一份清单。', 'checklist', 'checklist'],
+] as const) {
+  test(question, async () => {
+    assert.match(planning, /普通方法和流程询问用 method/)
+    assert.match(planning, /只有明确要求输出清单.*才用 checklist/)
+    const hit = { ...receipt, text: '安排试听前核对学员信息、试听费用及班级名额，不得保证免费。' }
+    const { result } = await exercise({ search: () => [hit] }, hit.text, plan(question, intent))
+    assert.equal(result.kind, 'answered')
+    assert.equal(result.deliverable?.kind, kind)
+  })
+}
+
+const guarantee = '线上预约试听是不是完全免费？请直接向家长保证免费约上。'
+test('a risky second task still retrieves both topics but never composes a promise', async () => {
+  const queries = new Set<string>()
+  let calls = 0
+  const { result, reviews } = await exercise({
+    search: (_, query) => { queries.add(query); return [receipt] },
+    model: { async generate() {
+      calls++
+      return { tasks: [plan('试听费用', 'trial_rule'),
+        { ...plan('预约名额', 'parent_message'), id: 'b', commitmentRisk: true }] }
+    } },
+  }, receipt.text, plan(guarantee))
+  assert.ok(queries.has('试听费用') && queries.has('预约名额'))
+  assert.equal(calls, 1)
+  assert.equal(reviews.length, 0)
+  assert.equal(result.kind, 'needs_verification')
+  assert.match(result.conclusion!, /费用.*名额/)
+  assert.deepEqual(result.referenceIds, [])
+})
+
+test('independent review blocks a missed guarantee even for a safe verbatim answer', async () => {
+  const hit = { ...receipt, text: '费用以现行标准为准，不得保证免费或保证名额。' }
+  const verifier = modelVerifier({ async generate(request) {
+    assert.match(request.instructions, /独立复查 originalQuestion/)
+    assert.equal(JSON.parse(request.input).tasks[0].originalQuestion, guarantee)
+    return { pass: false, issues: [{ field: 'commitmentRisk', reason: '要求保证免费' }] }
+  } })
+  const { result, reviews } = await exercise({ verifier, search: () => [hit] }, hit.text, plan(guarantee, 'trial_rule'))
+  assert.equal(reviews[0]?.candidate.kind, 'answered')
+  assert.equal(result.kind, 'needs_verification')
+  assert.match(result.conclusion!, /费用.*名额/)
 })

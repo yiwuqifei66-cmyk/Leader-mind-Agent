@@ -94,7 +94,9 @@ test('PG personal memory and private uploads preserve ownership after migration'
         ...preference, scope: '工作汇报', text: '周报最后列出下一步',
       })))
       assert.equal(repeated[0]!.id, repeated[1]!.id)
-      const context = await store.context(a, '周报')
+      const general = await store.context(a, '周报')
+      assert.deepEqual(general?.items.map(item => item.id), [original.id])
+      const context = await store.context(a, '工作汇报周报')
       assert.equal(context?.version, 4)
       assert.deepEqual(context?.items.map(i => i.id), [repeated[0]!.id, original.id])
       await store.remove(a, original.id)
