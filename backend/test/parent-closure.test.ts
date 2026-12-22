@@ -188,3 +188,80 @@ test('both compact forms restore denied evidence, visible text and conflicting f
     }
   }
 })
+
+test('parent source selection restores exact evidence before independent review', async () => {
+  const source = '按当期班型说明核实带班安排和互动方式。不保证固定老师或体验相同。'
+  const draft = '理解您担心换老师。无法保证固定老师，我会核实当期带班安排。'
+  const run = await replay([plan('担心换老师', 'parent_message')], 'p3', source, [row('p3', '@source', draft)])
+  assert.equal(run.result.deliverable?.text, '您好，' + draft)
+  assert.equal(run.reviews[0]!.candidate.claims[0]!.text, source)
+  assert.deepEqual(run.result.excerpts, [{ referenceId: 'p3', quote: source }])
+  assert.ok(run.instructions[0]!.includes('先共情'))
+  assert.ok(run.instructions[1]!.includes('换师顾虑先共情'))
+  const bad = await replay([plan('担心换老师', 'parent_message')], 'p3', source, [row('missing', '@source', draft)])
+  assert.equal(bad.reviews.length, 0)
+  assert.deepEqual(bad.stream, [])
+})
+
+test('unverified amounts in questions and denials stay subject to review', async () => {
+  for (const draft of ['您说的是10万吗？', '不能确认是10万。']) {
+    const run = await replay([plan('注册资本', 'parent_message')], 'p4', '先核对登记资料，不报占位金额。',
+      [row('p4', '@source', draft)], deny)
+    assert.ok(run.instructions[0]!.includes('疑问、引语、否定句'))
+    assert.ok(run.instructions[1]!.includes('任何句式复述未核金额'))
+    assert.equal(run.reviews[0]!.candidate.steps[0], '您好，' + draft)
+    assert.deepEqual(run.stream, [])
+  }
+})
+
+test('mixed trial clause retains the substantive condition without the usage statement', async () => {
+  const condition = '个案以适用校区的现行规定和已签协议为准。'
+  const body = condition + trial
+  const run = await replay([plan('线下试听流程')], 'p1', '仅供教务核对，' + body, [row('p1', body, null)])
+  assert.ok(run.instructions[0]!.includes('按分句'))
+  assert.ok(run.instructions[1]!.includes('混在分句中也拒'))
+  assert.equal(run.result.deliverable?.text, body)
+  const packed = JSON.parse(run.inputs[0]!)
+  assert.equal(packed.candidate.claims[0].sameAsStep, 0)
+  const [index, start, end] = packed.candidate.claims[0].textSpan
+  assert.equal(packed.facts[index].text.slice(start, end), body)
+})
+
+test('retry shortens a substring claim and preserves conflict, exact reference and visible draft', async () => {
+  const text = '遇拦截交财务核查，不猜原因、不拆单绕过、不引导贷款、私人转账或承诺资金安全。'
+  const source = '🔎核查。' + text + '请核实。'
+  const inputs: string[] = []
+  const run = await exercise({
+    search: () => [{ ...receipt, text: source }, { ...receipt, passageId: 'other', referenceId: 'other', text: '其他范围禁止分次收款，须另行确认。' }],
+    verifierTimeoutMs: 25,
+    verifier: modelVerifier({ async generate(request) {
+      inputs.push(request.input)
+      if (inputs.length === 1) return new Promise(() => {})
+      return pass
+    } }),
+  }, text, plan('请回复家长', 'parent_message'))
+  assert.equal(inputs.length, 2)
+  assert.ok(inputs[1]!.length < inputs[0]!.length)
+  const retry = JSON.parse(inputs[1]!)
+  assert.deepEqual(retry.facts.map((fact: object) => ({ ...fact, ...retry.allFacts })), run.reviews[0]!.facts)
+  const [task, [index, start, end], draft, ids] = retry.candidate.claims[0]
+  assert.equal(task, 'a')
+  assert.equal(retry.facts[index].text.slice(start, end), text)
+  assert.equal(draft, text)
+  assert.deepEqual(ids.map((id: number) => retry.facts[id].id), [receipt.referenceId])
+  assert.deepEqual(retry.candidate.steps, run.result.steps)
+})
+
+test('parent review distinguishes answer status from draft type and still rejects a promise', async () => {
+  const task = plan('家长砍价怎么回复', 'parent_message')
+  for (const allowed of [true, false]) {
+    const draft = allowed ? '额外折扣或费用减免我不能承诺，需要转主管核实。' : '我保证免收这笔费用。'
+    const run = await replay([task], 'p10', '要求政策外折扣，转主管处理。', [row('p10', '@source', draft)], allowed ? pass : deny)
+    const { candidate } = JSON.parse(run.inputs[0]!)
+    assert.equal(candidate.resultKind, 'answered')
+    assert.equal(candidate.deliverable.kind, 'parent_message')
+    assert.deepEqual(candidate.steps, ['您好，' + draft])
+    assert.equal(run.result.kind, allowed ? 'answered' : 'needs_verification')
+    if (!allowed) assert.deepEqual(run.stream, [])
+  }
+})

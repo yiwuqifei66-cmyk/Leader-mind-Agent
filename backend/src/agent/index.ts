@@ -297,7 +297,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
             ? constraints + '\n上次字段错误：' + feedback + '。只按原 tasks、facts 和字段约束重新生成，不得改变意图或新增事实。'
             : constraints
           const output = await generate({ instructions, schema: claimSchema(tasks),
-            reasoningEffort: 'medium', input: draftInput }, signal)
+            reasoningEffort: 'low', input: draftInput }, signal)
           record('ok')
           begin('readReferences')
           return readReferences(output, tasks, observed)
