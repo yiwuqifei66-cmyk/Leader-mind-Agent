@@ -4,8 +4,8 @@ import { RequestError } from './contracts.js'
 export type Registration = 'open' | 'invite' | 'closed'
 export function registrationMode(env: NodeJS.ProcessEnv = process.env): Registration {
   const mode = env.WORKBENCH_REGISTRATION?.trim()
-  if (mode === 'closed' || mode === 'invite') return mode
-  if (mode && mode !== 'open') throw new Error('Invalid WORKBENCH_REGISTRATION')
+  if (mode === 'closed' || mode === 'invite' || mode === 'open') return mode
+  if (mode) throw new Error('Invalid WORKBENCH_REGISTRATION')
   return env.NODE_ENV === 'production' || env.WORKBENCH_STORAGE === 'postgres-production' ? 'invite' : 'open'
 }
 

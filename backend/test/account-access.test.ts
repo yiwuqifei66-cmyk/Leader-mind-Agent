@@ -23,8 +23,9 @@ function invitations() {
   }
 }
 
-test('A01 production requires invitations, local registration stays open, closed overrides both', () => {
-  assert.equal(registrationMode({ NODE_ENV: 'production', WORKBENCH_REGISTRATION: 'open' }), 'invite')
+test('A01 production defaults to invitations, explicit open or closed overrides, local stays open', () => {
+  assert.equal(registrationMode({ NODE_ENV: 'production' }), 'invite')
+  assert.equal(registrationMode({ NODE_ENV: 'production', WORKBENCH_REGISTRATION: 'open' }), 'open')
   assert.equal(registrationMode({ WORKBENCH_STORAGE: 'postgres-production' }), 'invite')
   assert.equal(registrationMode({ NODE_ENV: 'production', WORKBENCH_REGISTRATION: 'closed' }), 'closed')
   assert.equal(registrationMode({}), 'open')
