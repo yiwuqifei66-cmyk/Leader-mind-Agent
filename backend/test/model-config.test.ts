@@ -123,7 +123,7 @@ test('file settings take effect at startup and PowerShell settings override them
   const fixture = modelConfigFixture(t)
   const calls: Array<{ path?: string; model: string; authorization?: string; fields: string[] }> = []
   const expectedCalls = (path: string, model: string, authorization?: string) =>
-    [['tasks'], ['claims'], ['pass', 'issues']].map((fields) => ({ path, model, authorization, fields }))
+    [['tasks'], ['clarification', 'claims'], ['pass', 'issues']].map((fields) => ({ path, model, authorization, fields }))
   const server = createServer(async (request, response) => {
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)

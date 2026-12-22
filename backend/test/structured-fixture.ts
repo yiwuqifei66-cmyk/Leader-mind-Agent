@@ -22,7 +22,7 @@ export function fixtureModel(intent: Task['intent'] = 'reference', query?: strin
     if (input.candidate) return pass
     if (!input.tasks) return { tasks: [plan(query ?? input.question, intent)] }
     const hit = select(input.facts)
-    return { claims: hit ? [{ taskId: 'a', text: hit.text, referenceIds: [hit.referenceId] }] : [] }
+    return { clarification: null, claims: hit ? [{ taskId: 'a', text: hit.text, referenceIds: [hit.referenceId] }] : [] }
   } }
 }
 

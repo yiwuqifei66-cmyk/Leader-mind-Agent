@@ -76,7 +76,7 @@ test('routes DeepSeek per message, keeps the selected model on retries, and neve
   const modelQuestion = '试听交接时要记录什么？'
   const composedTitle = '资料参考，办理前请核实'
   const calls: { modelId: string; fields: string[] }[] = []
-  const cycle = (modelId: string) => [['tasks'], ['claims'], ['pass', 'issues']].map(fields => ({ modelId, fields }))
+  const cycle = (modelId: string) => [['tasks'], ['clarification', 'claims'], ['pass', 'issues']].map(fields => ({ modelId, fields }))
   let failPro = false
   const models = new ModelCatalog(deepSeekModelIds.map((id) => ({
     id,

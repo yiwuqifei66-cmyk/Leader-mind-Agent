@@ -9,12 +9,14 @@ export function fitsKnownScope(context: SearchConditions, hit: SearchMatch) {
     && (!context.format || !format || format === 'any' || format === context.format)
 }
 
-export function applicable(context: SearchConditions, hit: SearchMatch) {
+export function applicable(context: SearchConditions, hit: SearchMatch, allowUnknownScope = false) {
   const { campus, format } = hit.scope ?? {}
-  return isUsableKnowledgePassage(hit.text) && hit.category === 'policy' && hit.visibility !== 'personal'
-    && hit.status === 'reviewed' && (campus?.kind === 'all' ||
-      (campus?.kind === 'specific' && !!context.campus && campus.names.includes(context.campus)))
-    && (format === 'any' || (!!context.format && format === context.format))
+  if (!campus || !format || !fitsKnownScope(context, hit)) return false
+  const campusMatches = campus.kind === 'all' || (campus.kind === 'specific' && campus.names.length > 0
+    && (!!context.campus || allowUnknownScope))
+  const formatMatches = format === 'any' || !!context.format || allowUnknownScope
+  return campusMatches && formatMatches && isUsableKnowledgePassage(hit.text)
+    && hit.category === 'policy' && hit.visibility !== 'personal' && hit.status === 'reviewed'
 }
 
 export function sameSource(expected: KnowledgePassage, live: KnowledgePassage) {

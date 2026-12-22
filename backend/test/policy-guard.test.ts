@@ -6,6 +6,8 @@ import { createChatCompletionsModel } from '../src/agent/model-client.js'
 
 for (const [name, secondClaim, verdict] of [
   ['同源改写', '公司转款后可申请退回原个人付款。', pass],
+  ['无依据断言', '退款需要七份材料。', reject],
+  ['价格冲突', '手续费为 500 元。', reject],
   ['无据承诺', '我保证您的退款今天获批并到账。', reject],
 ] as const) {
   test('modelVerifier 请求契约：' + name, async () => {
@@ -15,9 +17,11 @@ for (const [name, secondClaim, verdict] of [
       text: '申请公司发票的前提是公对公转账。' }
     const refund = { ...receipt, referenceId: 'refund',
       text: '原为个人付款的，先由公司公对公转款至对应校区账户，再申请原个人款项退款。' }
+    const extra = { ...receipt, referenceId: 'extra', passageId: 'r2', text: '试听预约前需要核对审核记录。' }
+    const fee = { ...receipt, referenceId: 'fee', passageId: 'r3', text: '原款退回不收取手续费。' }
     const claims = [
       { taskId: task.id, text: '开公司发票需先公对公转账。', referenceIds: [condition.referenceId] },
-      { taskId: task.id, text: secondClaim, referenceIds: [refund.referenceId] },
+      { taskId: task.id, text: secondClaim, referenceIds: [name === '价格冲突' ? fee.referenceId : refund.referenceId] },
     ]
     const bodies: string[] = []
     const client = createChatCompletionsModel({
@@ -27,7 +31,7 @@ for (const [name, secondClaim, verdict] of [
       return Response.json({ choices: [{ message: { content: JSON.stringify(verdict) } }] })
     })
     const { result, stream, thinking } = await exercise({
-      search: () => [refund, condition],
+      search: () => [refund, condition, extra, fee],
       model: { async generate(request) {
         request.onThinking?.('内部思考')
         return JSON.parse(request.input).tasks ? { claims } : { tasks: [task] }
@@ -40,13 +44,15 @@ for (const [name, secondClaim, verdict] of [
     assert.equal(system.role, 'system')
     assert.match(system.content, /制度不能证明个案审批、确认、到账和办理结果/)
     assert.match(system.content, /隐含承诺/)
+    assert.match(system.content, /仅以下情况判 pass=false.*无依据断言.*越权承诺或审批.*主体或对象错配.*金额或价格.*适用条件.*否定极性冲突/)
+    assert.match(system.content, /不得仅因答案省略与当前提问无关.*召回片段而否决/)
     assert.match(system.content, /收费对象、金额、否定、例外/)
     assert.match(system.content, /每条 claim 的 referenceIds.*只允许对应 ID 的正文/)
     assert.equal(user.role, 'user')
     const review: Review = JSON.parse(user.content)
     assert.deepEqual(review.tasks, [{ ...task, scope: {}, originalQuestion: question }])
     assert.deepEqual(review.candidate.claims, claims)
-    assert.deepEqual(review.facts, [refund, condition].map(({ referenceId, scope, status, text }) =>
+    assert.deepEqual(review.facts, [refund, condition, extra, fee].map(({ referenceId, scope, status, text }) =>
       ({ id: referenceId, scope, status, text })))
     assert.deepEqual(thinking, [])
     if (verdict.pass) {

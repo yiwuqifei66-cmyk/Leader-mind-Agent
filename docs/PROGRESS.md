@@ -1,5 +1,11 @@
 # 教务智能体项目进度
 
+**2026-12-22 · 实弹盲测修复**　☑ 开发完成　☑ 离线联调通过　☐ 实弹复测与业务验收
+
+- 核验默认 15000 ms，调用参数 verifierTimeoutMs 优先于 AGENT_VERIFIER_TIMEOUT_MS。环境变量仅接受定时器范围内的十进制正整数，非法回退默认值。模拟时钟覆盖默认、环境覆盖及 5 ms 注入降级。
+- 规划 missing 不再截停。查库后成文用 clarification 指明缺失的校区或形式，须逐字引用已审核制度并经独立核验。范围未确定的条款仅供辨别分支，正式答复仍须匹配。个案进度继续引导查业务记录。核验不因省略无关片段否决，保留无据断言、越权、对象错配及价格、条件、否定冲突检查。
+- npm run check、npm run build 均退出 0。npm test 共 388 项，356 通过、0 失败、32 项隔离 PostgreSQL 测试跳过。前端 decision-workbench 19/19。下一窗用真实模型复测 T1–T5。
+
 **2026-12-22 remove-regex-r3**　☑ 开发完成　☑ 离线联调通过　☐ 隔离 PostgreSQL 联调　☐ 业务验收
 
 - 仅补 backend/test/output-mode-guardrails.test.ts 的两轮清单、周末试听家长稿、退款可见字段和 sample 来源限制，保留 reference 声明隔离。不改生产逻辑。

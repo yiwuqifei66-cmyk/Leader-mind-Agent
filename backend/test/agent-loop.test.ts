@@ -22,23 +22,35 @@ for (const [label, verifier] of Object.entries({
   })
 }
 
-test('default deadline aborts the verifier at 2000 ms even if it ignores cancellation', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const ready = Promise.withResolvers<AbortSignal>()
-  const pending = exercise({ verifier: async (_, signal) => {
-    ready.resolve(signal)
-    return new Promise(() => {})
-  } })
-  const signal = await ready.promise
-  t.mock.timers.tick(1999)
-  assert.equal(signal.aborted, false)
-  t.mock.timers.tick(1)
-  const { result, stream, thinking } = await pending
-  assert.equal(signal.aborted, true)
-  assert.equal(result.kind, 'needs_verification')
-  assert.deepEqual(result.referenceIds, [])
-  assert.deepEqual([...stream, ...thinking], [])
-})
+for (const [env, override, deadline] of [
+  [undefined, undefined, 15_000], ['4321', undefined, 4321], ['4321', 5, 5],
+  ...['0', '-1', '2.5', '5ms', '1e3', '2147483648'].map(value => [value, undefined, 15_000] as const),
+] as const) {
+  test(`verifier deadline ${deadline} ms (env ${env}, override ${override})`, async t => {
+    const previous = process.env.AGENT_VERIFIER_TIMEOUT_MS
+    t.after(() => {
+      if (previous === undefined) delete process.env.AGENT_VERIFIER_TIMEOUT_MS
+      else process.env.AGENT_VERIFIER_TIMEOUT_MS = previous
+    })
+    if (env === undefined) delete process.env.AGENT_VERIFIER_TIMEOUT_MS
+    else process.env.AGENT_VERIFIER_TIMEOUT_MS = env
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const ready = Promise.withResolvers<AbortSignal>()
+    const pending = exercise({ verifierTimeoutMs: override, verifier: async (_, signal) => {
+      ready.resolve(signal)
+      return new Promise(() => {})
+    } })
+    const signal = await ready.promise
+    t.mock.timers.tick(deadline - 1)
+    assert.equal(signal.aborted, false)
+    t.mock.timers.tick(1)
+    const { result, stream, thinking } = await pending
+    assert.equal(signal.aborted, true)
+    assert.equal(result.kind, 'needs_verification')
+    assert.deepEqual(result.referenceIds, [])
+    assert.deepEqual([...stream, ...thinking], [])
+  })
+}
 
 for (const behavior of ['never responds', 'late pass']) {
   test('verification abort: ' + behavior, async t => {
@@ -134,7 +146,12 @@ test('review covers original question, all visible fields and cited facts', asyn
 
 test('untrusted clarification cannot bypass the verifier', async () => {
   const { result, stream, thinking, reviews } = await exercise({
-    model: { async generate() { return { tasks: [{ ...plan('核对'), missing: ['已获批'] }] } } },
+    search: () => [{ ...receipt, text: '武汉校区可直接办理，上海校区需要先审批。' }],
+    model: { async generate(request) {
+      const data = JSON.parse(request.input)
+      if (!data.tasks) return { tasks: [{ ...plan('核对'), missing: ['已获批'] }] }
+      return { clarification: 'campus', claims: [{ taskId: 'a', text: data.facts[0].text, referenceIds: [receipt.referenceId] }] }
+    } },
     verifier: async () => reject,
   })
   assert.equal(reviews[0]?.candidate.kind, 'needs_more_info')
@@ -146,4 +163,47 @@ test('no model configured never synthesizes a business result', async () => {
   const { result, stream, thinking, reviews } = await exercise({ model: undefined })
   assert.deepEqual([result.referenceIds, stream, thinking, reviews], [[], [], [], []])
   assert.equal(result.kind, 'needs_verification')
+})
+
+for (const intent of ['method', 'checklist', 'trial_rule', 'parent_message', 'file', 'reference', 'attachment'] as const) {
+  test(intent + ' retrieves before considering speculative missing fields', async () => {
+    const events: string[] = []
+    const { result } = await exercise({
+      search: () => { events.push('search'); return [receipt] },
+      model: { async generate(request) {
+        const data = JSON.parse(request.input)
+        if (!data.tasks) return { tasks: [{ ...plan('公司发票', intent), missing: ['校区', '请提供制度'] }] }
+        events.push('compose')
+        assert.deepEqual(data.tasks[0].missing, [])
+        return { claims: [{ taskId: 'a', text: receipt.text, referenceIds: [data.facts[0].id] }] }
+      } },
+    })
+    assert.deepEqual(events, ['search', 'compose'])
+    assert.equal(result.kind, 'answered')
+  })
+}
+
+test('actual_record with missing fields still directs staff to business records', async () => {
+  let searched = false
+  const { result } = await exercise({
+    search: () => { searched = true; return [receipt] },
+    model: { async generate() {
+      return { tasks: [{ ...plan('退费进度', 'actual_record'), missing: ['校区'] }] }
+    } },
+  })
+  assert.equal(searched, false)
+  assert.equal(result.kind, 'needs_verification')
+  assert.match(result.title, /业务系统记录/)
+})
+
+test('no policy evidence means no clarification even if both stages request one', async () => {
+  const { result, reviews } = await exercise({
+    search: () => [],
+    model: { async generate(request) {
+      if (!JSON.parse(request.input).tasks) return { tasks: [{ ...plan('公司发票'), missing: ['校区'] }] }
+      return { clarification: 'campus', claims: [{ taskId: 'a', text: '校区', referenceIds: [] }] }
+    } },
+  })
+  assert.equal(result.kind, 'needs_verification')
+  assert.deepEqual(reviews, [])
 })

@@ -129,18 +129,27 @@ test('scoped SQLite rules survive the retrieval limit, follow corrections and pr
   let turn = 0
   const s = await setup(t, { async generate(request) {
     const data = JSON.parse(request.input)
-    if (data.candidate) return data.facts.length > 1 ? reject : pass
+    if (data.candidate) {
+      if (turn === 1) return data.candidate.kind === 'needs_more_info' && data.candidate.claims.length === 2 ? pass : reject
+      return data.facts.length > 1 ? reject : pass
+    }
     if (!data.tasks) {
       turn++
       const format = [3,4].includes(turn) ? 'offline' : 'online'
       return { tasks: [{ ...plan(turn >= 7 ? data.question : '试听安排', turn === 8 ? 'actual_record' : 'trial_rule'),
-        missing: turn === 1 ? ['校区'] : [], scope: { campus: '武汉校区', format } }] }
+        missing: turn === 1 ? ['校区'] : [], scope: { campus: turn === 1 ? null : '武汉校区', format } }] }
+    }
+    if (turn === 1) {
+      const branches = data.facts.filter(item => ['online', 'other-0'].includes(item.documentId))
+      return { clarification: 'campus', claims: branches.map(item => ({
+        taskId: 'a', text: item.text, referenceIds: [item.id],
+      })) }
     }
     const hit = data.facts.find(item => item.documentId === data.tasks[0].scope.format)
     return { claims: hit ? [{ taskId: 'a', text: hit.text, referenceIds: [hit.id] }] : [] }
   } })
   for (let index = 0; index < 7; index += 1) {
-    s.knowledge.importMarkdown(rule(`other-${index}`, 'online', '可以直接安排试听。', '1', '上海校区'))
+    s.knowledge.importMarkdown(rule(`other-${index}`, 'online', '审批通过后方可安排试听。', '1', '上海校区'))
   }
   s.knowledge.importMarkdown(rule('online', 'online', '可以直接安排试听。'))
   s.knowledge.importMarkdown(rule('offline', 'offline', '审批通过后方可安排试听。'))

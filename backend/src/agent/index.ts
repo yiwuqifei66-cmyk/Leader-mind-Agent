@@ -26,6 +26,13 @@ type Options = {
   verifyReferences?: (runId: string, ids: readonly string[], signal: AbortSignal, hits: SearchMatch[]) => boolean | Promise<boolean>
 }
 
+function verifierTimeoutMs(override?: number) {
+  const raw = process.env.AGENT_VERIFIER_TIMEOUT_MS
+  const timeout = override ?? (raw && /^\d+$/.test(raw) ? Number(raw) : 0)
+  // Node timers overflow to 1 ms above the signed 32-bit limit.
+  return Number.isInteger(timeout) && timeout > 0 && timeout <= 2_147_483_647 ? timeout : 15_000
+}
+
 // Check server-owned strings after assembly as well as the raw claim sequence.
 // A model may split one notice across multiple fields or checklist rows.
 function validateNoticeIsolation(candidate: AgentResult, claims: Claim[]) {
@@ -70,7 +77,7 @@ async function retrieve(options: Options, input: AgentInput, tasks: Task[], sign
     if (snapshot) wiki.push(snapshot)
     const hits = [...(snapshot?.passages ?? []), ...groups.flat()]
       .filter(hit => hit.referenceId && isUsableKnowledgePassage(hit.text) && fitsKnownScope(task.scope, hit))
-      .filter(hit => task.intent === 'reference' || task.intent === 'file' || applicable(task.scope, hit))
+      .filter(hit => task.intent === 'reference' || task.intent === 'file' || applicable(task.scope, hit, true))
     return options.rankEvidence?.(hits, task.query) ?? hits
   }))
   const seen = new Set<string>()
@@ -82,6 +89,18 @@ async function retrieve(options: Options, input: AgentInput, tasks: Task[], sign
     observed.set(hit.referenceId, structuredClone(hit))
   }
   return { observed, wiki }
+}
+
+function clarify(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatch>, field: 'campus' | 'format'): AgentResult {
+  for (const claim of claims) {
+    const task = tasks.find(item => item.id === claim.taskId)!
+    const hit = observed.get(claim.referenceIds[0]!)
+    if (task.intent === 'conversation' || task.scope[field] || claim.referenceIds.length !== 1
+      || !hit || !applicable(task.scope, hit, true) || !hit.text.includes(claim.text)) throw Error('Unsupported clarification')
+  }
+  const question = field === 'campus' ? '请补充所在校区。' : '请说明是线上还是线下。'
+  return { kind: 'needs_more_info', title: '请补充办理条件', steps: [question],
+    referenceIds: [...new Set(claims.flatMap(claim => claim.referenceIds))] }
 }
 
 function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatch>): AgentResult {
@@ -165,27 +184,28 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       }))
       const context = { question: input.question, history, personalMemory: input.personalMemory, attachment }
       const tasks = readTasks(await generate({ instructions: planning, input: JSON.stringify(context),
-        reasoningEffort: 'medium', schema: planSchema }, signal))
+        reasoningEffort: 'medium', schema: planSchema }, signal)).map(task => ({ ...task, missing: [] }))
       signal.throwIfAborted()
       options.diagnose?.('input', { tasks: tasks.length })
-      if (tasks.some(task => task.intent === 'actual_record')) return recordGuidance()
+      const hasRecord = tasks.some(task => task.intent === 'actual_record')
+      const searchable = hasRecord
+        ? tasks.filter(task => task.intent !== 'actual_record' && task.intent !== 'conversation')
+        : tasks
+      if (!searchable.length) return recordGuidance()
+      onPhase?.('retrieving')
+      const evidence = await retrieve(options, input, searchable, signal)
+      signal.throwIfAborted()
+      if (hasRecord) return recordGuidance()
+
       let claims: Claim[] = []
-      let wiki: WikiContext[] = []
-      let observed = new Map<string, SearchMatch>()
-      if (tasks.some(task => task.missing.length)) {
-        candidate = { kind: 'needs_more_info', title: '请补充办理条件',
-          steps: ['请补充' + tasks.flatMap(task => task.missing).join('、') + '。'], referenceIds: [] }
-      } else if (tasks.length === 1 && tasks[0]!.intent === 'attachment' && attachment) {
+      const wiki = evidence.wiki
+      let observed = evidence.observed
+      if (tasks.length === 1 && tasks[0]!.intent === 'attachment' && attachment) {
         candidate = attachmentAnswer(attachment)
       } else {
-        onPhase?.('retrieving')
         const files = tasks.some(task => task.intent === 'file') ? await options.fileCatalog?.(input.runId) : undefined
         signal.throwIfAborted()
-        const evidence = await retrieve(options, input, tasks, signal)
-        wiki = evidence.wiki
-        observed = evidence.observed
         let selectedFile: DownloadableFile | undefined
-        signal.throwIfAborted()
         if (files && tasks.length === 1 && options.readDocument) {
           const matches = files.filter(item => item.fileName === tasks[0]!.query || item.title === tasks[0]!.query)
           if (matches.length !== 1) return fallback()
@@ -210,9 +230,12 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           })),
         }))
         onPhase?.('composing')
-        claims = readReferences(await generate({ instructions: composing, schema: claimSchema,
+        const draft = readReferences(await generate({ instructions: composing, schema: claimSchema,
           reasoningEffort: 'medium', input: JSON.stringify({ ...context, tasks, facts, webSources, guides }) }, signal), tasks, observed)
-        candidate = render(tasks, claims, observed)
+        claims = draft.claims
+        candidate = draft.clarification
+          ? clarify(tasks, claims, observed, draft.clarification)
+          : render(tasks, claims, observed)
         if (webSources?.length) {
           candidate.webSources = webSources
           candidate.notices = [...(candidate.notices ?? []), webReferenceNotice]
@@ -243,7 +266,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         facts,
       }
       const passed = await verify(verifier, review, signal,
-        options.verifierTimeoutMs ?? 2000).catch(() => false)
+        verifierTimeoutMs(options.verifierTimeoutMs)).catch(() => false)
       signal.throwIfAborted()
       if (!passed || !await current()) return fallback()
     } catch (error) {

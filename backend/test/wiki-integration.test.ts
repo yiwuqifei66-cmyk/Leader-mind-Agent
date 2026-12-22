@@ -104,12 +104,17 @@ test('报价按现行表头选列，线上线下分别引用正式原文，不�
 })
 
 test('K04 关闭知识页不报价格，渠道不明先补问', async t => {
-  const { ask } = await setup(t, { async generate(request) {
+  const { ask, knowledge } = await setup(t, { async generate(request) {
     const data = JSON.parse(request.input)
     if (data.candidate) return pass
+    if (data.tasks && data.question === '学费多少？') {
+      const hit = data.facts[0]
+      return { clarification: 'format', claims: [{ taskId: 'a', text: hit.text, referenceIds: [hit.id] }] }
+    }
     if (data.tasks) return { claims: [] }
     return { tasks: [{ ...plan('课程报价'), missing: data.question === '学费多少？' ? ['渠道'] : [] }] }
   } }, false)
+  knowledge.importMarkdown(quote().replace('课程统一标价', '课程报价按线上和线下分别核算'))
   assert.equal((await ask('学费多少？')).kind, 'needs_more_info')
   assert.equal((await ask('线上课多少钱？')).kind, 'needs_verification')
 })
