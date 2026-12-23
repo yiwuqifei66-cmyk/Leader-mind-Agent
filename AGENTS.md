@@ -11,6 +11,7 @@
 3. [共识日志](docs/DECISIONS.md) — 已拍板事项，勿重开
 4. [项目说明](README.md)、[需求](docs/REQUIREMENTS.md)、[两人分工](docs/TEAM.md)
 5. 涉及教务方法边界时，再读 [教务需求清单](docs/ACADEMIC_AFFAIRS_REQUIREMENTS.md) 与 [知识缺口](docs/KNOWLEDGE_GAPS.md)
+6. 涉及多账号编排（如多路 Codex CLI）或派发子 Agent 时，必须先读 [开发工作流](docs/WORKFLOW.md) 中的「主 Agent 调度决策机制」，按需求查表选定模式并先输出「精简调度单」再派活
 
 进入子目录时，按该位置适用的规则开展工作。
 
