@@ -10,8 +10,9 @@ import type { Diagnose } from './diagnostics.js'
 import type { EvidenceRanker, Search, SearchMatch } from './retrieval.js'
 import { applicable, fitsKnownScope } from './evidence.js'
 import { attachmentAnswer, readAttachment } from './attachment-reader.js'
-import { noticesForReferences, webReferenceNotice, sampleNotice, personalNotice, leaderScriptNotice, webOnlyNotice } from './answer.js'
+import { noticesForReferences, webReferenceNotice, sampleNotice, personalNotice, leaderScriptNotice, webOnlyNotice, generalReferenceNotice } from './answer.js'
 import { planning, cardSchema, bindCardDraft, compositionRules, planSchema, claimSchema, readTasks, readReferences, verify,
+  isGeneralIntent, generalDraftSchema, generalWebDraftSchema, generalCompositionRules, readGeneralDraft,
   type Claim, type Task, type Verifier } from './loop.js'
 
 type Options = {
@@ -39,7 +40,7 @@ function verifierTimeoutMs(override?: number) {
 // A model may split one notice across multiple fields or checklist rows.
 function validateNoticeIsolation(candidate: AgentResult, claims: Claim[]) {
   const compact = (text: string) => Array.from(text).filter(char => char.trim()).join('')
-  const reserved = [sampleNotice, personalNotice, leaderScriptNotice, webOnlyNotice, webReferenceNotice].map(compact)
+  const reserved = [sampleNotice, personalNotice, leaderScriptNotice, webOnlyNotice, webReferenceNotice, generalReferenceNotice].map(compact)
   const fields = [
     candidate.title, candidate.conclusion, candidate.steps.join(''), candidate.followUp,
     candidate.deliverable?.text, claims.map(claim => claim.text).join(''),
@@ -335,8 +336,9 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           return result
         } catch (error) {
           abort.throwIfAborted()
-          // A malformed card JSON consumes the existing one-shot field repair, never a transport retry.
-          if (request.schema === cardSchema && error instanceof ModelOutputError && !limit.aborted) {
+          // A malformed card/general JSON consumes the existing one-shot field repair, never a transport retry.
+          if ((request.schema === cardSchema || request.schema === generalDraftSchema || request.schema === generalWebDraftSchema)
+            && error instanceof ModelOutputError && !limit.aborted) {
             throw Error('Invalid structure')
           }
           const transient = limit.aborted || error instanceof ModelConnectionError
@@ -427,6 +429,70 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         candidate = draft
       } else if (tasks.length === 1 && tasks[0]!.intent === 'attachment' && attachment) {
         candidate = attachmentAnswer(attachment)
+      } else if (tasks.every(task => isGeneralIntent(task.intent))) {
+        const isParent = tasks.every(task => task.intent === 'general_parent_message')
+        let webSources: AgentResult['webSources']
+        if (input.webSearch && options.webSearch && !file) {
+          onPhase?.('searching_web')
+          begin('searchWeb')
+          const query = (tasks[0]!.query || input.question).replace(/[\r\n]+/gu, ' ').trim().slice(0, 120)
+          try {
+            const hits = query ? await options.webSearch.search(query, signal) : []
+            const normalized = normalizeWebSearchHits(hits).map((hit, i) => ({ ...hit, id: 'web-' + (i + 1) }))
+            if (normalized.length) webSources = normalized
+            record('ok', { webHits: normalized.length })
+          } catch (error) {
+            signal.throwIfAborted()
+            record('web_search_degraded')
+          }
+        }
+        onPhase?.('composing')
+        begin('compose')
+        const generalInput = JSON.stringify({
+          tasks,
+          ...(webSources?.length ? { webSources } : {}),
+          ...context,
+        })
+        const hasWeb = Boolean(webSources?.length)
+        const validWebIds = new Set((webSources ?? []).map(item => item.id))
+        const instructions = generalCompositionRules(isParent, hasWeb)
+        const schema = hasWeb ? generalWebDraftSchema : generalDraftSchema
+        const composeGeneral = async (feedback?: string) => {
+          begin(feedback ? 'composeRetry' : 'compose')
+          const raw = await generate({
+            instructions: feedback
+              ? instructions + '\n上次格式校验反馈：' + feedback + '。严格按纯 JSON 重写并控制篇幅在 400 字以内。'
+              : instructions,
+            schema,
+            reasoningEffort: 'low',
+            input: generalInput,
+          }, signal)
+          record('ok')
+          return readGeneralDraft(raw, validWebIds, hasWeb)
+        }
+        const draft = await composeGeneral().catch(error => {
+          if (!(error instanceof Error) || error.message !== 'Invalid structure') throw error
+          if (deadline - performance.now() < timeout + 3000) throw error
+          record(error.message)
+          return composeGeneral(hasWeb ? 'title、steps、usedWebIds JSON 格式或截断异常' : 'title、steps JSON 格式或截断异常')
+        })
+        begin('render')
+        const usedWeb = webSources?.filter(item => draft.usedWebIds.includes(item.id))
+        const finalWeb = usedWeb?.length ? usedWeb : undefined
+        const text = isParent ? draft.steps.join('\n\n') : draft.steps.join('\n')
+        const steps = isParent ? [text] : draft.steps
+        candidate = {
+          kind: 'insufficient',
+          title: draft.title,
+          conclusion: draft.title,
+          steps,
+          deliverable: { kind: isParent ? 'parent_message' : 'steps', text },
+          referenceIds: [],
+          notices: [finalWeb?.length ? webOnlyNotice : generalReferenceNotice],
+          ...(finalWeb?.length ? { webSources: finalWeb } : {}),
+        }
+        claims = steps.map(step => ({ taskId: tasks[0]!.id, text: step, referenceIds: [] }))
+        record('ok')
       } else {
         const files = tasks.some(task => task.intent === 'file') ? await options.fileCatalog?.(input.runId) : undefined
         signal.throwIfAborted()
@@ -441,10 +507,16 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         signal.throwIfAborted()
         const facts = [...observed].map(([id, hit]) => ({ ...hit, id }))
         let webSources: AgentResult['webSources']
-        if (input.webSearch && options.webSearch && !file && tasks.every(task => task.intent === 'method' || task.intent === 'conversation')) {
+        if (input.webSearch && options.webSearch && !file && !observed.size && tasks.every(task => task.intent === 'method' || task.intent === 'conversation')) {
           onPhase?.('searching_web')
-          webSources = normalizeWebSearchHits(await options.webSearch.search(input.question, signal))
-            .map((hit, i) => ({ ...hit, id: 'web-' + (i + 1) }))
+          const query = (tasks[0]!.query || input.question).replace(/[\r\n]+/gu, ' ').trim().slice(0, 120)
+          try {
+            const normalized = normalizeWebSearchHits(query ? await options.webSearch.search(query, signal) : [])
+              .map((hit, i) => ({ ...hit, id: 'web-' + (i + 1) }))
+            if (normalized.length) webSources = normalized
+          } catch {
+            signal.throwIfAborted()
+          }
         }
         const guides = wiki.flatMap(item => item.guides).map(guide => ({
           ...guide,

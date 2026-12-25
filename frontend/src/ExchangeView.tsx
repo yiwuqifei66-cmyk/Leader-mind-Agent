@@ -73,7 +73,13 @@ export function ExchangeView({
   const heading = structuredAnswer?.conclusion ?? structuredAnswer?.title
   const singleBody = deliverable?.text ?? (steps.length === 1 ? steps[0] : undefined)
   const showHeading = heading && heading.trim() !== singleBody?.trim()
+  const webSources = answer?.webSources?.filter(({ url }) => /^https?:\/\//iu.test(url) && URL.canParse(url)) ?? []
+  const webOnly = answer?.kind === 'insufficient' && webSources.length > 0 && answer.citations.length === 0
+  const draftOnly = answer?.kind === 'insufficient' && answer.deliverable?.kind === 'parent_message' && !answer.citations.length
+  const generalOnly = answer?.kind === 'insufficient' && !webOnly && !draftOnly
+    && answer.citations.length === 0 && Boolean(answer.deliverable) && Boolean(answer.notices?.length)
   const copyLabel = deliverable?.kind === 'parent_message' ? '复制文案'
+    : (webOnly || generalOnly) ? '复制参考'
     : answer?.kind === 'conversation' ? '复制回答' : undefined
   const card = running || failed || Boolean(answer)
   const liveCompletion = status === 'completed' && Boolean(exchange.isLiveCompletion)
@@ -93,9 +99,6 @@ export function ExchangeView({
   const assistantMessageId = answer?.id
   const candidate = answer && createExperienceCandidate(answer, question, conversationId, runId)
   const kind = answer?.kind
-  const webSources = answer?.webSources?.filter(({ url }) => /^https?:\/\//iu.test(url) && URL.canParse(url)) ?? []
-  const webOnly = answer?.kind === 'insufficient' && webSources.length > 0 && answer.citations.length === 0
-  const draftOnly = answer?.kind === 'insufficient' && answer.deliverable?.kind === 'parent_message' && !answer.citations.length
   const unresolved = kind === 'needs_more_info' || kind === 'insufficient' || kind === 'needs_verification'
     ? unresolvedStatuses[kind] : undefined
   const evidence = answer?.attachmentEvidence
@@ -157,10 +160,10 @@ export function ExchangeView({
                   unresolved ? (
                     <span
                       className="answer-card-status"
-                      data-tone={webOnly ? 'accent' : kind === 'insufficient' && !draftOnly ? 'risk' : 'warn'}
+                      data-tone={webOnly ? 'accent' : kind === 'insufficient' && !draftOnly && !generalOnly ? 'risk' : 'warn'}
                     >
                       <span className="ui-dot" aria-hidden="true" />
-                      {webOnly ? '仅网络参考' : draftOnly ? '沟通参考' : unresolved}
+                      {draftOnly ? '沟通参考' : webOnly ? '仅网络参考' : generalOnly ? '通用参考' : unresolved}
                     </span>
                   ) : structuredAnswer.citations.length > 0 ? (
                     <span className="answer-card-status" data-tone="ok">

@@ -392,6 +392,20 @@ test('message submission sends the explicit web choice while legacy requests omi
   assert.deepEqual(requests, [{ ...base, webSearch: false }, { ...base, webSearch: true }, base])
 })
 
+test('general-only reference answers show the general badge, keep notice out of copy, and block team candidate creation', () => {
+  const body = '四六级口语按等级划定，备考可先练自我介绍与短对话。'
+  const notice = '内部知识库暂缺对应正式条款，以上为通用专业知识与思路参考，非本机构内部规定；涉及报价、退费、协议、资质及具体学员办理，请以公司现行制度或主管确认为准。'
+  const answer: DisplayAnswer = {
+    id: 'general-answer', kind: 'insufficient', title: '四六级口语参考', steps: [body],
+    deliverable: { kind: 'steps', text: body }, citations: [], notices: [notice],
+  }
+  const markup = renderExchange({ id: 'g', question: '四六级口语怎么考', status: 'completed', answer })
+  assert.match(markup, /通用参考.*参考内容.*资料说明.*非本机构内部规定.*复制参考/su)
+  assert.doesNotMatch(markup, /证据不足|仅网络参考|核实提醒|候选经验/u)
+  assert.equal(formatReplyForCopy(answer), body)
+  assert.equal(createExperienceCandidate(answer, '四六级口语', 'conversation'), undefined)
+})
+
 test('web-only answers show the search trace, safe external links and no experience action or copied metadata', () => {
   const trace = mergeRunTrace([], [{ stepIndex: 1, phase: 'searching_web', at }])
   const body = '先梳理活动参与条件。'

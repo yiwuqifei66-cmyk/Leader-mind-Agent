@@ -229,7 +229,7 @@ export function loadWorkbenchWebSearch({
   const disabled = (value?: string) => /^(false|0)$/iu.test(value?.trim() ?? '')
   if (disabled(env.WORKBENCH_WEB_SEARCH_ENABLED)) return undefined
   // Model credentials come from one source as a group, just as in loadWorkbenchModels.
-  const modelVariables = ['WORKBENCH_MODEL_PROVIDER', 'WORKBENCH_MODEL_API_KEY', 'WORKBENCH_MODEL_URL', 'WORKBENCH_MODEL_ID']
+  const modelVariables = ['WORKBENCH_MODEL_PROVIDER', 'WORKBENCH_MODEL_API_KEY', 'WORKBENCH_MODEL_URL', 'WORKBENCH_MODEL_ID', 'WORKBENCH_WEB_SEARCH_API_KEY']
   let config = env
   if (!modelVariables.some((name) => env[name]?.trim())) {
     try {
@@ -244,6 +244,10 @@ export function loadWorkbenchWebSearch({
   if (provider && provider !== 'deepseek') {
     warn('不支持指定的联网搜索服务，已停用联网搜索。')
     return undefined
+  }
+  const dedicatedKey = config.WORKBENCH_WEB_SEARCH_API_KEY?.trim()
+  if (provider === 'deepseek' && dedicatedKey && /^[\x21-\x7e]+$/u.test(dedicatedKey)) {
+    return withWebSearchCache(createDeepSeekWebSearchProvider(dedicatedKey))
   }
   const key = config.WORKBENCH_MODEL_API_KEY?.trim()
   if (config.WORKBENCH_MODEL_PROVIDER?.trim() !== 'deepseek' || !key || !/^[\x21-\x7e]+$/u.test(key)) return undefined

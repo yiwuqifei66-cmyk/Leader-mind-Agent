@@ -28,6 +28,10 @@ export function answerPresentation(answer: DisplayAnswer, steps: string[]) {
   if (deliverable?.kind === 'parent_message' || conversationMode === 'draft') {
     return { layout: 'highlight', label: kind === 'answered' ? '家长话术' : '参考文案', icon: Quote } as const
   }
+  if (kind === 'insufficient' && deliverable?.kind === 'steps' && !answer.citations.length
+    && Boolean(answer.webSources?.length || answer.notices?.length)) {
+    return { layout: 'highlight', label: '参考内容', icon: ListChecks } as const
+  }
   if (kind === 'needs_verification' || kind === 'insufficient') {
     return { layout: 'highlight', label: '核实提醒', icon: CircleAlert } as const
   }

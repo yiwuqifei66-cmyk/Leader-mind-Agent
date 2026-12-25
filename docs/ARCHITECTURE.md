@@ -47,6 +47,7 @@ W1 把审核员主动选段与批量扫描分开。多份共享原文经分项�
 - **常用开发与验收命令**：
   - 启动：`npm run dev`（或先 `npm run knowledge:seed` 导入示例资料）
   - 四项必跑检查：`npm run check`、`npm run build`、`npm test`、`node --import tsx --test frontend/test/decision-workbench.test.ts`
+  - 四组归因真机回归（库内话术/库内规则/库外放行/红线拦截）：`node scripts/eval-kb-attribution.mjs --url http://127.0.0.1:3001 --model deepseek-flash`
   - 业务十题实机回归：`node scripts/evaluate-business.mjs --base http://127.0.0.1:5173 --model local-rules`（可加 `--alternate` 或 `--model deepseek-flash`）
   - 设置账号角色：`npm run account:set-role -- <username> <leader|member>`
   - 导出全量试用反馈（运维本机）：`npm run feedback:export -- [markdown|csv]`
@@ -64,7 +65,7 @@ W1 把审核员主动选段与批量扫描分开。多份共享原文经分项�
 | `backend/src/postgres/` | 工作库连接与隔离、会话和任务、检索与证据、Wiki 审核、迁移、全量备份与增量恢复 |
 | `backend/src/database.ts` / `workbench-store.ts` | 存储选择、SQLite 初始化、安全写事务（`writeTransaction`）、会话/消息/运行/附件配额/统一 `feedback` 表与平滑迁移、对话级联删除（保留反馈） |
 | `backend/src/feedback-export.ts` / `export-feedback.ts` | 试用反馈 Markdown / CSV 格式化（含 CSV 公式注入防护）与本机运维全量导出 CLI |
-| `backend/src/web-search.ts` | 统一 `WebSearchProvider` 抽象、URL 公网安全过滤、15 分钟 TTL+single-flight 内存缓存与 12s 超时包装、DeepSeek V4 Pro 原生 `web_search` 适配器（含 `tool_search>=1` 校验）与配置探测 |
+| `backend/src/web-search.ts` | 统一 `WebSearchProvider` 抽象、URL 公网安全过滤、15 分钟 TTL+single-flight 内存缓存与 12s 超时包装、DeepSeek V4 Pro 原生 `web_search` 适配器（含 `tool_search>=1` 校验）及 `WORKBENCH_WEB_SEARCH_API_KEY` 独立解耦配置 |
 | `backend/src/run-service.ts` | 任务调度、动态超时（纯内库 45s / 启用联网 60s）与中止、流式写库节流缓冲、SSE 事件推送、断线快照恢复与外部 `webSources` 复核 |
 | `backend/src/knowledge.ts` / `team-knowledge.ts` | SQLite FTS5 全文检索、范围过滤、版本化引用与撤回；外挂只读团队快照内存缓存；生效文档 Markdown 导出读取 |
 | `backend/src/knowledge-files.ts` / `attach-knowledge-file.ts` | 知识原件存储（`knowledge_files` BLOB 表、白名单/魔数/20 MiB 校验与隔离）及本机原件绑定 CLI（兼容权威文档 ID） |
@@ -108,7 +109,7 @@ W1 把审核员主动选段与批量扫描分开。多份共享原文经分项�
 - **协议/表格下载 401/403/404、原件校验或对话要文件未命中**：查 [knowledge-files.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/knowledge-files.ts)、[file-request.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/file-request.ts)、[app.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/app.ts) 与 [ExchangeView.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/ExchangeView.tsx) / [KnowledgeWorkspace.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/KnowledgeWorkspace.tsx)。
 - **气泡仍露出内部切片名、权威手册未归类或角色 Tab 异常**：查 [canonical-knowledge.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/canonical-knowledge.ts)、[run-service.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/run-service.ts)、[ReferenceDrawer.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/ReferenceDrawer.tsx) 与 [KnowledgeWorkspace.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/KnowledgeWorkspace.tsx)（确认目标库已运行 `npm run knowledge:build-canonical`）。
 - **多轮追问失忆/误串题、长试卷 502 校验失败或历史被挤空**：查 [context.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/context.ts)（六级回溯优先级与 `continuation`）、[dialogue.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/dialogue.ts)（两阶段 8 轮 / 8,000 字历史预算与 40 段上限）、[loop.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/loop.ts)（`reasoningEffort: 'low'`、`businessLookupRequired` 与 `loop:paragraphs_limit`）及 [workbench-store.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/workbench-store.ts)（`LIMIT 12`）。
-- **联网开关置灰、外部参考未返回/降级或外链未展示**：查 [web-search.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/web-search.ts)（`loadWorkbenchWebSearch`、`tool_search>=1` 校验、12s 超时与 15 分钟缓存）、[loop.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/loop.ts)（`internalFirst` 先内后外硬锁、`publicKeywords` 脱敏校验、`webSourceIds`）、[run-service.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/run-service.ts)（60s 超时与 `webSources` 复核）及 [ExchangeView.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/ExchangeView.tsx)（`webOnly`「仅网络参考」徽标与独立外链区）。
+- **联网开关置灰、外部参考未返回/降级、库外误拦或红线放漏**：查 [web-search.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/web-search.ts)（`loadWorkbenchWebSearch`、`WORKBENCH_WEB_SEARCH_API_KEY`、12s 超时与 15 分钟缓存）、[loop.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/loop.ts)（`general_knowledge` / `general_parent_message` 分层、`generalDraftSchema` / `generalWebDraftSchema`、`generalReviewInstructions` 负向红线核验）、[index.ts](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/backend/src/agent/index.ts)（先内后外硬控、联网降级与声明隔离）及 [ExchangeView.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/ExchangeView.tsx) / [AnswerPresentation.tsx](file:///c:/Users/yiwu/Desktop/leader智能体/Leader-mind-Agent/frontend/src/AnswerPresentation.tsx)（`仅网络参考 / 通用参考 / 沟通参考` 标签与独立外链/免责区）。
 
 ## W2 场景维护
 

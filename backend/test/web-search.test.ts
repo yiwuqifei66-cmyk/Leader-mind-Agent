@@ -193,6 +193,13 @@ test('config detects DeepSeek, supports opt-out and never logs credentials or mi
   for (const value of ['false', '0']) assert.equal(load({ ...env, WORKBENCH_WEB_SEARCH_ENABLED: value }), undefined)
   assert.equal(load({}), undefined)
   assert.equal(load({ ...env, WORKBENCH_MODEL_PROVIDER: 'custom' }), undefined)
+  assert.equal(load({
+    WORKBENCH_MODEL_URL: 'https://api.openai.com/v1/chat/completions',
+    WORKBENCH_MODEL_ID: 'gpt-4.1',
+    WORKBENCH_MODEL_API_KEY: 'sk-openai-dummy',
+    WORKBENCH_WEB_SEARCH_PROVIDER: 'deepseek',
+    WORKBENCH_WEB_SEARCH_API_KEY: key,
+  })?.name, 'deepseek')
   assert.equal(load({ ...env, WORKBENCH_MODEL_API_KEY: 'bad input' }), undefined)
   assert.equal(load({ ...env, WORKBENCH_WEB_SEARCH_PROVIDER: key }), undefined)
   assert.equal(warnings.length, 1)
