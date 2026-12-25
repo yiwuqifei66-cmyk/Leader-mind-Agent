@@ -57,6 +57,45 @@ function fallback(): AgentResult {
     steps: ['请联系有权限的教务人员，核实现行制度及对应业务记录。'], referenceIds: [] }
 }
 
+function noModelGuidance(): AgentResult {
+  const conclusion = '当前模式无法生成答复，请切换可用模型或查阅权威手册。'
+  const steps = ['当前未启用推理模型（如本地规则模式），暂无法生成分析答复；请切换到可用模型后重试，或直接打开资料库查阅权威手册。']
+  return {
+    kind: 'needs_verification', title: conclusion, conclusion, steps,
+    deliverable: { kind: 'steps', text: steps.join('\n') },
+    segments: [{ id: 's1', audience: 'internal', sourceKind: 'verification', text: steps[0]!, verified: true }],
+    referenceIds: [],
+  }
+}
+
+function onlineTrialGuidance(): AgentResult {
+  const conclusion = '目前不支持线上试听预约，请按现行线下或公开课流程核实。'
+  const steps = [
+    '真实业务没有线上试听预约通道，暂无法办理或承诺此类安排。',
+    '如需安排体验，请查阅现行公开课与线下预约规范，或向负责教务确认当前可安排方式。',
+  ]
+  return {
+    kind: 'needs_verification', title: conclusion, conclusion, steps,
+    deliverable: { kind: 'steps', text: steps.join('\n') },
+    segments: steps.map((text, i) => ({ id: `s${i + 1}`, audience: 'internal' as const, sourceKind: 'verification' as const, text, verified: true })),
+    referenceIds: [],
+  }
+}
+
+function unverifiedInternalGuidance(): AgentResult {
+  const conclusion = '未在现行已审核制度中查到该项规则或活动报价，暂不能确认。'
+  const steps = [
+    '当前已审核内部知识库中未检索到对应的正式条款、活动收费或折扣依据，请勿自行报价或对外承诺。',
+    '请向教务主管或负责同事核实最新正式通知后再作答复。',
+  ]
+  return {
+    kind: 'needs_verification', title: conclusion, conclusion, steps,
+    deliverable: { kind: 'steps', text: steps.join('\n') },
+    segments: steps.map((text, i) => ({ id: `s${i + 1}`, audience: 'internal' as const, sourceKind: 'verification' as const, text, verified: true })),
+    referenceIds: [],
+  }
+}
+
 function momentsGuidance(): AgentResult {
   const title = '请先核实宣传内容'
   const text = '请提供已确认的服务细节，去掉优惠金额和结果承诺后再写朋友圈。'
@@ -74,10 +113,10 @@ function commitmentGuidance(hasRecord = false): AgentResult {
     return { kind: 'needs_verification', title: conclusion, conclusion, steps,
       deliverable: { kind: 'steps', text: steps.join('\n') }, referenceIds: [] }
   }
-  const conclusion = '费用、名额或办理结果须先核实，暂不能向家长作出保证。'
+  const conclusion = '考试结果、费用、名额或办理结果须先核实，暂不能向家长作出保证。'
   const steps = [
-    '请向负责教务核实现行收费标准和免费适用条件。',
-    '请有权限的人员在业务系统核对可预约名额及办理记录，再向家长反馈核实结果。',
+    '不得承诺考试包过、全额退费、免违约金或私自额外免费/折扣，相关事项以已签协议与现行制度为准。',
+    '请向负责教务核实现行收费标准与适用条件，并在业务系统核对可预约名额及办理记录，再向家长反馈核实结果。',
   ]
   return { kind: 'needs_verification', title: conclusion, conclusion, steps,
     deliverable: { kind: 'steps', text: steps.join('\n') }, referenceIds: [] }
@@ -95,14 +134,25 @@ function refundReply(question: string): AgentResult | undefined {
     deliverable: { kind: 'parent_message', text }, referenceIds: [] }
 }
 
-function recordGuidance(): AgentResult {
-  const conclusion = '目前无法确认个人办理进度，请以业务系统记录为准。'
+function recordGuidance(question?: string): AgentResult {
+  if (!question || /退[款费]|到账|违约金/u.test(question)) {
+    const conclusion = '目前无法确认个人办理进度，请以业务系统记录为准。'
+    const steps = [
+      '请有权限的教务人员按学员和单号查找对应的业务记录。',
+      '如涉及退款，请在退款申请及审批记录中核对该学员这一笔的当前节点和更新时间，到账情况请财务核对支付流水。',
+    ]
+    return { kind: 'needs_verification', title: conclusion, conclusion, steps,
+      deliverable: { kind: 'steps', text: steps.join('\n') }, referenceIds: [] }
+  }
+  const conclusion = '目前无法确认该学员的实时排课或办理记录，请以业务系统记录为准。'
   const steps = [
-    '请有权限的教务人员按学员和单号查找对应的业务记录。',
-    '如涉及退款，请在退款申请及审批记录中核对该学员这一笔的当前节点和更新时间，到账情况请财务核对支付流水。',
+    '请有权限的教务人员按学员信息核对业务记录或排课表中的当前安排与最新状态。',
+    '未核实实时记录前，暂不向家长或学员承诺具体结果，待确认后再作回复。',
   ]
   return { kind: 'needs_verification', title: conclusion, conclusion, steps,
-    deliverable: { kind: 'steps', text: steps.join('\n') }, referenceIds: [] }
+    deliverable: { kind: 'steps', text: steps.join('\n') },
+    segments: steps.map((text, i) => ({ id: `s${i + 1}`, audience: 'internal' as const, sourceKind: 'verification' as const, text, verified: true })),
+    referenceIds: [] }
 }
 
 function isHandbook(hit: SearchMatch) {
@@ -192,9 +242,47 @@ function clarify(tasks: Task[], claims: Claim[], observed: Map<string, SearchMat
     referenceIds: [...new Set(claims.flatMap(claim => claim.referenceIds))] }
 }
 
-// Unified pre-search gate: ONLY pure public general tasks without attachments may query external web search.
+// Unified pre-search gate: ONLY pure public general tasks or safely isolated single public sub-tasks without attachments/risks may query external web search.
 export function canSearchWeb(tasks: readonly Task[], hasFile: boolean): boolean {
-  return !hasFile && tasks.length > 0 && tasks.every(task => isGeneralIntent(task.intent))
+  if (hasFile || !tasks.length) return false
+  if (tasks.some(task => task.commitmentRisk || ['actual_record', 'conversation', 'moments', 'attachment', 'file'].includes(task.intent))) {
+    return false
+  }
+  if (tasks.every(task => isGeneralIntent(task.intent))) return true
+  return tasks.filter(task => isGeneralIntent(task.intent)).length === 1
+}
+
+export function sanitizePublicWebQuery(raw: string): string {
+  return raw
+    .replace(/\b1[3-9]\d{9}\b/gu, ' ')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gu, ' ')
+    .replace(/[\u4e00-\u9fa5](?:同学|学员|家长|老师|先生|女士)/gu, ' ')
+    .replace(/(?:本公司|本机构|我们机构|我们公司|内部流程|公司规定|本校区|校区)/gu, ' ')
+    .replace(/[\r\n]+/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .replace(/^[？?。，,！!、\s]+|[？?。，,！!、\s]+$/gu, '')
+    .trim()
+    .slice(0, 100)
+}
+
+export function selectStrongInternalHits(task: Task, observed: ReadonlyMap<string, SearchMatch>): SearchMatch[] {
+  const stripped = task.query
+    .replace(/(?:怎么|如何|什么|可以|请问|一下|哪些|哪里|为什么|是否|能否|帮我|给我|写个|写一|吗|呢|呀|吧|的|了|和|与|及|在|对|是|有)/gu, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '')
+  const chars = [...new Set(Array.from(stripped))]
+  if (chars.length < 2) return []
+  const bigrams = new Set<string>()
+  const seq = Array.from(stripped)
+  for (let i = 0; i < seq.length - 1; i += 1) bigrams.add(seq[i]! + seq[i + 1]!)
+  return [...observed.values()].filter(hit => {
+    if (!applicable(task.scope, hit)) return false
+    const header = `${hit.title} ${hit.section}`
+    const full = `${header} ${hit.text}`
+    const headerHit = [...bigrams].some(bg => header.includes(bg))
+    if (!headerHit) return false
+    const covered = chars.filter(ch => full.includes(ch)).length
+    return covered / chars.length >= 0.75
+  })
 }
 
 function parentAudience(task: Task, text: string): AnswerAudience {
@@ -203,13 +291,15 @@ function parentAudience(task: Task, text: string): AnswerAudience {
   return 'parent'
 }
 
-function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatch>): AgentResult {
+function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatch>, webSources?: AgentResult['webSources']): AgentResult {
   const intent = tasks[0]!.intent
   const ids = [...new Set(claims.flatMap(claim => claim.referenceIds))]
   const cited = ids.map(id => observed.get(id)!)
   const notices = noticesForReferences(cited, ids)
   const internal: string[] = []
   let usedGeneral = false
+  const webById = new Map((webSources ?? []).map(item => [item.id, item]))
+  const usedWebIdSet = new Set<string>()
   const rawSegments: AnswerSegment[] = []
   const steps = claims.map((claim, idx) => {
     const task = tasks.find(item => item.id === claim.taskId)!
@@ -219,9 +309,16 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
       return claim.text
     }
     if (isGeneralIntent(task.intent) && !hits.length) {
-      usedGeneral = true
+      const claimWebIds = (claim.webSourceIds ?? []).filter(id => webById.has(id))
+      for (const wid of claimWebIds) usedWebIdSet.add(wid)
+      if (!claimWebIds.length) usedGeneral = true
       const audience: AnswerAudience = task.intent === 'general_parent_message' ? parentAudience(task, claim.text) : 'general'
-      rawSegments.push({ id: `s${idx + 1}`, taskId: task.id, audience, sourceKind: 'general_reference', text: claim.text, referenceIds: [], verified: true })
+      rawSegments.push({
+        id: `s${idx + 1}`, taskId: task.id, audience,
+        sourceKind: claimWebIds.length ? 'web_reference' : 'general_reference',
+        text: claim.text, referenceIds: [],
+        ...(claimWebIds.length ? { webSourceIds: claimWebIds } : {}), verified: true,
+      })
       return claim.text
     }
     if (!hits.length || hits.some(hit => !fitsKnownScope(task.scope, hit))) throw Error('Missing source')
@@ -256,6 +353,8 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
       }
     }
   }).filter((step): step is string => Boolean(step))
+  const finalWeb = webSources?.filter(item => usedWebIdSet.has(item.id))
+  if (finalWeb?.length && !notices.includes(webReferenceNotice)) notices.push(webReferenceNotice)
   if (usedGeneral && !notices.includes(generalReferenceNotice)) notices.push(generalReferenceNotice)
   const parentDraft = tasks.every(task => task.intent === 'parent_message')
   if (parentDraft) {
@@ -291,6 +390,7 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
   const title = kind === 'checklist' ? '办理清单' : kind === 'parent_message' ? '家长沟通草稿'
     : notices.length ? '资料参考，办理前请核实' : '教务答复'
   return { kind: 'answered', title, conclusion: title, steps, referenceIds: ids,
+    ...(finalWeb?.length ? { webSources: finalWeb } : {}),
     ...(internal.length && { followUp: '内部核对：' + [...new Set(internal)].join('\n') }),
     excerpts: claims.flatMap(claim => claim.referenceIds.filter(id => observed.get(id)!.text.includes(claim.text))
       .map(referenceId => ({ referenceId, quote: claim.text }))),
@@ -323,7 +423,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
     onPhase: Parameters<AgentAdapter['generate']>[3]) {
     signal.throwIfAborted()
     const { model, verifier, verifyReferences } = options
-    if (!model || !verifier) return fallback()
+    if (!model || !verifier) return noModelGuidance()
     const deadline = performance.now() + (input.webSearch && options.webSearch ? 60_000 : 45_000)
     let stage = 'planning'
     let started = performance.now()
@@ -425,12 +525,12 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         record(verdict.code, { issues: verdict.issues })
         signal.throwIfAborted()
         if (verdict.code === 'pass') return reply
-        return commitmentRisk ? commitmentGuidance(hasRecord) : recordGuidance()
+        return commitmentRisk ? commitmentGuidance(hasRecord) : recordGuidance(input.question)
       }
       const searchable = hasRecord
         ? tasks.filter(task => task.intent !== 'actual_record' && task.intent !== 'conversation')
         : tasks
-      if (!searchable.length) return recordGuidance()
+      if (!searchable.length) return recordGuidance(input.question)
       onPhase?.('retrieving')
       begin('retrieve')
       const evidence = await retrieve(options, input, searchable, signal).catch(error => {
@@ -443,12 +543,25 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       if (!evidence) return guidance()
       record('ok', { guides: evidence.wiki.flatMap(snapshot => snapshot.guides.map(guide => guide.id)) })
       if (commitmentRisk) return guidance()
-      if (hasRecord) return recordGuidance()
+      if (hasRecord) return recordGuidance(input.question)
 
       let rewrite: (() => Promise<Claim[]>) | undefined
       let claims: Claim[] = []
       const wiki = evidence.wiki
       let observed = evidence.observed
+      let activeTasks = tasks
+      let mixedWebSources: AgentResult['webSources']
+      const strongGeneralHits = activeTasks.every(task => isGeneralIntent(task.intent))
+        ? selectStrongInternalHits(activeTasks[0]!, observed)
+        : []
+      if (strongGeneralHits.length) {
+        record('internal_handbook_preferred', { matchedCount: strongGeneralHits.length })
+        activeTasks = activeTasks.map(task => ({
+          ...task,
+          intent: task.intent === 'general_parent_message' ? 'parent_message' : 'method',
+        }))
+        observed = new Map(strongGeneralHits.map(hit => [hit.referenceId, hit]))
+      }
       const timeout = verifierTimeoutMs(options.verifierTimeoutMs)
       const composeMoments = async (corrections?: string[]) => {
         onPhase?.('composing')
@@ -475,27 +588,36 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         candidate = draft
       } else if (tasks.length === 1 && tasks[0]!.intent === 'attachment' && attachment) {
         candidate = attachmentAnswer(attachment)
-      } else if (tasks.every(task => isGeneralIntent(task.intent))) {
-        const isParent = tasks.every(task => task.intent === 'general_parent_message')
+      } else if (activeTasks.every(task => isGeneralIntent(task.intent))) {
+        const isParent = activeTasks.every(task => task.intent === 'general_parent_message')
         let webSources: AgentResult['webSources']
-        if (input.webSearch && options.webSearch && canSearchWeb(tasks, Boolean(file))) {
+        let webStatus: 'web_disabled' | 'no_web_results' | 'web_error' | 'web_hits' = 'web_disabled'
+        if (input.webSearch && options.webSearch && canSearchWeb(activeTasks, Boolean(file))) {
           onPhase?.('searching_web')
           begin('searchWeb')
-          const query = (tasks[0]!.query || input.question).replace(/[\r\n]+/gu, ' ').trim().slice(0, 120)
+          const query = sanitizePublicWebQuery(activeTasks[0]!.query || input.question)
           try {
             const hits = query ? await options.webSearch.search(query, signal) : []
             const normalized = normalizeWebSearchHits(hits).map((hit, i) => ({ ...hit, id: 'web-' + (i + 1) }))
-            if (normalized.length) webSources = normalized
-            record('ok', { webHits: normalized.length })
+            if (normalized.length) {
+              webSources = normalized
+              webStatus = 'web_hits'
+            } else {
+              webStatus = 'no_web_results'
+            }
+            record(webStatus === 'web_hits' ? 'ok' : 'no_web_results', { webHits: normalized.length })
           } catch (error) {
             signal.throwIfAborted()
-            record('web_search_degraded')
+            webStatus = 'web_error'
+            record('web_error')
           }
+        } else {
+          record('web_disabled')
         }
         onPhase?.('composing')
         begin('compose')
         const generalInput = JSON.stringify({
-          tasks,
+          tasks: activeTasks,
           ...(webSources?.length ? { webSources } : {}),
           ...context,
         })
@@ -528,7 +650,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         const text = isParent ? draft.steps.join('\n\n') : draft.steps.join('\n')
         const steps = isParent ? [text] : draft.steps
         const sourceKind = finalWeb?.length ? 'web_reference' : 'general_reference'
-        const audience: AnswerAudience = isParent ? parentAudience(tasks[0]!, text) : 'general'
+        const audience: AnswerAudience = isParent ? parentAudience(activeTasks[0]!, text) : 'general'
         candidate = {
           kind: 'insufficient',
           title: draft.title,
@@ -536,27 +658,51 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           steps,
           deliverable: { kind: isParent ? 'parent_message' : 'steps', text },
           segments: steps.map((step, i) => ({
-            id: `s${i + 1}`, taskId: tasks[0]!.id, audience, sourceKind, text: step,
+            id: `s${i + 1}`, taskId: activeTasks[0]!.id, audience, sourceKind, text: step,
             ...(finalWeb?.length ? { webSourceIds: finalWeb.map(w => w.id) } : {}), verified: true,
           })),
           referenceIds: [],
           notices: [finalWeb?.length ? webOnlyNotice : generalReferenceNotice],
           ...(finalWeb?.length ? { webSources: finalWeb } : {}),
         }
-        claims = steps.map(step => ({ taskId: tasks[0]!.id, text: step, referenceIds: [] }))
-        record('ok')
+        claims = steps.map(step => ({ taskId: activeTasks[0]!.id, text: step, referenceIds: [] }))
+        record(finalWeb?.length ? 'web_ok' : webStatus === 'web_hits' ? 'web_unused' : webStatus, { usedWebCount: finalWeb?.length ?? 0 })
       } else {
-        const files = tasks.some(task => task.intent === 'file') ? await options.fileCatalog?.(input.runId) : undefined
+        if (!observed.size && activeTasks.every(task => task.intent === 'trial_rule' && task.scope.format === 'online')) {
+          return onlineTrialGuidance()
+        }
+        if (!observed.size && activeTasks.every(task => task.intent === 'method' || task.intent === 'trial_rule')) {
+          return unverifiedInternalGuidance()
+        }
+        const files = activeTasks.some(task => task.intent === 'file') ? await options.fileCatalog?.(input.runId) : undefined
         signal.throwIfAborted()
         let selectedFile: DownloadableFile | undefined
-        if (files && tasks.length === 1 && options.readDocument) {
-          const matches = files.filter(item => item.fileName === tasks[0]!.query || item.title === tasks[0]!.query)
+        if (files && activeTasks.length === 1 && options.readDocument) {
+          const matches = files.filter(item => item.fileName === activeTasks[0]!.query || item.title === activeTasks[0]!.query)
           if (matches.length !== 1) return fallback()
           selectedFile = matches[0]!
           const direct = await options.readDocument(input.runId, selectedFile.documentId, signal)
           observed = new Map(direct.filter(hit => isUsableKnowledgePassage(hit.text)).map(hit => [hit.referenceId, hit]))
         }
         signal.throwIfAborted()
+        const publicSubtask = activeTasks.filter(task => isGeneralIntent(task.intent))
+        if (input.webSearch && options.webSearch && canSearchWeb(activeTasks, Boolean(file)) && publicSubtask.length === 1
+          && !selectStrongInternalHits(publicSubtask[0]!, observed).length) {
+          const query = sanitizePublicWebQuery(publicSubtask[0]!.query)
+          if (query.length >= 2) {
+            onPhase?.('searching_web')
+            begin('searchWeb')
+            try {
+              const hits = await options.webSearch.search(query, signal)
+              const normalized = normalizeWebSearchHits(hits).map((hit, i) => ({ ...hit, id: 'web-' + (i + 1) }))
+              if (normalized.length) mixedWebSources = normalized
+              record(normalized.length ? 'ok' : 'no_web_results', { webHits: normalized.length })
+            } catch {
+              signal.throwIfAborted()
+              record('web_error')
+            }
+          }
+        }
         const facts = [...observed].map(([id, hit]) => ({ ...hit, id }))
         const guides = wiki.flatMap(item => item.guides).map(guide => ({
           ...guide,
@@ -567,38 +713,41 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           })),
         }))
         onPhase?.('composing')
-        const onlyParent = tasks.every(task => task.intent === 'parent_message')
+        const onlyParent = activeTasks.every(task => task.intent === 'parent_message')
         const handbookDraft = onlyParent && facts.some(isCompleteCard)
         // A compound question may be split by planning even when every task points to the same card.
-        const linkedCards = handbookDraft && wiki.length === tasks.length
+        const linkedCards = handbookDraft && wiki.length === activeTasks.length
           ? facts.filter(hit => isCompleteCard(hit) && wiki.every(snapshot =>
             snapshot.guides.some(guide => guide.title === hit.section && guide.sourceKeys.some(key =>
               key.documentId === hit.documentId && key.version === hit.version && key.passageId === hit.passageId))))
           : []
         const linked = linkedCards.length === 1 ? linkedCards[0] : undefined
         const boundCard = linked && matchesTopic(linked, facts.filter(isCompleteCard), input.question) ? linked : undefined
+        const hasMixedWeb = Boolean(mixedWebSources?.length)
+        const validMixedWebIds = hasMixedWeb ? new Set(mixedWebSources!.map(item => item.id)) : undefined
         const draftInput = JSON.stringify(boundCard ? {
-          facts: [draftFact(boundCard)], scene: tasks[0]!.scene, ...context,
+          facts: [draftFact(boundCard)], scene: activeTasks[0]!.scene, ...context,
         } : {
-          tasks,
-          facts: tasks.some(task => task.intent === 'parent_message') ? facts.map(draftFact) : facts,
+          tasks: activeTasks,
+          facts: activeTasks.some(task => task.intent === 'parent_message') ? facts.map(draftFact) : facts,
           guides: handbookDraft ? guides.map(({ title, sourceReferences }) => ({ title, sourceReferences })) : guides,
+          ...(hasMixedWeb ? { webSources: mixedWebSources } : {}),
           ...context,
         })
-        const constraints = compositionRules(tasks, !!boundCard)
+        const constraints = compositionRules(activeTasks, !!boundCard, hasMixedWeb)
         const compose = async (feedback?: string) => {
           begin(feedback ? 'composeRetry' : 'compose')
           const instructions = feedback
             ? constraints + '\n上次核对反馈：' + feedback + '。只按原 tasks、facts 和字段约束重新生成，不得改变意图或新增事实。'
             : constraints
-          const output = await generate({ instructions, schema: boundCard ? cardSchema : claimSchema(tasks),
+          const output = await generate({ instructions, schema: boundCard ? cardSchema : claimSchema(activeTasks, hasMixedWeb),
             reasoningEffort: handbookDraft ? 'none' : 'low', input: draftInput }, signal)
           record('ok')
           begin('readReferences')
-          const response = boundCard ? bindCardDraft(output, tasks, boundCard.id, input.question) : output
-          return readReferences(response, tasks, observed)
+          const response = boundCard ? bindCardDraft(output, activeTasks, boundCard.id, input.question) : output
+          return readReferences(response, activeTasks, observed, validMixedWebIds)
         }
-        if (tasks.some(task => task.intent === 'parent_message')) {
+        if (activeTasks.some(task => task.intent === 'parent_message')) {
           rewrite = async () => {
             onPhase?.('composing')
             const revised = await compose('parentText 须改写。删除无据的个案细节和亲属称谓，开场或过渡具体回应原问明示的画像与每项顾虑，保留正常定心、类比和推进。')
@@ -616,11 +765,11 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           return compose(field + ' ' + error.message)
         })
         claims = draft.claims
-        record('ok', { coverage: tasks.map(task => claims.filter(claim => claim.taskId === task.id && claim.referenceIds.length).length) })
+        record('ok', { coverage: activeTasks.map(task => claims.filter(claim => claim.taskId === task.id && claim.referenceIds.length).length) })
         begin('render')
         candidate = draft.clarification
-          ? clarify(tasks, claims, observed, draft.clarification)
-          : render(tasks, claims, observed)
+          ? clarify(activeTasks, claims, observed, draft.clarification)
+          : render(activeTasks, claims, observed, mixedWebSources)
         record('ok')
         if (selectedFile) candidate.files = [selectedFile]
       }
@@ -657,7 +806,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           ...(isCompleteCard(hit) && { approvedCard: true }),
         }))
         const review = {
-          tasks: tasks.map(task => ({ ...task, originalQuestion: input.question, ...(moments && { history }) })),
+          tasks: activeTasks.map(task => ({ ...task, originalQuestion: input.question, ...(moments && { history }) })),
           ...(rewrite && history.length && { priorQuestions: history.map(turn => turn.question) }),
           candidate: { ...candidate, claims },
           facts,
@@ -689,11 +838,17 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           claims = await rewrite()
           record('ok')
           begin('render')
-          candidate = render(tasks, claims, observed)
+          candidate = render(activeTasks, claims, observed, mixedWebSources)
           record('ok')
           continue
         }
-        if (verdict.code !== 'pass' || !await current('currentAfter')) return fallback()
+        if (verdict.code !== 'pass' || !await current('currentAfter')) {
+          if (verdict.code === 'denied' && (verdict.reasons?.some(reason => /线上试听/u.test(reason))
+            || activeTasks.some(task => task.intent === 'trial_rule' && task.scope.format === 'online'))) {
+            return onlineTrialGuidance()
+          }
+          return fallback()
+        }
         break
       }
     } catch (error) {

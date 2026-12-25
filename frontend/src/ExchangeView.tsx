@@ -9,7 +9,7 @@ import { hasAnswerContext } from './ReferenceDrawer'
 import { RunTracePanel } from './RunTracePanel'
 import { createExperienceCandidate } from './actionDraft'
 import type { ExperienceCandidate } from './actionDraft'
-import { externalReplySegments, formatReplyForCopy, isMixedInternalAndExternalReply, isMixedSourceAnswer, replySections } from './dialoguePresentation'
+import { externalReplySegments, formatReplyForCopy, isMixedInternalAndExternalReply, isMixedSourceAnswer, isSegmentedDisplayAnswer, replySections } from './dialoguePresentation'
 import { useStreamingText } from './useStreamingText'
 import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
 import { usePersonalTask } from './usePersonalResource'
@@ -334,7 +334,8 @@ export function ExchangeView({
                   })}
                 </div>
               )}
-              {completedAnswer && webSources.length > 0 && (
+              {completedAnswer && webSources.length > 0 && !(isSegmentedDisplayAnswer(completedAnswer)
+                && webSources.every((ws) => completedAnswer.segments?.some((seg) => seg.webSourceIds?.includes(ws.id)))) && (
                 <section className="web-sources" aria-label="网络参考来源">
                   <h3><Globe size={15} aria-hidden="true" />网络参考来源</h3>
                   {completedAnswer.kind === 'conversation' && <p>外部资料仅供参考，正式办理与报价以公司现行制度为准。</p>}

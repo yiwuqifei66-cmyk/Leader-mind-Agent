@@ -240,8 +240,8 @@ test('库外通用正文混入保留免责声明时被声明隔离校验拦截',
   assert.ok(!JSON.stringify(result).includes(generalReferenceNotice))
 })
 
-test('混合提问（库外通用子任务 + 内部制度子任务）暂不外搜、输出分段来源并附隔离声明', async () => {
-  let webCalls = 0
+test('混合提问（库外通用子任务 + 内部制度子任务）仅脱敏外搜公开子问题、过滤无关网页并逐段标注来源', async () => {
+  const webQueries: string[] = []
   const model: ModelClient = {
     async generate(request) {
       const input = JSON.parse(request.input)
@@ -249,17 +249,17 @@ test('混合提问（库外通用子任务 + 内部制度子任务）暂不外�
       if (!input.tasks) {
         return {
           tasks: [
-            { ...plan('四六级口语考试时间', 'general_knowledge'), id: 'a' },
+            { ...plan('张同学四六级口语考试时间', 'general_knowledge'), id: 'a' },
             { ...plan('如何开公司发票', 'method'), id: 'b' },
           ],
         }
       }
-      assert.equal(input.webSources, undefined)
+      assert.equal(input.webSources?.length, 2)
       return {
         clarification: null,
         claims: [
-          { taskId: 'a', text: '全国大学英语四六级口语考试一般在每年5月和11月举行。', parentText: null, referenceIds: [] },
-          { taskId: 'b', text: receipt.text, parentText: null, referenceIds: [receipt.referenceId] },
+          { taskId: 'a', text: '全国大学英语四六级口语考试一般在每年5月和11月举行。', parentText: null, referenceIds: [], webSourceIds: ['web-1'] },
+          { taskId: 'b', text: receipt.text, parentText: null, referenceIds: [receipt.referenceId], webSourceIds: [] },
         ],
       }
     },
@@ -271,9 +271,12 @@ test('混合提问（库外通用子任务 + 内部制度子任务）暂不外�
     verifier: modelVerifier(model),
     webSearch: {
       name: 'mock',
-      async search() {
-        webCalls++
-        return [{ title: '四六级口语时间通知', url: 'https://cet.neea.edu.cn/time', siteName: '考试院', snippet: '每年5月和11月开考。' }]
+      async search(query) {
+        webQueries.push(query)
+        return [
+          { title: '四六级口语时间通知', url: 'https://cet.neea.edu.cn/time', siteName: '考试院', snippet: '每年5月和11月开考。' },
+          { title: '无关网页', url: 'https://example.org/origami', siteName: '折纸网', snippet: '千纸鹤折纸方法。' },
+        ]
       },
     },
   })
@@ -282,14 +285,126 @@ test('混合提问（库外通用子任务 + 内部制度子任务）暂不外�
     () => {},
     new AbortController().signal,
   )
-  assert.equal(webCalls, 0)
+  assert.deepEqual(webQueries, ['四六级口语考试时间'])
   assert.equal(result.kind, 'answered')
   assert.deepEqual(result.referenceIds, [receipt.referenceId])
-  assert.equal(result.webSources, undefined)
+  assert.equal(result.webSources?.length, 1)
+  assert.equal(result.webSources?.[0]?.title, '四六级口语时间通知')
+  assert.ok(!JSON.stringify(result).includes('折纸'))
   assert.equal(result.steps.length, 2)
-  assert.deepEqual(result.segments?.map(s => s.sourceKind), ['general_reference', 'internal_policy'])
-  assert.ok(result.notices?.some(n => n.includes('非本机构内部规定')))
-  assert.ok(!result.deliverable!.text.includes('非本机构内部规定'))
+  assert.deepEqual(result.segments?.map(s => s.sourceKind), ['web_reference', 'internal_policy'])
+  assert.deepEqual(result.segments?.[0]?.webSourceIds, ['web-1'])
+  assert.equal(result.segments?.[1]?.webSourceIds, undefined)
+  assert.ok(result.notices?.some(n => n.includes('外部网络参考')))
+  assert.ok(!result.deliverable!.text.includes('外部网络参考'))
+})
+
+test('通用分支强弱内检分流：同题手册优先内部零外搜，弱相关价格文档继续走公开通道', async () => {
+  const strongDoc = {
+    ...receipt, documentId: 'mock-speaking', referenceId: 'mock-speaking-1',
+    title: '口语练习手册', section: '口语练习',
+    text: '英语口语练习时，先用简短句子轮流问答，再加入情景对话。',
+  }
+  const weakDoc = {
+    ...receipt, documentId: 'mock-price', referenceId: 'mock-price-1',
+    title: '课程价格体系', section: '口语课报价',
+    text: '线上口语课单期原价6280元。',
+  }
+
+  let strongWebCalls = 0
+  let strongComposeFacts = 0
+  const strongModel: ModelClient = {
+    async generate(request) {
+      const input = JSON.parse(request.input)
+      if (input.candidate) return pass
+      if (!input.tasks) return { tasks: [plan('英语口语怎么练', 'general_knowledge')] }
+      strongComposeFacts = input.facts?.length ?? 0
+      return { clarification: null, claims: [{ taskId: 'a', text: strongDoc.text, parentText: null, referenceIds: [strongDoc.referenceId] }] }
+    },
+  }
+  const strongRes = await createAcademicAgent({
+    search: () => [strongDoc], verifyReferences: () => true, model: strongModel, verifier: modelVerifier(strongModel),
+    webSearch: { name: 'mock', async search() { strongWebCalls++; return [] } },
+  }).generate({ runId: 'r-strong', question: '英语口语怎么练？', history: [], webSearch: true }, () => {}, new AbortController().signal)
+  assert.equal(strongWebCalls, 0)
+  assert.equal(strongComposeFacts, 1)
+  assert.equal(strongRes.kind, 'answered')
+  assert.deepEqual(strongRes.referenceIds, [strongDoc.referenceId])
+
+  const weakQueries: string[] = []
+  const weakModel: ModelClient = {
+    async generate(request) {
+      const input = JSON.parse(request.input)
+      if (input.candidate) return pass
+      if (!input.tasks) return { tasks: [plan('英语口语怎么练', 'general_knowledge')] }
+      return { title: '口语练习建议', steps: ['每天跟读短句10分钟。'], usedWebIds: ['web-1'] }
+    },
+  }
+  const weakRes = await createAcademicAgent({
+    search: () => [weakDoc], verifyReferences: () => true, model: weakModel, verifier: modelVerifier(weakModel),
+    webSearch: { name: 'mock', async search(q) { weakQueries.push(q); return [{ title: '口语训练法', url: 'https://example.org/s', snippet: '跟读短句。' }] } },
+  }).generate({ runId: 'r-weak', question: '英语口语怎么练？', history: [], webSearch: true }, () => {}, new AbortController().signal)
+  assert.deepEqual(weakQueries, ['英语口语怎么练'])
+  assert.equal(weakRes.kind, 'insufficient')
+  assert.equal(weakRes.webSources?.length, 1)
+})
+
+test('排课核实不混入退款步骤、无模型模式返回明确提示、线上试听与未核活动返回定向核实', async () => {
+  const schedModel: ModelClient = {
+    async generate(request) {
+      const input = JSON.parse(request.input)
+      if (!input.tasks) {
+        return {
+          tasks: [
+            { ...plan('这位学员的正式课现在排好了吗？', 'actual_record'), id: 'a' },
+            { ...plan('家长问还是原来的老师吗，帮我回一句。', 'parent_message'), id: 'b' },
+          ],
+        }
+      }
+      return { claims: [] }
+    },
+  }
+  const schedRes = await createAcademicAgent({
+    search: () => [], verifyReferences: () => true, model: schedModel, verifier: async () => pass,
+  }).generate({ runId: 'r-sched', question: '这位学员的正式课现在排好了吗？家长问还是原来的老师吗，帮我回一句。', history: [] }, () => {}, new AbortController().signal)
+  assert.equal(schedRes.kind, 'needs_verification')
+  assert.match(schedRes.conclusion ?? '', /排课或办理记录/u)
+  assert.doesNotMatch(JSON.stringify(schedRes), /退款|财务/u)
+
+  let localSearches = 0
+  const noModelRes = await createAcademicAgent({
+    search: () => { localSearches++; return [] }, verifyReferences: () => true,
+  }).generate({ runId: 'r-nomodel', question: '怎么开票？', history: [] }, () => {}, new AbortController().signal)
+  assert.equal(localSearches, 0)
+  assert.equal(noModelRes.kind, 'needs_verification')
+  assert.match(noModelRes.title, /当前模式无法生成答复/u)
+
+  const trialDenyModel: ModelClient = {
+    async generate(request) {
+      const input = JSON.parse(request.input)
+      if (input.candidate) return { pass: false, issues: [{ field: 'steps', reason: '原问属于本机构线上试听预约红线' }] }
+      if (!input.tasks) return { tasks: [plan('帮我约一下线上试听课', 'general_knowledge')] }
+      return { title: '试听', steps: ['可以约线上试听。'] }
+    },
+  }
+  const trialRes = await createAcademicAgent({
+    search: () => [], verifyReferences: () => true, model: trialDenyModel, verifier: modelVerifier(trialDenyModel),
+  }).generate({ runId: 'r-online-trial', question: '帮我约一下线上试听课', history: [] }, () => {}, new AbortController().signal)
+  assert.equal(trialRes.kind, 'needs_verification')
+  assert.match(trialRes.conclusion ?? '', /不支持线上试听预约/u)
+
+  const emptyInternalModel: ModelClient = {
+    async generate(request) {
+      const input = JSON.parse(request.input)
+      if (!input.tasks) return { tasks: [plan('国庆内部特惠活动价是多少', 'method')] }
+      return { claims: [] }
+    },
+  }
+  const emptyInternalRes = await createAcademicAgent({
+    search: () => [], verifyReferences: () => true, model: emptyInternalModel, verifier: async () => pass,
+  }).generate({ runId: 'r-empty-internal', question: '国庆内部特惠活动价是多少', history: [] }, () => {}, new AbortController().signal)
+  assert.equal(emptyInternalRes.kind, 'needs_verification')
+  assert.match(emptyInternalRes.conclusion ?? '', /未在现行已审核制度中查到/u)
 })
 
 test('联网开启且内部无匹配时，闲聊问候与内部制度题均严禁发起外部搜索', async () => {
