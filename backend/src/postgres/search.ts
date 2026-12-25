@@ -118,7 +118,7 @@ function parseAliases(raw: string): string[] {
   return parsed;
 }
 
-function buildTsQuery(rawQuery: string, maxInputLength: number): string | null {
+export function buildTsQuery(rawQuery: string, maxInputLength: number): string | null {
   const terms = tokenize(rawQuery.slice(0, maxInputLength));
   const lexemes: string[] = [];
   const seen = new Set<string>();

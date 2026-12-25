@@ -7,7 +7,9 @@ import cookie from '@fastify/cookie';
 import { registerWorkbenchRoutes, type AppOptions } from '../app.js';
 import { registerWikiReviewRoutes } from '../wiki-routes.js';
 import { createStaticHosting } from '../static-hosting.js';
-import { registerRemainingWorkbenchRoutes } from './workbench-routes.js';
+import { postgresReader } from '../integration/knowledge.js';
+import { parseGrants, registerKnowledgeTools } from '../integration/routes.js';
+import { registerRemainingWorkbenchRoutes, workspaceTransaction } from './workbench-routes.js';
 import { registerCanonicalRoutes } from './canonical-routes.js';
 import { registerDocumentRoutes } from './document-routes.js';
 import { executeLocalRun } from './local-run.js';
@@ -405,6 +407,8 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       items: await workbench.listFeedback(await requireOwner(request)),
     }));
     registerDocumentRoutes(app, store.pool, schema, requireOwner, store, requireAccount, canonical.search);
+    registerKnowledgeTools(app, postgresReader(workspaceTransaction(store, schema)),
+      parseGrants(process.env.WORKBENCH_KNOWLEDGE_GRANTS));
     const wikiEnabled = options.wikiEnabled ?? process.env.WORKBENCH_WIKI_ENABLED === 'true';
     const autoReview = wikiEnabled && (options.autoReview ?? process.env.WORKBENCH_WIKI_AUTO_REVIEW === 'true');
     const reviewers = new Set(options.wikiReviewerIds ?? (process.env.WORKBENCH_WIKI_REVIEWER_IDS ?? '')

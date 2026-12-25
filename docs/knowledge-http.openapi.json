@@ -1,0 +1,680 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "LeaderMindAgent 教务知识只读工具",
+    "version": "1.0.0",
+    "description": "服务端联调。替换示例域名。仅按服务身份授权固定文档版本，天关个人权限待接入。每个服务每个进程每分钟最多 60 次，请求体上限 8192 字节。"
+  },
+  "servers": [
+    {
+      "url": "https://example.invalid/api/integration/v1/knowledge"
+    }
+  ],
+  "security": [
+    {
+      "gatewayAuth": []
+    }
+  ],
+  "paths": {
+    "/search": {
+      "post": {
+        "operationId": "searchKnowledge",
+        "summary": "检索教务知识片段",
+        "description": "无命中返回空数组。仅发送当前问题所需的简短检索词，不传完整聊天。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500,
+                    "description": "检索词"
+                  },
+                  "topK": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10,
+                    "default": 5
+                  }
+                },
+                "required": [
+                  "query"
+                ]
+              },
+              "example": {
+                "query": "公司开票需要准备什么",
+                "topK": 3
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "查询成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "description": "服务端请求追踪号"
+                    },
+                    "matches": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "documentId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "description": "服务端分配的稳定文档编号，不能传文件路径。"
+                          },
+                          "version": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "description": "当前版本标识，按原样回传。"
+                          },
+                          "title": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "已授权标题"
+                          },
+                          "passageId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "description": "该版本的段落编号"
+                          },
+                          "section": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "章节"
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "可用正文"
+                          }
+                        },
+                        "required": [
+                          "documentId",
+                          "version",
+                          "title",
+                          "passageId",
+                          "section",
+                          "text"
+                        ]
+                      },
+                      "maxItems": 10
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "matches"
+                  ]
+                },
+                "example": {
+                  "requestId": "trace-demo",
+                  "matches": [
+                    {
+                      "documentId": "demo-invoice",
+                      "version": "v1",
+                      "title": "开票办理说明（合成测试）",
+                      "passageId": "p1",
+                      "section": "开票材料",
+                      "text": "申请前先确认公司抬头与收票邮箱。"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求字段错误，或传入不受支持的路径和权限参数。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "凭证缺失、无效或已撤销。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "无权使用此工具。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资料不存在或当前身份不可见。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "仍有访问权限，但版本或游标已变化，请重新查询。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "请求过于频繁。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "授权或知识服务不可用，停止返回资料。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/read": {
+      "post": {
+        "operationId": "readKnowledge",
+        "summary": "按编号读取原文",
+        "description": "有段落编号时仅返回授权段落，不带编号时按页返回已授权文档的可用正文。指定段落时不可传 limit 或 cursor。分页可持续请求，直到不再返回 nextCursor。仅支持文本，不提供服务器任意文件或二进制附件。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "documentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "服务端分配的稳定文档编号，不能传文件路径。",
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "当前版本标识，按原样回传。",
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"
+                  },
+                  "passageId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "该版本的段落编号",
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "上一页返回的游标，绑定服务身份、授权范围及结果集。"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20,
+                    "default": 10
+                  }
+                },
+                "required": [
+                  "documentId",
+                  "version"
+                ],
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "passageId",
+                        "cursor"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "passageId",
+                        "limit"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "example": {
+                "documentId": "demo-invoice",
+                "version": "v1",
+                "passageId": "p1"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "查询成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "description": "服务端请求追踪号"
+                    },
+                    "documentId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "description": "服务端分配的稳定文档编号，不能传文件路径。"
+                    },
+                    "version": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "description": "当前版本标识，按原样回传。"
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "已授权标题"
+                    },
+                    "passages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "passageId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "description": "该版本的段落编号"
+                          },
+                          "section": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "章节"
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "可用正文"
+                          }
+                        },
+                        "required": [
+                          "passageId",
+                          "section",
+                          "text"
+                        ]
+                      },
+                      "maxItems": 20
+                    },
+                    "nextCursor": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2048,
+                      "description": "上一页返回的游标，绑定服务身份、授权范围及结果集。"
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "documentId",
+                    "version",
+                    "title",
+                    "passages"
+                  ]
+                },
+                "example": {
+                  "requestId": "trace-demo",
+                  "documentId": "demo-invoice",
+                  "version": "v1",
+                  "title": "开票办理说明（合成测试）",
+                  "passages": [
+                    {
+                      "passageId": "p1",
+                      "section": "开票材料",
+                      "text": "申请前先确认公司抬头与收票邮箱。"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求字段错误，或传入不受支持的路径和权限参数。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "凭证缺失、无效或已撤销。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "无权使用此工具。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资料不存在或当前身份不可见。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "仍有访问权限，但版本或游标已变化，请重新查询。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "请求过于频繁。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "授权或知识服务不可用，停止返回资料。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/list": {
+      "post": {
+        "operationId": "listKnowledge",
+        "summary": "列出可见文档（按需）",
+        "description": "仅在工作台需要浏览目录时启用，结果只含当前授权范围的文档元数据。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "cursor": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "上一页返回的游标，绑定服务身份、授权范围及结果集。"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20,
+                    "default": 10
+                  }
+                },
+                "required": []
+              },
+              "example": {
+                "limit": 10
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "查询成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "requestId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "description": "服务端请求追踪号"
+                    },
+                    "documents": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "documentId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "description": "服务端分配的稳定文档编号，不能传文件路径。"
+                          },
+                          "version": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "description": "当前版本标识，按原样回传。"
+                          },
+                          "title": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "已授权标题"
+                          }
+                        },
+                        "required": [
+                          "documentId",
+                          "version",
+                          "title"
+                        ]
+                      },
+                      "maxItems": 20
+                    },
+                    "nextCursor": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2048,
+                      "description": "上一页返回的游标，绑定服务身份、授权范围及结果集。"
+                    }
+                  },
+                  "required": [
+                    "requestId",
+                    "documents"
+                  ]
+                },
+                "example": {
+                  "requestId": "trace-demo",
+                  "documents": [
+                    {
+                      "documentId": "demo-invoice",
+                      "version": "v1",
+                      "title": "开票办理说明（合成测试）"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求字段错误，或传入不受支持的路径和权限参数。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "凭证缺失、无效或已撤销。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "无权使用此工具。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资料不存在或当前身份不可见。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "仍有访问权限，但版本或游标已变化，请重新查询。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "请求过于频繁。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "授权或知识服务不可用，停止返回资料。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "gatewayAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "仅在工作台服务端注入联调令牌。"
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "服务端请求追踪号"
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "稳定错误码"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "不返回未授权标题、内部路径或服务凭证。"
+          }
+        },
+        "required": [
+          "requestId",
+          "code",
+          "message"
+        ]
+      }
+    }
+  }
+}
