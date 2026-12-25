@@ -94,7 +94,7 @@ W1 把审核员主动选段与批量扫描分开。多份共享原文经分项�
 
 ## 4. 核心数据模型 / 字段契约
 - **账号与会话**（`backend/src/account-auth.ts`）：`workbench_accounts(id, username, owner_id, role ['leader'|'member'])`、`workbench_account_sessions(digest, account_id, expires_at)`；所有私有数据以 `owner_id`（`sessions.id`）隔离。
-- **结构化答复三段式**（`backend/src/contracts.ts`）：`Answer` 包含独立的 `conclusion`（首行结论）、`deliverable`（可复制正文，支持 `checklist` / `parent_message` 等）和 `notices`（底部资料说明，**严禁混入正文或剪贴板**）。
+- **结构化答复三段式与逐段契约**（`backend/src/contracts.ts`）：`Answer` 包含独立的 `conclusion`（首行结论）、`deliverable`（可复制正文，支持 `checklist` / `parent_message` 等）、可选 `segments?: AnswerSegment[]`（逐段记录 `audience`、`sourceKind`、持久化 `citations`、`webSourceIds` 与 `verified` 状态）和 `notices`（底部资料说明，**严禁混入正文或剪贴板**）。历史重开与经验提炼接口（`/api/knowledge/scripts/extract`，支持 `segmentId` 权威读段）均实时复核引用有效性，来源撤回后自动标 `verified: false` 并阻断一键外发复制与提炼。
 - **知识文档与话术草稿**（`backend/src/knowledge.ts`、`leader-scripts.ts`）：`knowledge_documents` 含 `owner_session`（`NULL` 为团队共享）、`category`（`policy` | `leader_script`）、`version`、`active`、`withdrawn`；`leader_script_drafts` 保存未发布草稿，确认前不入索引。
 - **核心输出护栏**（`backend/test/output-mode-guardrails.test.ts`）：`checklist`、`parent_message`、`trial_rule`、`needs_more_info`、`insufficient`、`needs_verification` 走确定性交付，仅普通有据 `method` 问答允许模型润色；**任何改动不得删减护栏断言**。
 

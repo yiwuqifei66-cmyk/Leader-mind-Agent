@@ -32,7 +32,7 @@
 - [x] **试用反馈 / 问题收集**：侧栏固定「试用反馈」入口，与答复下「反馈有误」共用统一 `feedback` 表且独立于对话生命周期（删对话不删反馈）；网页端严格按账号隔离（全员仅见与导出本人意见，支持 Markdown/CSV），全量汇总通过本机 `npm run feedback:export` 导出。
 - [x] **知识文件调取与导出**：支持为知识文档关联 PDF/DOCX/XLSX/MD/TXT 原件（存工作库 `knowledge_files` 表，上限 20 MiB，含魔数/编码校验），所有生效资料亦支持导出 Markdown；提供本机 `npm run knowledge:attach-file` 预置命令、知识库页按角色上传/下载（团队原件限 `leader`、个人原件仅本人可见），以及对话内确定性「要文件」路由返回可下载文件卡片（查无此件明确告知，绝不编造）。
 - [x] **知识库人机双层解耦与权威引用**：将面向人阅读管理的「权威人读文档库」（`canonical_documents`，按 7 大教务业务板块分类）与后台 AI 检索切片（`knowledge_documents` / FTS5）通过强溯源表（`knowledge_canonical_links`）解耦；对话气泡引用与右侧原文抽屉自动映射为给人看的权威手册章节与原件下载（隐藏 `K01` 等内部碎片名）；知识库页普通成员仅见「我的资料」，`leader` 额外拥有分板块的「团队资料管理」Tab。
-- [x] **受控联网搜索、库外分层放行与外部参考隔离**：基于统一 `WebSearchProvider` 抽象（支持独立 `WORKBENCH_WEB_SEARCH_API_KEY` 解耦、15 分钟内存缓存、12 秒超时优雅降级与代码级「先内后外」硬锁），通过大模型语义意图（`general_knowledge` / `general_parent_message`）将「本机构专属红线」与「公开通用专业知识/通用沟通参考」分轨处理：内部已命中时严禁联网覆盖；内部缺口且属库外常识时自动联网检索或平滑降级为 AI 通用参考，独立走负向红线核验并按 `仅网络参考 / 通用参考 / 沟通参考` 标签与底部隔离免责声明展示，绝不混入正式引用、剪贴板或团队经验候选；配套固定 4 组归因评测脚本 `scripts/eval-kb-attribution.mjs`。
+- [x] **受控联网搜索、库外分层放行与逐段隔离交付**：基于统一 `WebSearchProvider` 抽象（支持独立 `WORKBENCH_WEB_SEARCH_API_KEY` 解耦、15 分钟内存缓存、12 秒超时优雅降级与前置门禁 `canSearchWeb`），通过大模型语义意图（`general_knowledge` / `general_parent_message`）将「本机构专属红线」与「公开通用专业知识/通用沟通参考」分轨处理：强匹配内部已审核手册时优先走内部且零外搜；混合提问仅脱敏外搜独立公开子问题并按 `AnswerSegment` 逐段绑定来源与外链（过滤无关网页），历史重开及经验提炼实时复核引用有效性；前端按段展示来源标签与统一区分受众的复制按钮/提示，支持按账号会话保留草稿与附件切换确认；配套校准版离线评分器 `scripts/eval-kb-attribution-scorer.mjs` 与 4 组归因脚本 `scripts/eval-kb-attribution.mjs`。
 - [x] **生产同源部署**。应用同源托管前端与 API，使用独立 PostgreSQL 17。参见[生产部署与恢复](RUNBOOK.md#生产-postgresql-17)和[老师试用说明](ops/TRIAL_ACCESS.md)。
 - [ ] **正式业务验收与制度口径定稿（进行中）**：待业务方确认 62 份待核样例的现行正式制度口径（缺口见 [KNOWLEDGE_GAPS.md](KNOWLEDGE_GAPS.md)）。
 - [ ] **空壳片段过滤与预览同节上下文（待排期）**：提升引用片段正文完整度。
