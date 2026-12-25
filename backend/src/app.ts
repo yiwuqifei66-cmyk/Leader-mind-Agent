@@ -902,7 +902,8 @@ export function createApp(options: AppOptions = {}) {
     if (segmentId && message === undefined) throw badInput('来源消息')
     const source = store.knowledgeSource(actor.ownerId, conversation === undefined ? undefined : uuid(conversation, '来源对话'),
       message === undefined ? undefined : uuid(message, '来源消息'))
-    const authoritativeSegmentText = source.messageId ? assertExtractableSourceAnswer(source.answer, segmentId) : undefined
+    const liveAnswer = source.runId ? runs.visibleRun(store.ownedRun(actor.ownerId, source.runId), actor.ownerId).answer : source.answer
+    const authoritativeSegmentText = source.messageId ? assertExtractableSourceAnswer(liveAnswer, segmentId) : undefined
     const rawText = authoritativeSegmentText ?? rawTextInput
     const draft = await scripts.extract(actor, { rawText, conversationId: source.conversationId, messageId: source.messageId,
       ...(hint === undefined ? {} : { scenarioHint: requiredText(hint, '适用场景提示', 600) }) })

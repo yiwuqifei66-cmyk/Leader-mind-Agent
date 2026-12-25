@@ -754,7 +754,11 @@ export function createAcademicAgent(options: Options): AgentAdapter {
               key.documentId === hit.documentId && key.version === hit.version && key.passageId === hit.passageId))))
           : []
         const linked = linkedCards.length === 1 ? linkedCards[0] : undefined
-        const boundCard = linked && matchesTopic(linked, facts.filter(hit => isCompleteCard(hit) || (hit.status === 'reviewed' && !isHandbook(hit))), input.question) ? linked : undefined
+        const hasReviewedRule = facts.some(hit => hit.status === 'reviewed' && !isHandbook(hit) && hit.documentId.startsWith('rule-'))
+        const asksConcreteRuleDetail = /现价|原价|优惠价|多少钱|多少课时|几次课|限时优惠|几小时|违约金/u.test(input.question)
+        const boundCard = linked && !(hasReviewedRule && asksConcreteRuleDetail)
+          && matchesTopic(linked, facts.filter(hit => isCompleteCard(hit) || (hit.status === 'reviewed' && !isHandbook(hit))), input.question)
+          ? linked : undefined
         const hasMixedWeb = Boolean(mixedWebSources?.length)
         const validMixedWebIds = hasMixedWeb ? new Set(mixedWebSources!.map(item => item.id)) : undefined
         const draftInput = JSON.stringify(boundCard ? {
