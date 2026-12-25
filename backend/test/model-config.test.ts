@@ -218,3 +218,43 @@ test('one DeepSeek key enables both models and a blank key keeps local rules', (
   assert.ok(catalog.resolve('deepseek-v4-pro').client)
   assert.throws(() => fixture.loadCatalog({ WORKBENCH_MODEL_PROVIDER: 'deepseek' }), /WORKBENCH_MODEL_API_KEY/u)
 })
+
+test('custom /responses relay endpoint embeds schema in instructions and shows modelId as label', async (t) => {
+  const fixture = modelConfigFixture(t)
+  let capturedInstructions = ''
+  const server = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    capturedInstructions = body.instructions
+    response.setHeader('content-type', 'application/json')
+    response.end(JSON.stringify({
+      status: 'completed',
+      output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '```json\n{"ok":true}\n```' }] }],
+    }))
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  t.after(() => new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve())
+  }))
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const catalog = fixture.loadCatalog({
+    WORKBENCH_MODEL_URL: `http://127.0.0.1:${address.port}/v1/responses`,
+    WORKBENCH_MODEL_ID: 'deepseek-v4.1-flash-1214',
+  })
+  assert.equal(catalog.describe().models[0]?.label, 'deepseek-v4.1-flash-1214')
+  assert.equal(catalog.describe().models[0]?.supportsImage, true)
+  const client = catalog.resolve().client
+  assert.ok(client)
+  const res = await client.generate({
+    instructions: 'Return JSON',
+    input: 'ping',
+    schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false },
+  }, new AbortController().signal)
+  assert.deepEqual(res, { ok: true })
+  assert.match(capturedInstructions, /JSON Schema/u)
+})

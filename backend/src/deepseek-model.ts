@@ -10,6 +10,14 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
+function parseJsonPayload(raw: string): unknown {
+  const trimmed = raw.trim()
+  const unwrapped = trimmed.startsWith('```')
+    ? trimmed.replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/u, '').trim()
+    : trimmed
+  return JSON.parse(unwrapped) as unknown
+}
+
 function decodeCompletedOutput(output: unknown[]): unknown {
   const parts: string[] = []
   for (const rawItem of output) {
@@ -22,7 +30,7 @@ function decodeCompletedOutput(output: unknown[]): unknown {
       parts.push(part.text)
     }
   }
-  return JSON.parse(parts.join('')) as unknown
+  return parseJsonPayload(parts.join(''))
 }
 
 async function outputJson(response: Response, signal: AbortSignal): Promise<unknown> {
@@ -122,7 +130,7 @@ async function outputEvents(response: Response, request: ModelRequest, signal: A
     }
     signal.throwIfAborted()
     if (!completedOutput) throw new Error()
-    return output.length ? JSON.parse(output.join('')) as unknown : decodeCompletedOutput(completedOutput)
+    return output.length ? parseJsonPayload(output.join('')) : decodeCompletedOutput(completedOutput)
   } catch (error) {
     signal.throwIfAborted()
     if (error instanceof ModelConnectionError) throw error
@@ -134,25 +142,64 @@ async function outputEvents(response: Response, request: ModelRequest, signal: A
   }
 }
 
-export function createDeepSeekModel(model: DeepSeekModelId, apiKey: string, fetchImpl: typeof fetch = fetch): ModelClient {
-  if (!/^[\x21-\x7e]+$/.test(apiKey)) throw new Error('请填写有效的 WORKBENCH_MODEL_API_KEY。')
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+function responsesEndpointUrl(value: string): string {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error('WORKBENCH_MODEL_URL 必须填写完整的模型接口地址。')
+  }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopbackHosts.has(url.hostname))) {
+    throw new Error('WORKBENCH_MODEL_URL 必须使用 HTTPS，或使用本机回环 HTTP 地址。')
+  }
+  if (url.username || url.password || url.hash || !url.pathname.endsWith('/responses')) {
+    throw new Error('WORKBENCH_MODEL_URL 必须指向 /chat/completions 或 /responses，凭据请通过 WORKBENCH_MODEL_API_KEY 提供。')
+  }
+  return url.toString()
+}
+
+export function createResponsesModel(
+  { url, modelId, apiKey, supportsImage = true, embedSchemaInInstructions = true }: {
+    url: string; modelId: string; apiKey?: string; supportsImage?: boolean; embedSchemaInInstructions?: boolean
+  },
+  fetchImpl: typeof fetch = fetch,
+): ModelClient {
+  const targetUrl = responsesEndpointUrl(url.trim())
+  const model = modelId.trim()
+  const key = apiKey?.trim()
+  const host = new URL(targetUrl).hostname
+  if (!model) throw new Error('启用模型时必须设置 WORKBENCH_MODEL_ID。')
+  if (!key && !loopbackHosts.has(host)) throw new Error('访问远程模型时必须设置 WORKBENCH_MODEL_API_KEY。')
+  if (key && !/^[\x21-\x7e]+$/.test(key)) throw new Error('请填写有效的 WORKBENCH_MODEL_API_KEY。')
+
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    accept: 'text/event-stream, application/json',
+  }
+  if (key) headers.authorization = `Bearer ${key}`
+
   return {
-    ...(model === 'deepseek-flash' ? { supportsImage: true as const } : {}),
+    ...(supportsImage ? { supportsImage: true as const } : {}),
     async generate(request, signal) {
       signal.throwIfAborted()
-      if (request.image && model !== 'deepseek-flash') throw new Error('当前模型无法识别图片。')
+      if (request.image && !supportsImage) throw new Error('当前模型无法识别图片。')
       const input = request.image ? [{ role: 'user', content: [
         { type: 'input_text', text: request.input },
         { type: 'input_image', image_url: `data:${request.image.mediaType};base64,${Buffer.from(request.image.bytes).toString('base64')}` },
       ] }] : request.input
+      const instructions = embedSchemaInInstructions
+        ? `${request.instructions}\n\n严格按以下 JSON Schema 返回唯一纯 JSON 对象（不要输出额外解释或 Markdown 代码块）：${JSON.stringify(request.schema)}`
+        : request.instructions
       let response: Response
       try {
-        response = await fetchImpl(endpoint, {
+        response = await fetchImpl(targetUrl, {
           method: 'POST',
-          headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json', accept: 'text/event-stream, application/json' },
+          headers,
           body: JSON.stringify({
             model,
-            instructions: request.instructions,
+            instructions,
             input,
             reasoning: { effort: request.reasoningEffort ?? 'medium' },
             stream: true,
@@ -164,13 +211,13 @@ export function createDeepSeekModel(model: DeepSeekModelId, apiKey: string, fetc
         })
       } catch {
         signal.throwIfAborted()
-        throw new ModelConnectionError('无法连接 DeepSeek。')
+        throw new ModelConnectionError('无法连接模型服务。')
       }
       request.onResponse?.(response.status)
       if (!response.ok || response.redirected) {
         await response.body?.cancel().catch(() => undefined)
         signal.throwIfAborted()
-        throw new Error(`DeepSeek 请求失败（HTTP ${response.status}）。`)
+        throw new Error(`模型服务请求失败（HTTP ${response.status}）。`)
       }
       const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
       return contentType.includes('application/json') && !contentType.includes('text/event-stream')
@@ -180,4 +227,14 @@ export function createDeepSeekModel(model: DeepSeekModelId, apiKey: string, fetc
         }) : outputEvents(response, request, signal)
     },
   }
+}
+
+export function createDeepSeekModel(model: DeepSeekModelId, apiKey: string, fetchImpl: typeof fetch = fetch): ModelClient {
+  return createResponsesModel({
+    url: endpoint,
+    modelId: model,
+    apiKey,
+    supportsImage: model === 'deepseek-flash',
+    embedSchemaInInstructions: false,
+  }, fetchImpl)
 }

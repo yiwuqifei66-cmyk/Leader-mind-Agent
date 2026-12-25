@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
 import { createConfiguredModel } from './agent/model-client.js'
-import { createDeepSeekModel, deepSeekModelIds } from './deepseek-model.js'
+import { createDeepSeekModel, createResponsesModel, deepSeekModelIds } from './deepseek-model.js'
 import { ModelCatalog } from './model-catalog.js'
 
 const localConfigFile = new URL('../../.data/model.env', import.meta.url)
@@ -29,13 +29,19 @@ function configuredCatalog(config: NodeJS.ProcessEnv): ModelCatalog {
     })))
   }
   if (provider) throw new Error('WORKBENCH_MODEL_PROVIDER 的值无效。')
-  const client = createConfiguredModel(config)
+  const url = config.WORKBENCH_MODEL_URL?.trim()
+  const modelId = config.WORKBENCH_MODEL_ID?.trim()
+  const apiKey = config.WORKBENCH_MODEL_API_KEY?.trim()
+  const isResponses = Boolean(url && /\/responses$/u.test(url.split('?')[0] ?? ''))
+  const client = isResponses
+    ? createResponsesModel({ url: url!, modelId: modelId ?? '', apiKey })
+    : createConfiguredModel(config)
   if (!client) return new ModelCatalog()
 
   // Retrying a stored message must not silently use a different configured endpoint or model.
   const identity = requiredModelVariables.map((name) => config[name]?.trim())
   const id = `configured-${createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 24)}`
-  return new ModelCatalog([{ id, label: '已配置模型', client }])
+  return new ModelCatalog([{ id, label: modelId || '已配置模型', client }])
 }
 
 export function loadWorkbenchModels({
