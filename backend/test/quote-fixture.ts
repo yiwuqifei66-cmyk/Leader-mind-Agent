@@ -1,4 +1,5 @@
-﻿import { randomUUID } from 'node:crypto'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { RequestError, type Answer, type PassageKey } from '../src/contracts.js'
 import { ModelCatalog } from '../src/model-catalog.js'
 import { createAcademicAgent } from '../src/agent/index.js'
@@ -41,6 +42,8 @@ export async function publishQuote(evidence: PostgresEvidenceStore, key: Passage
   if (result.kind !== 'answered') throw new RequestError(409, 'WIKI_CHANGED', '未核实')
   const { referenceIds, ...body } = result
   const answer: Answer = { ...body, id: randomUUID(), citations: [] }
-  await evidence.publish(owner, runId, sequence, answer, referenceIds, text, new Map([[hit.referenceId, hit]]))
-  return { ...answer, citations: [{ ...key, title: hit.title, section: hit.section, status: hit.status, category: hit.category }] }
+  const published = await evidence.publish(owner, runId, sequence, answer, referenceIds, text, new Map([[hit.referenceId, hit]]))
+  assert.deepEqual(published.citations, [{ ...key, title: hit.title, section: hit.section, status: hit.status, category: hit.category }])
+  assert.deepEqual(published.segments?.[0]?.citations, [key])
+  return published
 }

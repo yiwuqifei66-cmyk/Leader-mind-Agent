@@ -68,8 +68,11 @@ test('PG documents enforce account visibility, current versions, download owners
           const input = JSON.parse(request.input)
           if (input.candidate) {
             const [claim] = input.candidate.claims
-            const fact = input.facts.find((item: { id: string }) => item.id === claim?.referenceIds[0])
-            return fact && fact.text === claim.text && input.candidate.referenceIds[0] === fact.id ? pass : reject
+            const resolve = (ref: number | string) => typeof ref === 'number'
+              ? input.facts[ref] : input.facts.find((item: { id: string }) => item.id === ref)
+            const fact = resolve(claim?.referenceIds[0])
+            const claimText = claim?.text ?? input.facts[claim?.textFromFact]?.text
+            return fact && fact.text === claimText && resolve(input.candidate.referenceIds[0]) === fact ? pass : reject
           }
           const query = input.tasks ? input.tasks[0].query : queries.shift()
           assert.ok(query)
