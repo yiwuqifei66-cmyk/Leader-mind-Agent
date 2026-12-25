@@ -281,12 +281,15 @@ export class PostgresEvidenceStore {
         }
       })
       const notices = [...new Set([...(answer.notices ?? []), ...noticesForReferences(checked, ids)])]
+      const published: Answer = { ...answer, ...(persistedSegments?.length ? { segments: persistedSegments } : {}),
+        citations, ...(notices.length ? { notices } : {}) }
       const completed = await client.query(
         `UPDATE runs SET status = 'completed', sequence = sequence + 1, answer_id = $1, answer = $2, text = $3
          WHERE id = $4 AND sequence = $5 AND status = 'running'`,
-        [answer.id, JSON.stringify({ ...answer, ...(persistedSegments?.length ? { segments: persistedSegments } : {}), citations, ...(notices.length ? { notices } : {}) }), text, runId, sequence],
+        [answer.id, JSON.stringify(published), text, runId, sequence],
       )
       if (completed.rowCount !== 1) throw stale()
+      return published
     })
   }
 }

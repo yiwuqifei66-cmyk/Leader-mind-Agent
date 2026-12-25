@@ -29,11 +29,14 @@ type Options = {
   verifyReferences?: (runId: string, ids: readonly string[], signal: AbortSignal, hits: SearchMatch[]) => boolean | Promise<boolean>
 }
 
-function verifierTimeoutMs(override?: number) {
-  const raw = process.env.AGENT_VERIFIER_TIMEOUT_MS
+function timeoutMs(raw: string | undefined, fallback: number, override?: number) {
   const timeout = override ?? (raw && /^\d+$/.test(raw) ? Number(raw) : 0)
   // Node timers overflow to 1 ms above the signed 32-bit limit.
-  return Number.isInteger(timeout) && timeout > 0 && timeout <= 2_147_483_647 ? timeout : 15_000
+  return Number.isInteger(timeout) && timeout > 0 && timeout <= 2_147_483_647 ? timeout : fallback
+}
+
+function verifierTimeoutMs(override?: number) {
+  return timeoutMs(process.env.AGENT_VERIFIER_TIMEOUT_MS, 15_000, override)
 }
 
 // Check server-owned strings after assembly as well as the raw claim sequence.
@@ -494,11 +497,12 @@ export function createAcademicAgent(options: Options): AgentAdapter {
     let moments = false
     let activeTasks: Task[] = []
     let candidate: AgentResult
+    const stepTimeout = timeoutMs(process.env.AGENT_MODEL_STEP_TIMEOUT_MS, 25_000)
     const generate: ModelClient['generate'] = async (request, abort) => {
       abort.throwIfAborted()
       const originalStage = stage
       for (let attempt = 0; ; attempt++) {
-        const limit = AbortSignal.timeout(15_000)
+        const limit = AbortSignal.timeout(stepTimeout)
         const combined = AbortSignal.any([abort, limit])
         try {
           const result = await measure(model).generate(request, combined)
@@ -599,7 +603,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         const budget = Math.floor(deadline - performance.now()) - timeout - 1000
         if (corrections && budget < 3000) return
         const raw = corrections
-          ? await measure(model).generate(request, AbortSignal.any([signal, AbortSignal.timeout(Math.min(15000, budget))]))
+          ? await measure(model).generate(request, AbortSignal.any([signal, AbortSignal.timeout(Math.min(stepTimeout, budget))]))
           : await generate(request, signal)
         signal.throwIfAborted()
         const draft = momentsDraft(raw, hits)
