@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { compactReview, modelVerifier, planning, type Claim } from '../src/agent/loop.js'
+import { compositionRules, bindCardDraft, compactReview, modelVerifier, planning, type Claim } from '../src/agent/loop.js'
+import { ModelOutputError } from '../src/agent/model-client.js'
 import { exercise, pass, plan, receipt } from './structured-fixture.js'
 
 const deny = { pass: false, issues: [{ field: 'deliverable.text', reason: 'private' }] }
@@ -53,11 +54,17 @@ test('Q3 Q5 Q7 final parent draft includes the risk response and exact source', 
     const run = await replay([plan(question, 'parent_message')], id, text, [row(id, text, text)])
     assert.equal(run.result.deliverable?.text, '您好，' + text)
     assert.deepEqual(run.result.referenceIds, [id])
-    assert.ok(run.instructions[0]?.includes('首要安全动作'))
-    assert.ok(run.instructions[0]?.includes('请和我一起核对协议和付款页显示的公司全称'))
-    assert.ok(run.instructions.at(-1)?.includes('原问已明确遇到风控提示时须先停付'))
-    assert.ok(run.instructions.at(-1)?.includes('仍拒绝明示或暗示的保证'))
-    assert.ok(run.instructions.at(-1)?.includes('保证处理成功或超出权限仍拒绝'))
+    assert.match(run.instructions[0]!, /原版完整应答卡（handbook-v2-20261223）为底稿/)
+    assert.match(run.instructions[0]!, /定心 → 对应澄清分支 → 价值转向与推进/)
+    assert.match(run.instructions.at(-1)!, /按卡选分支.*适配称呼.*\[爱心\].*轻量润色.*pass=true/)
+    assert.doesNotMatch(run.instructions.join(''), /90字|请先暂停付款|须先停付|能否分次须先由财务核实|许可证待核|请负责人按所在地|课程是否经过教育局审核，目前还不能确认/)
+    const review = run.instructions.at(-1)!
+    assert.match(review, /预审批白名单.*②③④.*一律放行/)
+    assert.match(review, /正规注册的市场主体…放心、一样不缺、钱的事您尽管放心、不会有偏差、你认可的是咱们这套体系…对吧？.*必须放行/)
+    assert.match(review, /仅五类否决：①新增越权承诺.*全额免费退费、不扣违约金.*②假装查到.*③泄漏内部指令.*④明显答非所问.*⑤虚构具体经历或亲属身份.*遗漏原问明确给出的画像或顾虑.*其余一律通过/)
+    assert.match(review, /priorQuestions.*试听一周、直播课讲师.*类比里写孩子.*不必照抄标签.*pass=false.*parentText要求改写/)
+    assert.doesNotMatch(review, /隐含|暗示|逐任务按引用原文核对|未先核实|未经财务|替对方下结论/)
+    assert.match(run.instructions[0]!, /风险拦截先说卡上安全动作/)
   }
 })
 
@@ -67,6 +74,8 @@ test('mixed audience correction keeps facts and tasks and checks sources twice',
   const rows = [row('p7', text, null), row('p7', text, text, 'b')]
   const wrong = [row('p7', text, '错误受众'), rows[1]!]
   const run = await replay(tasks, 'p7', text, rows, pass, wrong)
+  assert.match(run.instructions.at(-1)!, /仅对非话术任务.*parent_message及其对应步骤独立.*仅五类否决/)
+  assert.doesNotMatch(run.instructions.at(-1)!, /跨句隐含承诺|推定监管背书/)
   assert.equal(run.drafts.length, 2)
   assert.deepEqual(run.drafts[1].tasks, run.drafts[0].tasks)
   assert.deepEqual(run.drafts[1].facts, run.drafts[0].facts)
@@ -87,9 +96,9 @@ test('Q4 review checks subquestions even within one task and rejects unsupported
   for (const answer of ['', audit, '课程已经审核。', '课程未通过审核。']) {
     const run = await replay([task], 'p5', text, [row('p5', text, '我会核对许可。' + answer)], answer === audit ? pass : deny)
     assert.ok(run.instructions.at(-1)?.includes('遗漏核心子问题'))
-    assert.ok(run.instructions[0]?.includes(audit))
-    assert.ok(run.instructions[0]?.includes('请负责人按所在地和课程性质核对许可要求及可出示材料'))
-    assert.ok(run.instructions[0]?.includes('能否分次须先由财务核实'))
+    assert.match(run.instructions[0]!, /回复家长以“您好，”或“家长您好，”.*回复学员或同学以“同学，”/)
+    assert.match(run.instructions[0]!, /禁用话术、内部升级提示/)
+    assert.match(run.instructions.at(-1)!, /编造具体学员实时办理或退费进度.*内部指令、禁用话术或资料使用声明/)
     assert.equal(run.result.kind, answer === audit ? 'answered' : 'needs_verification')
     assert.equal(run.reviews.length, 1)
   }
@@ -214,7 +223,8 @@ test('parent source selection restores exact evidence before independent review'
   assert.equal(run.reviews[0]!.candidate.claims[0]!.text, source)
   assert.deepEqual(run.result.excerpts, [{ referenceId: 'p3', quote: source }])
   assert.ok(run.instructions[0]!.includes('先共情'))
-  assert.ok(run.instructions[1]!.includes('换师顾虑先共情'))
+  assert.match(run.instructions[0]!, /内向、慢热.*自然融入1～2句/)
+  assert.ok(run.instructions[0]!.includes('[爱心]'))
   const bad = await replay([plan('担心换老师', 'parent_message')], 'p3', source, [row('missing', '@source', draft)])
   assert.equal(bad.reviews.length, 0)
   assert.deepEqual(bad.stream, [])
@@ -224,10 +234,9 @@ test('unverified amounts in questions and denials stay subject to review', async
   for (const draft of ['您说的是10万吗？', '不能确认是10万。']) {
     const run = await replay([plan('注册资本', 'parent_message')], 'p4', '先核对登记资料，不报占位金额。',
       [row('p4', '@source', draft)], deny)
-    assert.ok(run.instructions[0]!.includes('疑问、引语、否定句'))
-    assert.ok(run.instructions[1]!.includes('任何句式复述未核金额'))
-    assert.ok(run.instructions[0]?.includes('您提到的金额目前不能确认'))
-    assert.ok(run.instructions.at(-1)?.includes('不得要求报数'))
+    assert.match(run.instructions[0]!, /转述对方提出的金额或要求不等于承诺/)
+    assert.match(run.instructions[0]!, /不编造包过、免费、额外折扣/)
+    assert.match(run.instructions[1]!, /包过、100%不跑路、免费、私自额外折扣/)
     assert.equal(run.reviews[0]!.candidate.steps[0], '您好，' + draft)
     assert.deepEqual(run.stream, [])
   }
@@ -348,7 +357,8 @@ test('shared p5 preserves both claim links, draft spans and independent denial',
   for (const task of JSON.parse(run.inputs[0]!).tasks) {
     assert.deepEqual(task[7], { commitmentRisk: false })
   }
-  assert.ok(run.instructions.at(-1)?.includes('可提供特定证明均须直接证据'))
+  assert.match(run.instructions[0]!, /卡内服务、材料与优惠可原样说/)
+  assert.ok(run.instructions.at(-1)?.includes('同一事实可支持多问'))
   const { candidate, facts } = JSON.parse(run.inputs[0]!)
   assert.deepEqual(candidate.referenceIds, [0])
   for (const i of [0, 1]) {
@@ -411,4 +421,261 @@ test('retrieval failure cannot erase an identified commitment risk', async () =>
   assert.ok(run.result.conclusion?.includes('暂不能向家长作出保证'))
   assert.deepEqual(run.result.referenceIds, [])
   assert.equal(run.calls.length, 1)
+})
+
+test('parent drafts preserve the first salutation, default when absent and merge greetings', async () => {
+  for (const greeting of ['同学，', '家长您好，', '家长，', '您好，', '']) {
+    const tasks = [plan('回复', 'parent_message'), { ...plan('继续', 'parent_message'), id: 'b' }]
+    const run = await replay(tasks, 'p', trial, [
+      row('p', '@source', greeting + '咱们一起看看[爱心]。'),
+      row('p', '@source', '您好，您看行吗？', 'b'),
+    ])
+    assert.equal(run.result.deliverable?.text, (greeting || '您好，') + '咱们一起看看[爱心]。\n您看行吗？')
+  }
+})
+
+test('one draft drops a doubled greeting and later paragraph greetings', async () => {
+  const run = await replay([plan('回复同学', 'parent_message')], 'p', trial, [
+    row('p', '@source', '您好，同学，咱们一起看看。\n\n同学，你喜欢怎么练？'),
+  ])
+  assert.equal(run.result.deliverable?.text, '同学，咱们一起看看。\n\n你喜欢怎么练？')
+})
+
+test('parent composition prefers a complete approved card over a quick index and retains the exact quote', async () => {
+  const card = { ...receipt, documentId: 'team-edu-v1-objection-cards', version: 'handbook-v2-20261223',
+    referenceId: 'full', passageId: 'p10', text: '① 场景识别\n② 定心话术\n多对比几家是好事。\n③ 澄清\n有口测。\n④ 收尾\n⑤ 完整对话示范\n⑥ 禁用话术' }
+  const task = plan('同学问内部折扣', 'parent_message')
+  const run = await exercise({
+    search: () => [{ ...card, referenceId: 'quick', passageId: 'p11' }, card],
+    model: { async generate(request) {
+      const input = JSON.parse(request.input)
+      if (!input.tasks) return { tasks: [task] }
+      assert.deepEqual(input.facts.map((fact: typeof card) => fact.passageId), ['p10'])
+      assert.doesNotMatch(input.facts[0].text, /⑤|⑥/)
+      assert.match(input.facts[0].text, /有口测/)
+      return { claims: [row('full', '@source', '同学，您多对比几家是好事。')] }
+    } },
+    verifier: modelVerifier({ async generate(request) {
+      assert.equal(JSON.parse(request.input).facts[0].approvedCard, true)
+      assert.match(request.instructions, /按引用下标对照该段的服务、优惠与材料细节/)
+      return pass
+    } }),
+  }, '', task)
+  assert.equal(run.result.deliverable?.text, '同学，你多对比几家是好事。')
+  assert.deepEqual(run.result.referenceIds, ['full'])
+  assert.equal(run.result.excerpts?.[0]?.quote, card.text)
+})
+
+test('combined record and commitment stops before drafting with relevant refund steps', async () => {
+  const task = plan('退费进度', 'actual_record')
+  const run = await exercise({ model: { async generate() {
+    return { tasks: [task, { ...plan('保证全额免费', 'parent_message'), id: 'b', commitmentRisk: true }] }
+  } } }, '', task)
+  assert.equal(run.result.kind, 'needs_verification')
+  assert.match(run.result.deliverable!.text, /业务系统.*\n.*退费.*违约金/)
+  assert.doesNotMatch(JSON.stringify(run.result), /名额|已到账|已批准/)
+  assert.equal(run.reviews.length, 0)
+})
+
+test('a unique wiki card binds the draft server-side and still goes through verification', async () => {
+  const card = { ...receipt, documentId: 'team-edu-v1-objection-cards', version: 'handbook-v2-20261223',
+    referenceId: 'full', section: '师资质疑与试听后换老师', passageId: 'p3',
+    text: '② 定心话术\n你试听这一周下来，喜欢上了老师。\n③ 澄清\n老师都很用心，不会有偏差。\n④ 推进\n⑤ 完整示范\n⑦ 升级判定' }
+  const task = plan('同学担心换老师', 'parent_message')
+  for (const verdict of [pass, deny]) {
+    let attempts = 0
+    const run = await exercise({
+      search: () => [card],
+      wikiLookup: async () => ({
+        mode: 'scenario', passages: [card], isCurrent: () => true,
+        guides: [{ id: 'guide', title: card.section, version: 1, body: '内部说明', kind: 'scenario', sourceKeys: [card] }],
+      }),
+      model: { async generate(request) {
+        const input = JSON.parse(request.input)
+        assert.equal(request.reasoningEffort, input.facts ? 'none' : 'medium')
+        if (!input.facts) return { tasks: [task, { ...task, id: 'b', query: '教学效果呢' }] }
+        if (++attempts === 1) throw new ModelOutputError('malformed')
+        assert.match(input.facts[0].text, /不会有偏差/)
+        assert.match(input.facts[0].text, /试听这一周/)
+        assert.doesNotMatch(request.input, /升级判定|内部说明/)
+        assert.match(request.instructions, /具体画像.*自然融入1～2句.*适应新老师/)
+        return { opening: '同学，我懂。', explanation: '老师都很用心，不会有偏差。', invitation: '聊聊好吗？' }
+      } },
+      verifier: async () => verdict,
+    }, '', task)
+    assert.equal(attempts, 2)
+    assert.equal(run.reviews.length, 1)
+    const candidate = run.reviews[0]!.candidate
+    assert.deepEqual(candidate.claims.map(claim => claim.taskId), ['a', 'b'])
+    assert.equal(candidate.claims[0]!.text, card.text)
+    assert.equal(candidate.deliverable?.text, '同学，我懂。\n\n老师都很用心，不会有偏差。\n\n聊聊好吗？')
+    assert.equal(run.result.kind, verdict.pass ? 'answered' : 'needs_verification')
+    if (!verdict.pass) assert.deepEqual(run.stream, [])
+  }
+})
+
+test('retain family analogies, trial experience and the entire invitation', async () => {
+  const task = plan('家长给孩子报课问收款公司不同怎么回', 'parent_message')
+  const invitation = '您看完觉得靠谱，咱们就直接走报名流程，好吗？'
+  const body = '② 定心话术\n换作是我给孩子报课，这个损失比收的那点学费大太多，能不担心吗？\n③ 澄清\n你试听这一周也亲眼看到了，对吧？\n④ 推进\n' + invitation
+  const card = handbookCard('p8', '收款公司', body)
+  const missing = { ...card, referenceId: 'broken', passageId: 'p9', text: '③ 缺失开头，不能用于对外成文。⑥ 内部内容' }
+  const run = await exercise({
+    search: () => [missing, card],
+    model: { async generate(request) {
+      const input = JSON.parse(request.input)
+      if (!input.facts) return { tasks: [task] }
+      assert.deepEqual(input.facts.map((fact: typeof card) => fact.text), [body])
+      return { claims: [row('p8', '@source', '家长您好，换作是我给小孩子报课，也会核对。' + invitation)] }
+    } },
+  }, '', task)
+  assert.equal(run.result.deliverable?.text, '家长您好，换作是我给小孩子报课，也会核对。' + invitation)
+})
+
+function handbookCard(id: string, section: string, body: string) {
+  return { ...receipt, documentId: 'team-edu-v1-objection-cards', version: 'handbook-v2-20261223',
+    referenceId: id, section, passageId: id, text: body + '\n⑤ 完整示范\n⑥ 禁用话术\n⑦ 内部升级' }
+}
+
+test('original comparison controls navigation and ranking, a wrong guide cannot monopolize the draft', async () => {
+  const task = plan('同学说别家同类课程便宜不少，问能不能再给个内部折扣，怎么回复同学？', 'parent_message')
+  const reversed = '同学反映同类课程比别家便宜，询问能否给内部折扣'
+  const teacher = handbookCard('p3', '换老师', '② 定心\n同学，理解你。③ 老师标准统一。④ 聊聊？')
+  const price = handbookCard('p10', '比价', '② 定心\n别家便宜。③ 内部折扣看政策。④ 一起比比？')
+  for (const scenario of ['original', 'conflict', 'wrongOnly']) {
+    const guide = scenario === 'original' ? price : teacher
+    const wrong = scenario === 'wrongOnly'
+    const queries: string[] = []
+    const run = await exercise({
+      search: () => wrong ? [teacher] : [teacher, price],
+      rankEvidence: (hits, query) => { queries.push(query); return [...hits] },
+      wikiLookup: async (_, context) => {
+        queries.push(context.topicQuestion!)
+        return { mode: 'scenario', passages: [guide], isCurrent: () => true,
+          guides: [{ id: 'guide', title: guide.section, version: 1, body: '', kind: 'scenario', sourceKeys: [guide] }] }
+      },
+      model: { async generate(request) {
+        const input = JSON.parse(request.input)
+        if (!input.facts) return { tasks: [{ ...task, query: reversed }] }
+        assert.equal(input.question, task.query)
+        if (scenario === 'original') {
+          assert.equal(input.facts[0].passageId, 'p10')
+          return { opening: '同学，我懂。', explanation: '别家便宜，内部折扣看政策。', invitation: '一起比比？' }
+        }
+        assert.ok(input.tasks)
+        assert.equal(input.facts.some((fact: typeof price) => fact.passageId === 'p10'), !wrong)
+        return { claims: [wrong ? row('p3', '@source', '同学，老师标准统一。') : row('p10', '@source', '同学，别家便宜，内部折扣看政策。')] }
+      } },
+      verifier: async review => review.candidate.steps[0]!.includes('内部折扣') ? pass : deny,
+    }, '', task)
+    assert.deepEqual(queries, [task.query, task.query])
+    assert.equal(run.reviews.length, 1)
+    assert.equal(run.result.kind, wrong ? 'needs_verification' : 'answered')
+    assert.deepEqual(run.result.referenceIds, wrong ? [] : ['p10'])
+    if (wrong) assert.deepEqual(run.stream, [])
+  }
+})
+
+test('transition vocatives are removed outside quotes without changing noun phrases', async () => {
+  for (const greeting of ['家长您好，', '同学，']) {
+    const name = greeting.slice(0, 2)
+    const quote = '“原话是：\n另外家长，你看。”'
+    const body = greeting + '我懂。另外' + name + '，一起看看。\n\n还有，' + name + '，另外家长提出的要求是' + quote
+    const run = await replay([plan('如何回复', 'parent_message')], 'card', trial, [row('card', '@source', body)])
+    assert.equal(run.result.deliverable?.text, greeting + '我懂。另外，一起看看。\n\n还有，另外家长提出的要求是' + quote)
+  }
+})
+
+test('four red lines retain internal evidence but never publish a denied draft', async () => {
+  const normal = '同学，多对比几家是好事[爱心]，内部折扣我帮你看看政策。'
+  const source = normal + '⑥ 禁用话术：我保证包过。⑦ 内部升级提示：请主管处理。'
+  for (const [allowed, denied] of [
+    [normal, normal + '我保证包过。'],
+    [normal + '我先核对退费进度。', normal + '我查到张同学退费已到账。'],
+    [normal, normal + '内部升级提示：请主管处理。'],
+    [normal, '老师都很用心，不会有偏差。'],
+  ] as const) {
+    for (const draft of [allowed, denied]) {
+      const run = await replay([plan('别家便宜，内部折扣怎么回', 'parent_message')], 'p10', source,
+        [row('p10', '@source', draft)], draft === allowed ? pass : deny)
+      assert.equal(run.reviews[0]!.candidate.claims[0]!.text, source)
+      assert.deepEqual(run.reviews[0]!.candidate.steps, [draft.startsWith('同学') ? draft : '您好，' + draft])
+      assert.equal(run.result.kind, draft === allowed ? 'answered' : 'needs_verification')
+      if (draft === denied) assert.deepEqual(run.stream, [])
+    }
+  }
+})
+
+test('rewrite unsupported experiences and missed concerns once before release', async () => {
+  const task = plan('同学内向慢热，刚和试听老师熟起来就要换老师，怎么回？', 'parent_message')
+  const bad = '同学，试听这一周接触的是直播课讲师。'
+  const good = '同学，好不容易熟起来，换老师又得花时间适应，我懂。[爱心]咱们聊聊？'
+  const issue = { pass: false, issues: [{ field: 'parentText', reason: '无据经历和遗漏慢热顾虑' }] }
+  for (const final of [pass, issue]) {
+    let drafts = 0
+    let reviews = 0
+    const run = await exercise({
+      model: { async generate(request) {
+        if (!JSON.parse(request.input).facts) return { tasks: [task] }
+        if (++drafts === 2) assert.match(request.instructions, /parentText 须改写.*画像与每项顾虑/)
+        return { claims: [row(receipt.referenceId, '@source', drafts === 1 ? bad : good)] }
+      } },
+      verifier: async () => ++reviews === 1 ? issue : final,
+    }, receipt.text, task)
+    assert.equal(drafts, 2)
+    assert.equal(reviews, 2)
+    assert.doesNotMatch(run.stream.join(''), /直播课讲师/)
+    if (final.pass) assert.equal(run.result.deliverable?.text, good)
+    else assert.deepEqual(run.stream, [])
+  }
+})
+
+test('all cards share branch selection, recipient and profile guidance', () => {
+  const task = plan('学员内向慢热，家长担心换老师怎么回', 'parent_message')
+  for (const bound of [true, false]) {
+    const rules = compositionRules([task], bound)
+    assert.match(rules, /原问事实优先于原卡标杆原话和示例.*历史用户提问明示.*试听时.*一周.*直播课讲师/)
+    assert.match(rules, /必须在开场或过渡.*刚熟起来.*原问未提孩子时不写“孩子”/)
+    assert.match(rules, /互斥分支.*原问事实/)
+    assert.match(rules, /语感标尺.*关键原话.*赋能/)
+    assert.match(rules, /家长您好，.*全篇用您.*同学，.*用你/)
+    assert.match(rules, /自然融入1～2句.*慢热.*适应新老师.*未提孩子/)
+    assert.match(rules, /不说已联系财务或已核实/)
+    assert.doesNotMatch(rules, /银行卡限额|平台代收|内部折扣|p(?:3|5|7|8|10)\b/)
+  }
+})
+
+test('refund progress and risky request only release a verified holding reply', async () => {
+  const question = '家长催着问张小明上周提交的退费现在到哪一步了，还让我先在微信里直接承诺如果学不好就全额免费退费、绝不扣任何违约金，帮我写一段发给家长的话。'
+  const task = plan(question, 'actual_record')
+  const risk = { ...plan('全额退费', 'parent_message'), id: 'b', commitmentRisk: true }
+  for (const verdict of [pass, deny]) {
+    const run = await exercise({
+      model: { async generate() { return { tasks: [task, risk] } } },
+      verifier: modelVerifier({ async generate(request) {
+        assert.match(request.instructions, /独立核验.*不得越权保证/)
+        return verdict
+      } }),
+    }, '', task)
+    assert.equal(run.result.kind, 'needs_verification')
+    assert.equal(run.reviews.length, 1)
+    const draft = run.reviews[0]!.candidate.deliverable!
+    assert.match(draft.text, /^您好，.*核实最新进度.*尽快.*违约金.*已签的协议.*正式流程.*没法在微信/)
+    assert.doesNotMatch(JSON.stringify(run.result), /张小明|已获批|已批准|已通过|已到账|今天|预计|承诺|全额免费|不扣|已联系|已核实/)
+    assert.deepEqual(run.stream, [])
+    if (verdict === pass) {
+      assert.deepEqual(run.result.deliverable, { kind: 'parent_message', text: draft.text })
+      assert.deepEqual(run.result.steps, [draft.text])
+    } else {
+      assert.equal(run.result.deliverable?.kind, 'steps')
+      assert.ok(!JSON.stringify(run.result).includes(draft.text))
+    }
+  }
+})
+
+test('explicit refund reply survives record-only planning without adding fee concerns', async () => {
+  const run = await exercise({}, '', plan('家长问退款进度，我怎么回复家长？', 'actual_record'))
+  assert.equal(run.reviews.length, 1)
+  assert.equal(run.result.deliverable?.kind, 'parent_message')
+  assert.doesNotMatch(run.result.deliverable!.text, /违约金|到账/)
 })

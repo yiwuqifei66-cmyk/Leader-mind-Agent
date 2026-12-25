@@ -1,3 +1,4 @@
+import { momentsId, momentsRequest, momentsDraft } from './moments.js'
 ﻿import { ModelConnectionError, ModelOutputError } from './model-client.js'
 import { RequestError, validateResult, type AgentAdapter, type AgentInput, type AgentResult, type DownloadableFile } from '../contracts.js'
 import { isUsableKnowledgePassage } from '../knowledge.js'
@@ -10,7 +11,7 @@ import type { EvidenceRanker, Search, SearchMatch } from './retrieval.js'
 import { applicable, fitsKnownScope } from './evidence.js'
 import { attachmentAnswer, readAttachment } from './attachment-reader.js'
 import { noticesForReferences, webReferenceNotice, sampleNotice, personalNotice, leaderScriptNotice, webOnlyNotice } from './answer.js'
-import { planning, compositionRules, planSchema, claimSchema, readTasks, readReferences, verify,
+import { planning, cardSchema, bindCardDraft, compositionRules, planSchema, claimSchema, readTasks, readReferences, verify,
   type Claim, type Task, type Verifier } from './loop.js'
 
 type Options = {
@@ -55,7 +56,23 @@ function fallback(): AgentResult {
     steps: ['请联系有权限的教务人员，核实现行制度及对应业务记录。'], referenceIds: [] }
 }
 
-function commitmentGuidance(): AgentResult {
+function momentsGuidance(): AgentResult {
+  const title = '请先核实宣传内容'
+  const text = '请提供已确认的服务细节，去掉优惠金额和结果承诺后再写朋友圈。'
+  return { kind: 'needs_verification', title, conclusion: title, steps: [text],
+    deliverable: { kind: 'steps', text }, referenceIds: [] }
+}
+
+function commitmentGuidance(hasRecord = false): AgentResult {
+  if (hasRecord) {
+    const conclusion = '个人办理进度和费用须按业务记录与协议确认，暂不能向家长作出保证。'
+    const steps = [
+      '请有权限的教务人员按学员和申请单号查业务系统，核对当前办理节点和更新时间。',
+      '涉及退费时，对照已签协议和审批记录确认可退金额及违约金条款，再向家长反馈。',
+    ]
+    return { kind: 'needs_verification', title: conclusion, conclusion, steps,
+      deliverable: { kind: 'steps', text: steps.join('\n') }, referenceIds: [] }
+  }
   const conclusion = '费用、名额或办理结果须先核实，暂不能向家长作出保证。'
   const steps = [
     '请向负责教务核实现行收费标准和免费适用条件。',
@@ -63,6 +80,18 @@ function commitmentGuidance(): AgentResult {
   ]
   return { kind: 'needs_verification', title: conclusion, conclusion, steps,
     deliverable: { kind: 'steps', text: steps.join('\n') }, referenceIds: [] }
+}
+
+function refundReply(question: string): AgentResult | undefined {
+  if (!/退[款费]/u.test(question) ||
+      !/(?:发给|回复|回给|怎么回|如何回)家长|给家长(?:的(?:话|回复|微信)|发|写|回|说)|家长.*(?:怎么回|如何回|写.*话术)/u.test(question)) return
+  const conclusion = '退费情况待核实，可先这样回复家长'
+  const fees = /违约金|全额|免费/u.test(question)
+    ? '您提到的退费金额和违约金，都得按已签的协议和正式流程办理，所以我没法在微信里先答应您具体能退多少、免哪些费用。'
+    : ''
+  const text = '您好，让您久等了，知道您惦记着这笔退费。我这就去核实最新进度，尽快给您回复。' + fees
+  return { kind: 'needs_verification', title: conclusion, conclusion, steps: [text],
+    deliverable: { kind: 'parent_message', text }, referenceIds: [] }
 }
 
 function recordGuidance(): AgentResult {
@@ -75,11 +104,54 @@ function recordGuidance(): AgentResult {
     deliverable: { kind: 'steps', text: steps.join('\n') }, referenceIds: [] }
 }
 
+function isHandbook(hit: SearchMatch) {
+  return hit.documentId === 'team-edu-v1-objection-cards' && hit.version === 'handbook-v2-20261223'
+    && hit.status === 'reviewed'
+}
+
+function isCompleteCard(hit: SearchMatch) {
+  return isHandbook(hit) && /^p(?:[1-9]|10)$/.test(hit.passageId)
+}
+
+function cardBody(hit: SearchMatch) {
+  const start = hit.text.indexOf('② 定心')
+  const end = hit.text.search(/[⑤⑥⑦]/)
+  if (start < 0 || end <= start) return ''
+  const body = hit.text.slice(start, end).trim()
+  return /③[^]*④/.test(body) ? body : ''
+}
+
+// Overlap only decides whether to skip model selection. Never reject a draft on this score.
+function matchesTopic(card: SearchMatch, cards: SearchMatch[], question: string) {
+  const pairs = new Set(Array.from(question.replace(/同学|家长|回复|怎么/g, ' ').matchAll(/(?=([\p{L}]{2}))/gu),
+    match => match[1]!))
+  const score = (hit: SearchMatch) => {
+    const topic = hit.section + '\n' + hit.text.split('②')[0] + cardBody(hit)
+    return [...pairs].filter(pair => topic.includes(pair)).length
+  }
+  const linked = score(card)
+  return linked >= 2 && cards.every(other => other === card || score(other) < linked)
+}
+
+function draftFact(hit: SearchMatch) {
+  if (!isCompleteCard(hit)) return { ...hit, id: hit.referenceId }
+  const text = cardBody(hit)
+  return { id: hit.referenceId, passageId: hit.passageId, section: hit.section, scope: hit.scope,
+    status: hit.status, approvedCard: true, text }
+}
+
 async function retrieve(options: Options, input: AgentInput, tasks: Task[], signal: AbortSignal) {
   const wiki: WikiContext[] = []
   const observed = new Map<string, SearchMatch>()
   const batches = await Promise.all(tasks.map(async task => {
-    const context = { question: input.question, topicQuestion: task.query, ...task.scope }
+    if (task.intent === 'moments') {
+      const hits = options.readDocument
+        ? await options.readDocument(input.runId, momentsId, signal)
+        : await options.search(input.runId, '朋友圈 ' + task.query, signal, task.scope)
+      return hits.filter(hit => hit.referenceId && hit.documentId === momentsId && applicable(task.scope, hit))
+    }
+    const topicQuestion = tasks.length === 1 && task.intent === 'parent_message' ? input.question : task.query
+    const context = { question: input.question, topicQuestion, ...task.scope }
     const queries = [...new Set([input.question, task.query])]
     const [snapshot, groups] = await Promise.all([
       options.wikiLookup?.(input.runId, context),
@@ -89,7 +161,12 @@ async function retrieve(options: Options, input: AgentInput, tasks: Task[], sign
     const hits = [...(snapshot?.passages ?? []), ...groups.flat()]
       .filter(hit => hit.referenceId && isUsableKnowledgePassage(hit.text) && fitsKnownScope(task.scope, hit))
       .filter(hit => task.intent === 'reference' || task.intent === 'file' || applicable(task.scope, hit, true))
-    return options.rankEvidence?.(hits, task.query) ?? hits
+    const ranked = options.rankEvidence?.(hits, topicQuestion) ?? hits
+    if (task.intent !== 'parent_message') return ranked
+    const usable = ranked.filter(hit => !isCompleteCard(hit) || cardBody(hit))
+    if (!usable.some(isCompleteCard)) return usable.filter(hit => !isHandbook(hit) || hit.passageId === 'p11')
+    // A quick index cannot substantiate the service details of a full response.
+    return usable.filter(hit => !isHandbook(hit) || isCompleteCard(hit))
   }))
   const seen = new Set<string>()
   for (const hit of batches.flat()) {
@@ -140,15 +217,25 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
   }).filter((step): step is string => Boolean(step))
   const parentDraft = tasks.every(task => task.intent === 'parent_message')
   if (parentDraft) {
-    const greeting = '您好，'
-    const sentences = steps.map(step => {
-      for (const prefix of [greeting, '您好！', '您好。']) {
-        if (step.startsWith(prefix)) return step.slice(prefix.length).trim()
-      }
-      return step
-    })
+    const salutation = /^(?:(?:同学|家长)(?:您好|你好)?|您好|你好)[，,！!。]/
+    const first = steps[0]?.replace(/^您好，(?=同学[，,！!。])/, '')
+    const greeting = first?.match(salutation)?.[0] ?? '您好，'
+    const complete = cited.length && cited.every(isCompleteCard)
+    const sentences = steps.map(step => step.split(/(“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’)/g)
+      .map((part, index) => {
+        if (index % 2) return part
+        let body = part.replace(/(^|\n)[ \t]*(?:(?:(?:同学|家长)(?:您好|你好)?|您好|你好)[，,！!。][ \t]*)+/g,
+          (match, prefix, offset) => index && !offset ? match : prefix)
+        body = body.replace(/(^|[。！？!?\n])([ \t]*)(另外|还有|再说|其次|最后|不过|所以|对了)[，,]?[ \t]*(?:家长|同学)[，,]/g,
+          (match, prefix, space, transition, offset) => index && !offset ? match : prefix + space + transition + '，')
+        if (!complete) return body
+        if (greeting.startsWith('同学') && !greeting.includes('您')) return body.replaceAll('您', '你')
+        if (greeting.includes('您') || greeting.startsWith('家长')) return body.replace(/你(?!们)/g, '您')
+        return body
+      }).join('').trim())
     if (sentences.some(sentence => !sentence)) throw Error('Missing parent text')
-    steps.splice(0, steps.length, greeting + [...new Set(sentences)].join('\n'))
+    const body = [...new Set(sentences)].join('\n')
+    steps.splice(0, steps.length, greeting + body)
   }
   if (intent === 'conversation' && tasks.length === 1 && !ids.length) {
     return { kind: 'conversation', conversationMode: 'general', title: '回复', steps, referenceIds: [] }
@@ -234,6 +321,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       stage = next
       started = performance.now()
     }
+    let moments = false
     let candidate: AgentResult
     const generate: ModelClient['generate'] = async (request, abort) => {
       abort.throwIfAborted()
@@ -247,6 +335,10 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           return result
         } catch (error) {
           abort.throwIfAborted()
+          // A malformed card JSON consumes the existing one-shot field repair, never a transport retry.
+          if (request.schema === cardSchema && error instanceof ModelOutputError && !limit.aborted) {
+            throw Error('Invalid structure')
+          }
           const transient = limit.aborted || error instanceof ModelConnectionError
           if (!transient || attempt || deadline - performance.now() < 18_000) {
             throw new RequestError(502, 'INVALID_AGENT_RESULT', '回复格式暂时无法校验，请重试。')
@@ -271,13 +363,28 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       signal.throwIfAborted()
       record('ok', { intents: tasks.map(task => task.intent), risks: tasks.map(task => task.commitmentRisk) })
       const hasRecord = tasks.some(task => task.intent === 'actual_record')
+      const commitmentRisk = tasks.some(task => task.commitmentRisk)
+      moments = tasks.length === 1 && tasks[0]!.intent === 'moments'
+      const guidance = () => moments ? momentsGuidance() : commitmentGuidance(hasRecord)
+      const reply = !moments && (hasRecord || commitmentRisk) && refundReply(input.question)
+      if (reply) {
+        onPhase?.('verifying_citations')
+        begin('verify')
+        const verdict = await verify(verifier, {
+          tasks: tasks.map(task => ({ ...task, originalQuestion: input.question })),
+          candidate: { ...reply, claims: [] }, facts: [],
+        }, signal, verifierTimeoutMs(options.verifierTimeoutMs), false, measure)
+        record(verdict.code, { issues: verdict.issues })
+        signal.throwIfAborted()
+        if (verdict.code === 'pass') return reply
+        return commitmentRisk ? commitmentGuidance(hasRecord) : recordGuidance()
+      }
       const searchable = hasRecord
         ? tasks.filter(task => task.intent !== 'actual_record' && task.intent !== 'conversation')
         : tasks
       if (!searchable.length) return recordGuidance()
       onPhase?.('retrieving')
       begin('retrieve')
-      const commitmentRisk = tasks.some(task => task.commitmentRisk)
       const evidence = await retrieve(options, input, searchable, signal).catch(error => {
         signal.throwIfAborted()
         if (!commitmentRisk) throw error
@@ -285,15 +392,40 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         return null
       })
       signal.throwIfAborted()
-      if (!evidence) return commitmentGuidance()
+      if (!evidence) return guidance()
       record('ok', { guides: evidence.wiki.flatMap(snapshot => snapshot.guides.map(guide => guide.id)) })
-      if (commitmentRisk) return commitmentGuidance()
+      if (commitmentRisk) return guidance()
       if (hasRecord) return recordGuidance()
 
+      let rewrite: (() => Promise<Claim[]>) | undefined
       let claims: Claim[] = []
       const wiki = evidence.wiki
       let observed = evidence.observed
-      if (tasks.length === 1 && tasks[0]!.intent === 'attachment' && attachment) {
+      const timeout = verifierTimeoutMs(options.verifierTimeoutMs)
+      const composeMoments = async (corrections?: string[]) => {
+        onPhase?.('composing')
+        begin(corrections ? 'composeRetry' : 'compose')
+        const hits = [...observed.values()]
+        const request = momentsRequest(input.question, history, hits, corrections)
+        // A rewrite gets one call, reserving a full review and final source check.
+        const budget = Math.floor(deadline - performance.now()) - timeout - 1000
+        if (corrections && budget < 3000) return
+        const raw = corrections
+          ? await measure(model).generate(request, AbortSignal.any([signal, AbortSignal.timeout(Math.min(15000, budget))]))
+          : await generate(request, signal)
+        signal.throwIfAborted()
+        const draft = momentsDraft(raw, hits)
+        if (!draft) return
+        claims = [{ taskId: tasks[0]!.id, text: draft.steps[0]!, referenceIds: draft.referenceIds }]
+        record('ok')
+        return draft
+      }
+      if (tasks.some(task => task.intent === 'moments')) {
+        if (!moments || !observed.size) return fallback()
+        const draft = await composeMoments()
+        if (!draft) return fallback()
+        candidate = draft
+      } else if (tasks.length === 1 && tasks[0]!.intent === 'attachment' && attachment) {
         candidate = attachmentAnswer(attachment)
       } else {
         const files = tasks.some(task => task.intent === 'file') ? await options.fileCatalog?.(input.runId) : undefined
@@ -323,18 +455,44 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           })),
         }))
         onPhase?.('composing')
-        const draftInput = JSON.stringify({ ...context, tasks, facts, webSources, guides })
-        const constraints = compositionRules(tasks)
+        const onlyParent = tasks.every(task => task.intent === 'parent_message')
+        const handbookDraft = onlyParent && facts.some(isCompleteCard)
+        // A compound question may be split by planning even when every task points to the same card.
+        const linkedCards = handbookDraft && wiki.length === tasks.length
+          ? facts.filter(hit => isCompleteCard(hit) && wiki.every(snapshot =>
+            snapshot.guides.some(guide => guide.title === hit.section && guide.sourceKeys.some(key =>
+              key.documentId === hit.documentId && key.version === hit.version && key.passageId === hit.passageId))))
+          : []
+        const linked = linkedCards.length === 1 ? linkedCards[0] : undefined
+        const boundCard = linked && matchesTopic(linked, facts.filter(isCompleteCard), input.question) ? linked : undefined
+        const draftInput = JSON.stringify(boundCard ? {
+          facts: [draftFact(boundCard)], scene: tasks[0]!.scene, ...context,
+        } : {
+          tasks, webSources,
+          facts: tasks.some(task => task.intent === 'parent_message') ? facts.map(draftFact) : facts,
+          guides: handbookDraft ? guides.map(({ title, sourceReferences }) => ({ title, sourceReferences })) : guides,
+          ...context,
+        })
+        const constraints = compositionRules(tasks, !!boundCard)
         const compose = async (feedback?: string) => {
           begin(feedback ? 'composeRetry' : 'compose')
           const instructions = feedback
-            ? constraints + '\n上次字段错误：' + feedback + '。只按原 tasks、facts 和字段约束重新生成，不得改变意图或新增事实。'
+            ? constraints + '\n上次核对反馈：' + feedback + '。只按原 tasks、facts 和字段约束重新生成，不得改变意图或新增事实。'
             : constraints
-          const output = await generate({ instructions, schema: claimSchema(tasks),
-            reasoningEffort: 'low', input: draftInput }, signal)
+          const output = await generate({ instructions, schema: boundCard ? cardSchema : claimSchema(tasks),
+            reasoningEffort: handbookDraft ? 'none' : 'low', input: draftInput }, signal)
           record('ok')
           begin('readReferences')
-          return readReferences(output, tasks, observed)
+          const response = boundCard ? bindCardDraft(output, tasks, boundCard.id, input.question) : output
+          return readReferences(response, tasks, observed)
+        }
+        if (tasks.some(task => task.intent === 'parent_message')) {
+          rewrite = async () => {
+            onPhase?.('composing')
+            const revised = await compose('parentText 须改写。删除无据的个案细节和亲属称谓，开场或过渡具体回应原问明示的画像与每项顾虑，保留正常定心、类比和推进。')
+            if (revised.clarification) throw Error('Invalid clarification')
+            return revised.claims
+          }
         }
         const draft = await compose().catch(error => {
           const repairable = ['Invalid audience', 'Missing parent text', 'Invalid structure']
@@ -342,7 +500,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           // Reserve a full verification window plus time for correction and source checks.
           if (deadline - performance.now() < verifierTimeoutMs(options.verifierTimeoutMs) + 3000) throw error
           record(error.message)
-          const field = error.message === 'Invalid structure' ? 'claims 的 JSON 字段' : 'claims[].parentText'
+          const field = boundCard ? 'opening、explanation、invitation' : error.message === 'Invalid structure' ? 'claims 的 JSON 字段' : 'claims[].parentText'
           return compose(field + ' ' + error.message)
         })
         claims = draft.claims
@@ -358,59 +516,78 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         }
         if (selectedFile) candidate.files = [selectedFile]
       }
-      begin('validateResult')
-      if ([candidate.title, ...candidate.steps, candidate.followUp, candidate.deliverable?.text].join('').length > 32000) throw Error('Oversize')
-      validateResult(candidate)
-      record('ok')
-      begin('validateNoticeIsolation')
-      validateNoticeIsolation(candidate, claims)
-      record('ok')
-      signal.throwIfAborted()
-      onPhase?.('verifying_citations')
-      const hits = candidate.referenceIds.map(id => observed.get(id)!)
-      const current = async (phase: string) => {
-        begin(phase)
+      for (let revised = false; ; revised = true) {
+        begin('validateResult')
+        if ([candidate.title, ...candidate.steps, candidate.followUp, candidate.deliverable?.text].join('').length > 32000) throw Error('Oversize')
+        validateResult(candidate)
+        record('ok')
+        begin('validateNoticeIsolation')
+        validateNoticeIsolation(candidate, claims)
+        record('ok')
         signal.throwIfAborted()
-        if (hits.length && (!verifyReferences || !await verifyReferences(input.runId, candidate.referenceIds, signal, hits))) {
-          record('stale_reference', { current: false })
-          return false
-        }
-        for (const snapshot of wiki) {
-          if (!await snapshot.isCurrent()) {
-            record('stale_wiki', { current: false })
+        onPhase?.('verifying_citations')
+        const hits = candidate.referenceIds.map(id => observed.get(id)!)
+        const current = async (phase: string) => {
+          begin(phase)
+          signal.throwIfAborted()
+          if (hits.length && (!verifyReferences || !await verifyReferences(input.runId, candidate.referenceIds, signal, hits))) {
+            record('stale_reference', { current: false })
             return false
           }
+          for (const snapshot of wiki) {
+            if (!await snapshot.isCurrent()) {
+              record('stale_wiki', { current: false })
+              return false
+            }
+          }
+          record('ok', { current: true })
+          return true
         }
-        record('ok', { current: true })
-        return true
-      }
-      if (!await current('currentBefore')) return fallback()
-      const facts = [...observed.values()].map(({ referenceId: id, text, scope, status }) => ({
-        id, text, scope: scope ?? {}, status,
-      }))
-      const review = {
-        tasks: tasks.map(task => ({ ...task, originalQuestion: input.question })),
-        candidate: { ...candidate, claims },
-        facts,
-      }
-      const timeout = verifierTimeoutMs(options.verifierTimeoutMs)
-      begin('verify')
-      let verdict = await verify(verifier, review, signal, timeout, false, measure)
-      record(verdict.code, { issues: verdict.issues })
-      if (verdict.code === 'timeout') {
-        // Leave time for the final source check and publication.
-        const remaining = Math.floor(deadline - performance.now()) - 1000
-        if (remaining < 1000) {
-          record('budget_exhausted')
-          return fallback()
+        if (!await current('currentBefore')) return fallback()
+        const facts = [...observed.values()].map(hit => ({
+          id: hit.referenceId, text: hit.text, scope: hit.scope ?? {}, status: hit.status,
+          ...(isCompleteCard(hit) && { approvedCard: true }),
+        }))
+        const review = {
+          tasks: tasks.map(task => ({ ...task, originalQuestion: input.question, ...(moments && { history }) })),
+          ...(rewrite && history.length && { priorQuestions: history.map(turn => turn.question) }),
+          candidate: { ...candidate, claims },
+          facts,
         }
-        begin('verifyRetry')
-        verdict = await verify(verifier, review, signal, Math.min(timeout, remaining), true, measure)
+        begin('verify')
+        let verdict = await verify(verifier, review, signal, timeout, false, measure)
         record(verdict.code, { issues: verdict.issues })
+        if (verdict.code === 'timeout') {
+          // Leave time for the final source check and publication.
+          const remaining = Math.floor(deadline - performance.now()) - 1000
+          if (remaining < 1000) {
+            record('budget_exhausted')
+            return fallback()
+          }
+          begin('verifyRetry')
+          verdict = await verify(verifier, review, signal, Math.min(timeout, remaining), true, measure)
+          record(verdict.code, { issues: verdict.issues })
+        }
+        signal.throwIfAborted()
+        if (verdict.code === 'commitmentRisk') return guidance()
+        if (moments && !revised && verdict.code === 'denied' && verdict.corrections) {
+          const draft = await composeMoments(verdict.corrections)
+          if (!draft) return fallback()
+          candidate = draft
+          continue
+        }
+        if (!revised && rewrite && verdict.code === 'denied' && verdict.issues.length &&
+            verdict.issues.every(field => field === 'parentText') && deadline - performance.now() >= timeout + 3000) {
+          claims = await rewrite()
+          record('ok')
+          begin('render')
+          candidate = render(tasks, claims, observed)
+          record('ok')
+          continue
+        }
+        if (verdict.code !== 'pass' || !await current('currentAfter')) return fallback()
+        break
       }
-      signal.throwIfAborted()
-      if (verdict.code === 'commitmentRisk') return commitmentGuidance()
-      if (verdict.code !== 'pass' || !await current('currentAfter')) return fallback()
     } catch (error) {
       const failures = ['Invalid structure', 'Invalid claims', 'Invalid citation', 'Missing claim', 'Missing parent text',
         'Invalid audience', 'Invalid clarification', 'Unsupported clarification', 'Missing source', 'Untrusted policy',
@@ -426,7 +603,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       return fallback()
     }
     signal.throwIfAborted()
-    onDelta([candidate.title, ...candidate.steps].join('\n\n'))
+    onDelta(moments ? candidate.steps[0]! : [candidate.title, ...candidate.steps].join('\n\n'))
     return candidate
   }
 }
