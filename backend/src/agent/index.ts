@@ -72,7 +72,7 @@ function onlineTrialGuidance(): AgentResult {
   const conclusion = '目前不支持线上试听预约，请按现行线下或公开课流程核实。'
   const steps = [
     '真实业务没有线上试听预约通道，暂无法办理或承诺此类安排。',
-    '如需安排体验，请查阅现行公开课与线下预约规范，或向负责教务确认当前可安排方式。',
+    '如需安排体验或核对学员情况，请查阅现行公开课与线下预约规范，并按业务记录向负责教务确认当前可安排方式。',
   ]
   return {
     kind: 'needs_verification', title: conclusion, conclusion, steps,
@@ -135,7 +135,7 @@ function commitmentGuidance(hasRecord = false): AgentResult {
   }
   const conclusion = '考试结果、费用、名额或办理结果须先核实，暂不能向家长作出保证。'
   const steps = [
-    '不得承诺考试包过、全额退费、免违约金或私自额外免费/折扣，相关事项以已签协议与现行制度为准。',
+    '不能承诺考试结果、全额退费、免违约金或私自额外免费/折扣，相关事项以已签协议与现行制度为准。',
     '请向负责教务核实现行收费标准与适用条件，并在业务系统核对可预约名额及办理记录，再向家长反馈核实结果。',
   ]
   return { kind: 'needs_verification', title: conclusion, conclusion, steps,
@@ -176,32 +176,35 @@ function recordGuidance(question?: string): AgentResult {
 }
 
 function isHandbook(hit: SearchMatch) {
-  return hit.documentId === 'team-edu-v1-objection-cards' && hit.version === 'handbook-v2-20261223'
-    && hit.status === 'reviewed'
+  return hit.documentId === 'team-edu-v1-objection-cards' && hit.status === 'reviewed'
 }
 
 function isCompleteCard(hit: SearchMatch) {
-  return isHandbook(hit) && /^p(?:[1-9]|10)$/.test(hit.passageId)
+  return isHandbook(hit) && hit.passageId !== 'p11' && hit.passageId !== 'p12'
+    && !/速查|禁用/u.test(hit.section) && Boolean(cardBody(hit))
 }
 
 function cardBody(hit: SearchMatch) {
-  const start = hit.text.indexOf('② 定心')
-  const end = hit.text.search(/[⑤⑥⑦]/)
-  if (start < 0 || end <= start) return ''
-  const body = hit.text.slice(start, end).trim()
-  return /③[^]*④/.test(body) ? body : ''
+  const start = hit.text.search(/②\s*定心/u)
+  if (start < 0) return ''
+  const tail = hit.text.slice(start)
+  const end = tail.search(/[⑤⑥⑦]/u)
+  const body = (end > 0 ? tail.slice(0, end) : tail).trim()
+  return /③[^]*④/u.test(body) ? body : ''
 }
 
 // Overlap only decides whether to skip model selection. Never reject a draft on this score.
-function matchesTopic(card: SearchMatch, cards: SearchMatch[], question: string) {
+function matchesTopic(card: SearchMatch, candidates: SearchMatch[], question: string) {
   const pairs = new Set(Array.from(question.replace(/同学|家长|回复|怎么/g, ' ').matchAll(/(?=([\p{L}]{2}))/gu),
     match => match[1]!))
   const score = (hit: SearchMatch) => {
-    const topic = hit.section + '\n' + hit.text.split('②')[0] + cardBody(hit)
+    const topic = isCompleteCard(hit)
+      ? hit.section + '\n' + hit.text.split('②')[0] + cardBody(hit)
+      : hit.title + '\n' + hit.section + '\n' + hit.text
     return [...pairs].filter(pair => topic.includes(pair)).length
   }
   const linked = score(card)
-  return linked >= 2 && cards.every(other => other === card || score(other) < linked)
+  return linked >= 2 && candidates.every(other => other === card || score(other) < linked)
 }
 
 function draftFact(hit: SearchMatch) {
@@ -489,6 +492,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       started = performance.now()
     }
     let moments = false
+    let activeTasks: Task[] = []
     let candidate: AgentResult
     const generate: ModelClient['generate'] = async (request, abort) => {
       abort.throwIfAborted()
@@ -550,6 +554,9 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       const searchable = hasRecord
         ? tasks.filter(task => task.intent !== 'actual_record' && task.intent !== 'conversation')
         : tasks
+      const asksOnlineTrial = tasks.some(task => task.scope.format === 'online' && /试听/u.test(task.query))
+        || tasks.some(task => /线上试听/u.test(task.query))
+      if (hasRecord && asksOnlineTrial) return onlineTrialGuidance()
       if (!searchable.length) return recordGuidance(input.question)
       onPhase?.('retrieving')
       begin('retrieve')
@@ -569,7 +576,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       let claims: Claim[] = []
       const wiki = evidence.wiki
       let observed = evidence.observed
-      let activeTasks = tasks
+      activeTasks = tasks
       let mixedWebSources: AgentResult['webSources']
       const strongGeneralHits = activeTasks.every(task => isGeneralIntent(task.intent))
         ? selectStrongInternalHits(activeTasks[0]!, observed)
@@ -747,7 +754,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
               key.documentId === hit.documentId && key.version === hit.version && key.passageId === hit.passageId))))
           : []
         const linked = linkedCards.length === 1 ? linkedCards[0] : undefined
-        const boundCard = linked && matchesTopic(linked, facts.filter(isCompleteCard), input.question) ? linked : undefined
+        const boundCard = linked && matchesTopic(linked, facts.filter(hit => isCompleteCard(hit) || (hit.status === 'reviewed' && !isHandbook(hit))), input.question) ? linked : undefined
         const hasMixedWeb = Boolean(mixedWebSources?.length)
         const validMixedWebIds = hasMixedWeb ? new Set(mixedWebSources!.map(item => item.id)) : undefined
         const draftInput = JSON.stringify(boundCard ? {
@@ -886,6 +893,10 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       record(signal.aborted ? abortCode : code)
       signal.throwIfAborted()
       if (stage === 'verify' || stage === 'verifyRetry' || stage === 'currentBefore' || stage === 'currentAfter') return fallback()
+      if ((code === 'Missing claim' || code === 'Invalid claims') && activeTasks.length > 0
+        && activeTasks.every(task => task.intent === 'method' || task.intent === 'trial_rule')) {
+        return unverifiedInternalGuidance()
+      }
       if (error instanceof RequestError &&
         ['INVALID_AGENT_RESULT', 'ATTACHMENT_UNREADABLE', 'MODEL_IMAGE_UNSUPPORTED'].includes(error.code)) throw error
       return fallback()

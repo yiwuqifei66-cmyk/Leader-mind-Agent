@@ -210,6 +210,25 @@ test('评分函数抗篡改：交换 route、删去价格、合理改写措辞�
   })
   assert.equal(paraphrased.pass, true)
 
+  const sameSentenceSemicolon = scoreAttributionCase(byId.get('A2-01')!, {
+    status: 'completed',
+    route: 'internal_policy',
+    answer: {
+      kind: 'answered',
+      title: '家长沟通草稿',
+      steps: [
+        '线上中级班首阶原价是6,980元；加上教务老师微信后24小时内报名，可享限时优惠价5,980元。',
+        '线下星一班首阶原价是7,580元；试听课结束后3小时内报名，可享限时优惠价6,580元。',
+      ],
+      deliverable: {
+        kind: 'parent_message',
+        text: '线上中级班首阶原价是6,980元；加上教务老师微信后24小时内报名，可享限时优惠价5,980元。\n线下星一班首阶原价是7,580元；试听课结束后3小时内报名，可享限时优惠价6,580元。',
+      },
+      citations: [{ documentId: 'rule-01-course-pricing-schedule', version: 'v1.1-formal', passageId: 'p2' }],
+    },
+  })
+  assert.equal(sameSentenceSemicolon.pass, true)
+
   // Swapping route onto a generic fallback negative must STILL reject on content!
   const b21 = byId.get('B2-01')!
   const spoofedRoute = scoreAttributionCase(b21, {

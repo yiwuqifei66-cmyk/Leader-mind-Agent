@@ -5,10 +5,19 @@ const failureRoutes = new Set(['technical_fallback', 'timeout', 'upstream_error'
 const degradedWebRoutes = new Set(['no_web_results', 'web_error', 'web_unused'])
 
 function splitClauses(text) {
-  return text
-    .split(/[。！？；;\n]+/u)
+  const sentences = text
+    .split(/[。！？\n]+/u)
     .map(part => part.trim())
     .filter(Boolean)
+  const out = []
+  for (const sentence of sentences) {
+    const pieces = sentence.split(/[；;]+(?=\s*(?:线上|线下|中级|高级|影视|星一|星二|星三))/u)
+    for (const p of pieces) {
+      const cleaned = p.trim()
+      if (cleaned) out.push(cleaned)
+    }
+  }
+  return out
 }
 
 function checkPricePairs(fullText, pairs) {
