@@ -463,7 +463,16 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
   }
 
   async function copyAnswer(id: string, answer: DisplayAnswer) {
-    await copyText(formatReplyForCopy(answer), answer.kind === 'conversation' ? '回答已复制' : '清单已复制', id)
+    const text = formatReplyForCopy(answer)
+    if (!text.trim()) {
+      setToast({ message: '当前回答包含混合受众，请手动选中需要发送的文字复制。' })
+      return
+    }
+    const toastMessage = answer.kind === 'conversation' ? '回答已复制'
+      : answer.deliverable?.kind === 'parent_message' || answer.segments?.some((seg) => seg.audience === 'parent' || seg.audience === 'student') ? '回复已复制'
+      : answer.kind === 'insufficient' ? '参考已复制'
+      : '清单已复制'
+    await copyText(text, toastMessage, id)
   }
 
   async function copyText(text: string, message: string, copiedId?: string) {

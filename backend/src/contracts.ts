@@ -3,6 +3,19 @@ import { sanitizeWebUrl } from './web-search.js'
 export type AnswerKind = 'answered' | 'needs_more_info' | 'insufficient' | 'needs_verification' | 'attachment_read' | 'conversation'
 export type ConversationMode = 'social' | 'general' | 'draft'
 export type AnswerDeliverable = { kind: 'checklist' | 'parent_message' | 'steps'; text: string }
+export type AnswerAudience = 'internal' | 'parent' | 'student' | 'public_moments' | 'general'
+export type AnswerSourceKind = 'internal_policy' | 'web_reference' | 'general_reference' | 'conversation' | 'verification'
+export interface AnswerSegment {
+  id: string
+  taskId?: string
+  audience: AnswerAudience
+  sourceKind: AnswerSourceKind
+  text: string
+  referenceIds?: string[]
+  citations?: PassageKey[]
+  webSourceIds?: string[]
+  verified?: boolean
+}
 
 export type SearchConditions = { campus?: string; format?: 'online' | 'offline' }
 export type AccountRole = 'leader' | 'member'
@@ -134,6 +147,7 @@ export interface AgentResult {
   steps: string[]
   conclusion?: string
   deliverable?: AnswerDeliverable
+  segments?: AnswerSegment[]
   notices?: string[]
   followUp?: string
   files?: DownloadableFile[]
@@ -147,6 +161,21 @@ export interface AgentResult {
 const answerKinds = new Set(['answered', 'needs_more_info', 'insufficient', 'needs_verification', 'attachment_read', 'conversation'])
 const conversationModes = new Set(['social', 'general', 'draft'])
 const deliverableKinds = new Set(['checklist', 'parent_message', 'steps'])
+const answerAudiences = new Set<AnswerAudience>(['internal', 'parent', 'student', 'public_moments', 'general'])
+const answerSourceKinds = new Set<AnswerSourceKind>(['internal_policy', 'web_reference', 'general_reference', 'conversation', 'verification'])
+
+function isValidSegment(value: unknown): value is AnswerSegment {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const seg = value as AnswerSegment
+  return typeof seg.id === 'string' && Boolean(seg.id.trim()) && seg.id.length <= 40
+    && (seg.taskId === undefined || (typeof seg.taskId === 'string' && Boolean(seg.taskId.trim()) && seg.taskId.length <= 40))
+    && answerAudiences.has(seg.audience)
+    && answerSourceKinds.has(seg.sourceKind)
+    && typeof seg.text === 'string' && Boolean(seg.text.trim()) && seg.text.length <= 16_000
+    && (seg.referenceIds === undefined || (Array.isArray(seg.referenceIds) && seg.referenceIds.every((id) => typeof id === 'string' && Boolean(id.trim()))))
+    && (seg.webSourceIds === undefined || (Array.isArray(seg.webSourceIds) && seg.webSourceIds.every((id) => typeof id === 'string' && /^web-[1-5]$/u.test(id))))
+    && (seg.verified === undefined || typeof seg.verified === 'boolean')
+}
 
 export function knowledgeDownloadUrl(documentId: string): string {
   return `/api/knowledge/${encodeURIComponent(documentId)}/download`
@@ -177,9 +206,12 @@ export function validateResult(result: AgentResult): void {
   }
   const { kind, conversationMode, steps, conclusion, deliverable, notices, referenceIds,
     attachmentEvidence, usedMemoryIds, followUp, clarifications, excerpts, files } = result
-  const { webSources } = result
+  const { webSources, segments } = result
   if (webSources !== undefined && (!Array.isArray(webSources) || webSources.length > 5 || !webSources.every(isValidWebSource))) {
     throw new Error('Invalid web sources')
+  }
+  if (segments !== undefined && (!Array.isArray(segments) || segments.length > 32 || !segments.every(isValidSegment))) {
+    throw new Error('Invalid structured answer')
   }
   if (files !== undefined && (kind === 'conversation' || !Array.isArray(files) || !files.every(isDownloadableFile))) {
     throw new Error('Invalid downloadable files')

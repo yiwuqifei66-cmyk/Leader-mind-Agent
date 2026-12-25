@@ -392,6 +392,40 @@ test('message submission sends the explicit web choice while legacy requests omi
   assert.deepEqual(requests, [{ ...base, webSearch: false }, { ...base, webSearch: true }, base])
 })
 
+test('mixed internal and parent segments copy only the external reply, and mixed-source cards show partial badge without candidate', () => {
+  const internalText = '经办老师先核对排课表中的带班安排。'
+  const parentText = '家长您好，我先核对一下带班安排，再回复您。'
+  const mixedAudience: DisplayAnswer = {
+    id: 'mix-aud', kind: 'answered', title: '教务答复',
+    steps: [internalText, parentText],
+    deliverable: { kind: 'steps', text: `${internalText}\n${parentText}` },
+    segments: [
+      { id: 's1', audience: 'internal', sourceKind: 'internal_policy', text: internalText, referenceIds: ['r1'], verified: true },
+      { id: 's2', audience: 'parent', sourceKind: 'internal_policy', text: parentText, referenceIds: ['r1'], verified: true },
+    ],
+    citations: [{ documentId: 'doc', version: '1', passageId: 'p1', title: '排课手册', section: '核对', status: 'reviewed' }],
+  }
+  assert.equal(formatReplyForCopy(mixedAudience), parentText)
+  const audHtml = renderExchange({ id: 'm1', question: '怎么核对并回复家长', status: 'completed', answer: mixedAudience })
+  assert.match(audHtml, /复制家长回复/u)
+
+  const mixedSource: DisplayAnswer = {
+    id: 'mix-src', kind: 'answered', title: '资料参考，办理前请核实',
+    steps: ['先从简短句子开始练习。', '公司开票需公对公转账。'],
+    deliverable: { kind: 'steps', text: '先从简短句子开始练习。\n公司开票需公对公转账。' },
+    segments: [
+      { id: 's1', audience: 'general', sourceKind: 'general_reference', text: '先从简短句子开始练习。', verified: true },
+      { id: 's2', audience: 'internal', sourceKind: 'internal_policy', text: '公司开票需公对公转账。', referenceIds: ['r1'], verified: true },
+    ],
+    notices: ['内部知识库暂缺对应正式条款，以上为通用专业知识与思路参考，非本机构内部规定；涉及报价、退费、协议、资质及具体学员办理，请以公司现行制度或主管确认为准。'],
+    citations: [{ documentId: 'rule-02', version: '1', passageId: 'p1', title: '发票规则', section: '开票', status: 'reviewed' }],
+  }
+  const srcHtml = renderExchange({ id: 'm2', question: '口语怎么练？开票怎么走？', status: 'completed', answer: mixedSource })
+  assert.match(srcHtml, /部分有内部依据/u)
+  assert.doesNotMatch(srcHtml, /有据可答|沉淀为候选经验/u)
+  assert.equal(createExperienceCandidate(mixedSource, '口语与开票', 'conv'), undefined)
+})
+
 test('general-only reference answers show the general badge, keep notice out of copy, and block team candidate creation', () => {
   const body = '四六级口语按等级划定，备考可先练自我介绍与短对话。'
   const notice = '内部知识库暂缺对应正式条款，以上为通用专业知识与思路参考，非本机构内部规定；涉及报价、退费、协议、资质及具体学员办理，请以公司现行制度或主管确认为准。'

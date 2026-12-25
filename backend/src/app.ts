@@ -19,7 +19,7 @@ import { openDatabase, storageTarget, writeTransaction } from './database.js'
 import { feedbackCategoryLabels, formatFeedbackCsv, formatFeedbackMarkdown } from './feedback-export.js'
 import { attachmentDisposition, describeDownload, fileTooLarge, knowledgeFileLimit, KnowledgeFileStore, markdownFileName } from './knowledge-files.js'
 import { capKnowledgeCatalog, KnowledgeStore } from './knowledge.js'
-import { LeaderScripts } from './leader-scripts.js'
+import { assertExtractableSourceAnswer, LeaderScripts } from './leader-scripts.js'
 import { ModelCatalog, type WorkbenchModelCatalog } from './model-catalog.js'
 import { documentLimit, PersonalKnowledge } from './personal-knowledge.js'
 import { PersonalMemory, type MemoryExtractor } from './personal-memory.js'
@@ -899,7 +899,8 @@ export function createApp(options: AppOptions = {}) {
     const message = objectField(request.body, 'messageId')
     const source = store.knowledgeSource(actor.ownerId, conversation === undefined ? undefined : uuid(conversation, '来源对话'),
       message === undefined ? undefined : uuid(message, '来源消息'))
-    const draft = await scripts.extract(actor, { rawText, ...source,
+    if (source.messageId) assertExtractableSourceAnswer(source.answer)
+    const draft = await scripts.extract(actor, { rawText, conversationId: source.conversationId, messageId: source.messageId,
       ...(hint === undefined ? {} : { scenarioHint: requiredText(hint, '适用场景提示', 600) }) })
     return reply.code(201).send(draft)
   })

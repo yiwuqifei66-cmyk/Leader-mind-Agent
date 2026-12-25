@@ -109,6 +109,20 @@ export type UsedMemory = { id: string; text: string; kind: "preference" | "fact"
 
 export type WebSource = { id: string; title: string; url: string; siteName?: string; snippet?: string };
 
+export type AnswerAudience = "internal" | "parent" | "student" | "public_moments" | "general";
+export type AnswerSourceKind = "internal_policy" | "web_reference" | "general_reference" | "conversation" | "verification";
+export type AnswerSegment = {
+  id: string;
+  taskId?: string;
+  audience: AnswerAudience;
+  sourceKind: AnswerSourceKind;
+  text: string;
+  referenceIds?: string[];
+  citations?: { documentId: string; version: string; passageId: string }[];
+  webSourceIds?: string[];
+  verified?: boolean;
+};
+
 export type RunAnswer = {
   id: string;
   kind: "answered" | "needs_more_info" | "insufficient" | "needs_verification" | "attachment_read" | "conversation";
@@ -117,6 +131,7 @@ export type RunAnswer = {
   steps: string[];
   conclusion?: string;
   deliverable?: { kind: "checklist" | "parent_message" | "steps"; text: string };
+  segments?: AnswerSegment[];
   notices?: string[];
   followUp?: string;
   clarifications?: Clarification[];

@@ -1,4 +1,4 @@
-import { replySections } from './dialoguePresentation'
+import { isMixedSourceAnswer, replySections } from './dialoguePresentation'
 import type { DisplayAnswer } from './useWorkbench'
 
 export const experienceCandidateEvent = 'leader:experience-candidate'
@@ -25,6 +25,8 @@ export function createExperienceCandidate(
   answer: DisplayAnswer, situation: string, conversationId: string, runId?: string,
 ): ExperienceCandidate | undefined {
   if (answer.kind !== 'answered' || !answer.id) return undefined
+  if (isMixedSourceAnswer(answer)) return undefined
+  if (answer.segments?.some((seg) => seg.sourceKind !== 'internal_policy')) return undefined
   const references = answer.citations.flatMap((citation) => {
     if (!('documentId' in citation)) return []
     const { documentId, version, passageId } = citation

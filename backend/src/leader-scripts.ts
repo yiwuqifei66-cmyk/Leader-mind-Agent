@@ -59,6 +59,38 @@ export function describeScriptDraft({ scopeJson, ...row }: DraftRow) {
   return { ...row, scope: decodeScope(scopeJson) }
 }
 
+export function assertExtractableSourceAnswer(rawAnswer: unknown): void {
+  if (rawAnswer == null) return
+  let answer: Record<string, unknown> | undefined
+  if (typeof rawAnswer === 'string') {
+    try {
+      const parsed = JSON.parse(rawAnswer) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) answer = parsed as Record<string, unknown>
+    } catch {
+      return
+    }
+  } else if (typeof rawAnswer === 'object' && !Array.isArray(rawAnswer)) {
+    answer = rawAnswer as Record<string, unknown>
+  }
+  if (!answer) return
+  if (answer.kind === 'insufficient') {
+    throw new RequestError(400, 'INVALID_INPUT', '包含外部或通用参考的答复暂不支持直接提炼，请手动整理已核实的内部内容。')
+  }
+  const citations = Array.isArray(answer.citations) ? answer.citations : []
+  const referenceIds = Array.isArray(answer.referenceIds) ? answer.referenceIds : []
+  const webSources = Array.isArray(answer.webSources) ? answer.webSources : []
+  const notices = Array.isArray(answer.notices) ? answer.notices.filter((n): n is string => typeof n === 'string') : []
+  const segments = Array.isArray(answer.segments) ? answer.segments : []
+  const hasNonInternalSegment = segments.some((seg) =>
+    seg && typeof seg === 'object' && (seg as { sourceKind?: unknown }).sourceKind !== 'internal_policy')
+  const hasExternalNotice = notices.some((notice) =>
+    notice.includes('外部网络参考') || notice.includes('非本机构内部规定'))
+  if (webSources.length > 0 || hasNonInternalSegment || hasExternalNotice
+    || (answer.kind === 'answered' && !citations.length && !referenceIds.length)) {
+    throw new RequestError(400, 'INVALID_INPUT', '包含外部或通用参考的混合答复暂不支持直接提炼，请手动整理已核实的内部内容。')
+  }
+}
+
 export function requireLeader(actor: Actor) {
   if (actor.user.role !== 'leader') {
     throw new RequestError(403, 'LEADER_ROLE_REQUIRED', '团队话术只能由 Leader 发布或撤回。')

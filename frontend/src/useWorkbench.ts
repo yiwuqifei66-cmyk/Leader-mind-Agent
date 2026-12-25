@@ -52,6 +52,7 @@ export type DisplayAnswer = {
   steps: string[];
   conclusion?: RunAnswer["conclusion"];
   deliverable?: RunAnswer["deliverable"];
+  segments?: RunAnswer["segments"];
   notices?: RunAnswer["notices"];
   webSources?: RunAnswer["webSources"];
   files?: RunAnswer["files"];

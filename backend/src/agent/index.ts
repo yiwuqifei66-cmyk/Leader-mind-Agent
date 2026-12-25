@@ -1,6 +1,6 @@
 import { momentsId, momentsRequest, momentsDraft } from './moments.js'
 ﻿import { ModelConnectionError, ModelOutputError } from './model-client.js'
-import { RequestError, validateResult, type AgentAdapter, type AgentInput, type AgentResult, type DownloadableFile } from '../contracts.js'
+import { RequestError, validateResult, type AgentAdapter, type AgentInput, type AgentResult, type AnswerAudience, type AnswerSegment, type DownloadableFile } from '../contracts.js'
 import { isUsableKnowledgePassage } from '../knowledge.js'
 import type { WikiContext } from '../wiki-query.js'
 import { normalizeWebSearchHits, type WebSearchProvider } from '../web-search.js'
@@ -192,6 +192,17 @@ function clarify(tasks: Task[], claims: Claim[], observed: Map<string, SearchMat
     referenceIds: [...new Set(claims.flatMap(claim => claim.referenceIds))] }
 }
 
+// Unified pre-search gate: ONLY pure public general tasks without attachments may query external web search.
+export function canSearchWeb(tasks: readonly Task[], hasFile: boolean): boolean {
+  return !hasFile && tasks.length > 0 && tasks.every(task => isGeneralIntent(task.intent))
+}
+
+function parentAudience(task: Task, text: string): AnswerAudience {
+  if (/学员|同学/u.test(task.scene) && !/家长/u.test(task.scene)) return 'student'
+  if (/^同学[，,！!。]/u.test(text.trim())) return 'student'
+  return 'parent'
+}
+
 function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatch>): AgentResult {
   const intent = tasks[0]!.intent
   const ids = [...new Set(claims.flatMap(claim => claim.referenceIds))]
@@ -199,12 +210,18 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
   const notices = noticesForReferences(cited, ids)
   const internal: string[] = []
   let usedGeneral = false
-  const steps = claims.map(claim => {
+  const rawSegments: AnswerSegment[] = []
+  const steps = claims.map((claim, idx) => {
     const task = tasks.find(item => item.id === claim.taskId)!
     const hits = claim.referenceIds.map(id => observed.get(id)!)
-    if (task.intent === 'conversation' && tasks.length === 1 && !hits.length) return claim.text
+    if (task.intent === 'conversation' && tasks.length === 1 && !hits.length) {
+      rawSegments.push({ id: `s${idx + 1}`, taskId: task.id, audience: 'general', sourceKind: 'conversation', text: claim.text, verified: true })
+      return claim.text
+    }
     if (isGeneralIntent(task.intent) && !hits.length) {
       usedGeneral = true
+      const audience: AnswerAudience = task.intent === 'general_parent_message' ? parentAudience(task, claim.text) : 'general'
+      rawSegments.push({ id: `s${idx + 1}`, taskId: task.id, audience, sourceKind: 'general_reference', text: claim.text, referenceIds: [], verified: true })
       return claim.text
     }
     if (!hits.length || hits.some(hit => !fitsKnownScope(task.scope, hit))) throw Error('Missing source')
@@ -215,12 +232,28 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
       throw Error('Expected exact quote')
     }
     switch (task.intent) {
-      case 'checklist': return '□ ' + claim.text
-      case 'parent_message':
+      case 'checklist': {
+        const text = '□ ' + claim.text
+        rawSegments.push({ id: `s${idx + 1}`, taskId: task.id, audience: 'internal', sourceKind: 'internal_policy', text, referenceIds: [...claim.referenceIds], verified: true })
+        return text
+      }
+      case 'parent_message': {
         if (!claim.parentText) internal.push(claim.text)
-        return claim.parentText?.trim()
-      case 'reference': return '待核参考原文：' + claim.text
-      default: return claim.text
+        const text = claim.parentText?.trim()
+        if (text) {
+          rawSegments.push({ id: `s${idx + 1}`, taskId: task.id, audience: parentAudience(task, text), sourceKind: 'internal_policy', text, referenceIds: [...claim.referenceIds], verified: true })
+        }
+        return text
+      }
+      case 'reference': {
+        const text = '待核参考原文：' + claim.text
+        rawSegments.push({ id: `s${idx + 1}`, taskId: task.id, audience: 'internal', sourceKind: 'internal_policy', text, referenceIds: [...claim.referenceIds], verified: true })
+        return text
+      }
+      default: {
+        rawSegments.push({ id: `s${idx + 1}`, taskId: task.id, audience: 'internal', sourceKind: 'internal_policy', text: claim.text, referenceIds: [...claim.referenceIds], verified: true })
+        return claim.text
+      }
     }
   }).filter((step): step is string => Boolean(step))
   if (usedGeneral && !notices.includes(generalReferenceNotice)) notices.push(generalReferenceNotice)
@@ -244,7 +277,12 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
       }).join('').trim())
     if (sentences.some(sentence => !sentence)) throw Error('Missing parent text')
     const body = [...new Set(sentences)].join('\n')
-    steps.splice(0, steps.length, greeting + body)
+    const merged = greeting + body
+    steps.splice(0, steps.length, merged)
+    rawSegments.splice(0, rawSegments.length, {
+      id: 's1', taskId: tasks[0]!.id, audience: parentAudience(tasks[0]!, merged),
+      sourceKind: 'internal_policy', text: merged, referenceIds: [...ids], verified: true,
+    })
   }
   if (intent === 'conversation' && tasks.length === 1 && !ids.length) {
     return { kind: 'conversation', conversationMode: 'general', title: '回复', steps, referenceIds: [] }
@@ -256,7 +294,7 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
     ...(internal.length && { followUp: '内部核对：' + [...new Set(internal)].join('\n') }),
     excerpts: claims.flatMap(claim => claim.referenceIds.filter(id => observed.get(id)!.text.includes(claim.text))
       .map(referenceId => ({ referenceId, quote: claim.text }))),
-    deliverable: { kind, text: steps.join('\n') }, notices }
+    deliverable: { kind, text: steps.join('\n') }, segments: rawSegments, notices }
 }
 
 export function createAcademicAgent(options: Options): AgentAdapter {
@@ -440,7 +478,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       } else if (tasks.every(task => isGeneralIntent(task.intent))) {
         const isParent = tasks.every(task => task.intent === 'general_parent_message')
         let webSources: AgentResult['webSources']
-        if (input.webSearch && options.webSearch && !file) {
+        if (input.webSearch && options.webSearch && canSearchWeb(tasks, Boolean(file))) {
           onPhase?.('searching_web')
           begin('searchWeb')
           const query = (tasks[0]!.query || input.question).replace(/[\r\n]+/gu, ' ').trim().slice(0, 120)
@@ -489,12 +527,18 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         const finalWeb = usedWeb?.length ? usedWeb : undefined
         const text = isParent ? draft.steps.join('\n\n') : draft.steps.join('\n')
         const steps = isParent ? [text] : draft.steps
+        const sourceKind = finalWeb?.length ? 'web_reference' : 'general_reference'
+        const audience: AnswerAudience = isParent ? parentAudience(tasks[0]!, text) : 'general'
         candidate = {
           kind: 'insufficient',
           title: draft.title,
           conclusion: draft.title,
           steps,
           deliverable: { kind: isParent ? 'parent_message' : 'steps', text },
+          segments: steps.map((step, i) => ({
+            id: `s${i + 1}`, taskId: tasks[0]!.id, audience, sourceKind, text: step,
+            ...(finalWeb?.length ? { webSourceIds: finalWeb.map(w => w.id) } : {}), verified: true,
+          })),
           referenceIds: [],
           notices: [finalWeb?.length ? webOnlyNotice : generalReferenceNotice],
           ...(finalWeb?.length ? { webSources: finalWeb } : {}),
@@ -514,19 +558,6 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         }
         signal.throwIfAborted()
         const facts = [...observed].map(([id, hit]) => ({ ...hit, id }))
-        let webSources: AgentResult['webSources']
-        const generalSubtask = tasks.find(task => isGeneralIntent(task.intent))
-        if (input.webSearch && options.webSearch && !file && (generalSubtask || (!observed.size && tasks.every(task => task.intent === 'method' || task.intent === 'conversation')))) {
-          onPhase?.('searching_web')
-          const query = (generalSubtask?.query || tasks[0]!.query || input.question).replace(/[\r\n]+/gu, ' ').trim().slice(0, 120)
-          try {
-            const normalized = normalizeWebSearchHits(query ? await options.webSearch.search(query, signal) : [])
-              .map((hit, i) => ({ ...hit, id: 'web-' + (i + 1) }))
-            if (normalized.length) webSources = normalized
-          } catch {
-            signal.throwIfAborted()
-          }
-        }
         const guides = wiki.flatMap(item => item.guides).map(guide => ({
           ...guide,
           sourceReferences: guide.sourceKeys.map((key, index) => ({
@@ -549,7 +580,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         const draftInput = JSON.stringify(boundCard ? {
           facts: [draftFact(boundCard)], scene: tasks[0]!.scene, ...context,
         } : {
-          tasks, webSources,
+          tasks,
           facts: tasks.some(task => task.intent === 'parent_message') ? facts.map(draftFact) : facts,
           guides: handbookDraft ? guides.map(({ title, sourceReferences }) => ({ title, sourceReferences })) : guides,
           ...context,
@@ -591,11 +622,6 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           ? clarify(tasks, claims, observed, draft.clarification)
           : render(tasks, claims, observed)
         record('ok')
-        if (webSources?.length) {
-          candidate.webSources = webSources
-          const baseNotices = (candidate.notices ?? []).filter(n => n !== generalReferenceNotice)
-          candidate.notices = [...baseNotices, webReferenceNotice]
-        }
         if (selectedFile) candidate.files = [selectedFile]
       }
       for (let revised = false; ; revised = true) {

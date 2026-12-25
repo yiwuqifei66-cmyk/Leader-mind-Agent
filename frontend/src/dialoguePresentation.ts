@@ -26,7 +26,41 @@ export function replySections(answer: DisplayAnswer) {
   }
 }
 
+export function externalReplySegments(answer: DisplayAnswer) {
+  return (answer.segments ?? []).filter(
+    (seg) => (seg.audience === 'parent' || seg.audience === 'student') && Boolean(seg.text.trim()),
+  )
+}
+
+export function isMixedInternalAndExternalReply(answer: DisplayAnswer): boolean {
+  const segs = answer.segments ?? []
+  if (!segs.length) return false
+  const hasExternal = segs.some((seg) => seg.audience === 'parent' || seg.audience === 'student')
+  const hasInternal = segs.some((seg) => seg.audience === 'internal')
+  return hasExternal && hasInternal
+}
+
+export function isMixedSourceAnswer(answer: DisplayAnswer): boolean {
+  if (answer.segments?.some((seg) => seg.sourceKind !== 'internal_policy')) {
+    return answer.segments.some((seg) => seg.sourceKind === 'internal_policy') || answer.kind === 'answered'
+  }
+  if (answer.kind === 'answered' && (answer.webSources?.length ?? 0) > 0) return true
+  if (answer.kind === 'answered' && answer.notices?.some((n) => n.includes('外部网络参考') || n.includes('非本机构内部规定'))) return true
+  return false
+}
+
+export function hasAmbiguousLegacyMixedAudience(answer: DisplayAnswer): boolean {
+  if (answer.segments?.length) return false
+  if (answer.kind !== 'answered' || answer.deliverable?.kind === 'parent_message') return false
+  return Boolean(answer.followUp?.startsWith('内部核对：'))
+}
+
 export function formatReplyForCopy(answer: DisplayAnswer): string {
+  if (hasAmbiguousLegacyMixedAudience(answer)) return ''
+  const external = externalReplySegments(answer)
+  if (external.length > 0) {
+    return external.map((seg) => seg.text.trim()).join('\n\n')
+  }
   if (answer.deliverable) return answer.deliverable.text
   const { steps } = replySections(answer)
   if (answer.kind === 'conversation') return steps.join('\n\n')

@@ -3,7 +3,7 @@ import { useId } from 'react'
 
 interface AnswerActionsProps {
   copied: boolean
-  onCopy: () => void
+  onCopy?: () => void
   copyLabel?: string
   onFeedback?: () => void
   showCandidate: boolean
@@ -18,9 +18,11 @@ export function AnswerActions({ copied, onCopy, copyLabel = '复制清单', onFe
   return (
     <>
       <div className="answer-actions" role="group" aria-label="回答操作">
-        <button className="button-secondary" type="button" data-copied={copied} onClick={onCopy}>
-          <CopyIcon size={16} aria-hidden="true" />{copied ? '已复制' : copyLabel}
-        </button>
+        {onCopy && (
+          <button className="button-secondary" type="button" data-copied={copied} onClick={onCopy}>
+            <CopyIcon size={16} aria-hidden="true" />{copied ? '已复制' : copyLabel}
+          </button>
+        )}
         {showCandidate && (
           <button className="button-secondary" type="button" onClick={onCandidate} disabled={candidateUnavailable}
             aria-describedby={candidateUnavailable ? evidenceHintId : undefined}>

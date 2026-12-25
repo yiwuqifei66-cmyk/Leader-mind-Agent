@@ -5,7 +5,7 @@ import type { ModelClient } from '../agent/model-client.js'
 import { RequestError } from '../contracts.js'
 import { isUsableKnowledgePassage } from '../knowledge.js'
 import {
-  describeScriptDraft, editScriptDraft, extractFields, requireLeader, scriptDocument, type DraftRow,
+  assertExtractableSourceAnswer, describeScriptDraft, editScriptDraft, extractFields, requireLeader, scriptDocument, type DraftRow,
 } from '../leader-scripts.js'
 import { notFound } from '../workbench-store.js'
 import type { AccountSession } from './auth.js'
@@ -34,6 +34,17 @@ async function owned(client: PoolClient, actor: AccountSession, id: string, allo
   return draft
 }
 
+async function checkExtractableMessage(client: PoolClient, ownerId: string, messageId?: string) {
+  if (!messageId) return
+  const { rows } = await client.query<{ answer: string | null }>(
+    `SELECT r.answer FROM runs r JOIN conversations c ON c.id = r.conversation_id
+     WHERE r.message_id = $1 AND c.session_id = $2 AND r.status = 'completed'
+     ORDER BY r.rowid DESC LIMIT 1`,
+    [messageId, ownerId],
+  )
+  assertExtractableSourceAnswer(rows[0]?.answer)
+}
+
 export function registerScriptRoutes(
   app: FastifyInstance, store: PostgresRehearsalHandle, schema: string,
   requireAccount: (request: FastifyRequest) => Promise<AccountSession>, model?: ModelClient,
@@ -53,11 +64,15 @@ export function registerScriptRoutes(
     }
     // Never keep a database lock while the model runs. Check the source again before saving.
     if (links.messageId || links.conversationId) {
-      await transaction(client => checkedLinks(client, actor.ownerId, links))
+      await transaction(async client => {
+        const checked = await checkedLinks(client, actor.ownerId, links)
+        await checkExtractableMessage(client, actor.ownerId, checked.messageId)
+      })
     }
     const draft = await extractFields({ rawText, scenarioHint: hint === undefined ? undefined : input(hint, 600) }, model)
     const saved = await transaction(async client => {
       const source = await checkedLinks(client, actor.ownerId, links)
+      await checkExtractableMessage(client, actor.ownerId, source.messageId)
       const { rows } = await client.query<DraftRow>(`INSERT INTO leader_script_drafts
         (id, owner_id, status, title, scenario, scope_json, script_body, boundaries, raw_input,
           source_conversation_id, source_message_id, target_visibility, created_at, updated_at)

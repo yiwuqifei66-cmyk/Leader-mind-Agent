@@ -9,7 +9,7 @@ import { hasAnswerContext } from './ReferenceDrawer'
 import { RunTracePanel } from './RunTracePanel'
 import { createExperienceCandidate } from './actionDraft'
 import type { ExperienceCandidate } from './actionDraft'
-import { replySections } from './dialoguePresentation'
+import { externalReplySegments, formatReplyForCopy, isMixedInternalAndExternalReply, isMixedSourceAnswer, replySections } from './dialoguePresentation'
 import { useStreamingText } from './useStreamingText'
 import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
 import { usePersonalTask } from './usePersonalResource'
@@ -78,7 +78,13 @@ export function ExchangeView({
   const draftOnly = answer?.kind === 'insufficient' && answer.deliverable?.kind === 'parent_message' && !answer.citations.length
   const generalOnly = answer?.kind === 'insufficient' && !webOnly && !draftOnly
     && answer.citations.length === 0 && Boolean(answer.deliverable) && Boolean(answer.notices?.length)
-  const copyLabel = deliverable?.kind === 'parent_message' ? '复制文案'
+  const partialInternal = Boolean(structuredAnswer && structuredAnswer.kind === 'answered' && isMixedSourceAnswer(structuredAnswer))
+  const mixedAudienceCopy = Boolean(answer && isMixedInternalAndExternalReply(answer))
+  const studentOnlyCopy = Boolean(answer && externalReplySegments(answer).length > 0
+    && externalReplySegments(answer).every((seg) => seg.audience === 'student'))
+  const copyTextAvailable = Boolean(answer && formatReplyForCopy(answer).trim())
+  const copyLabel = mixedAudienceCopy ? (studentOnlyCopy ? '复制学员回复' : '复制家长回复')
+    : deliverable?.kind === 'parent_message' ? '复制文案'
     : (webOnly || generalOnly) ? '复制参考'
     : answer?.kind === 'conversation' ? '复制回答' : undefined
   const card = running || failed || Boolean(answer)
@@ -164,6 +170,11 @@ export function ExchangeView({
                     >
                       <span className="ui-dot" aria-hidden="true" />
                       {draftOnly ? '沟通参考' : webOnly ? '仅网络参考' : generalOnly ? '通用参考' : unresolved}
+                    </span>
+                  ) : partialInternal ? (
+                    <span className="answer-card-status" data-tone="warn">
+                      <span className="ui-dot" aria-hidden="true" />
+                      部分有内部依据
                     </span>
                   ) : structuredAnswer.citations.length > 0 ? (
                     <span className="answer-card-status" data-tone="ok">
@@ -357,10 +368,10 @@ export function ExchangeView({
               {completedAnswer && <AnswerActions
                 key={assistantMessageId ?? exchange.id}
                 copied={copied}
-                onCopy={() => onCopy(completedAnswer)}
+                onCopy={copyTextAvailable ? () => onCopy(completedAnswer) : undefined}
                 copyLabel={copyLabel}
                 onFeedback={assistantMessageId ? () => onFeedback(assistantMessageId) : undefined}
-                showCandidate={completedAnswer.kind === 'answered'}
+                showCandidate={completedAnswer.kind === 'answered' && !partialInternal}
                 onCandidate={candidate && onCandidate ? () => onCandidate(candidate) : undefined}
               />}
             </footer>

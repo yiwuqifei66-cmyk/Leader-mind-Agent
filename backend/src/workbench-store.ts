@@ -283,13 +283,15 @@ export class WorkbenchStore {
     this.db.prepare('DELETE FROM attachments WHERE expires_at <= ?').run(now)
   }
 
-  knowledgeSource(sessionId: string, conversationId?: string, messageId?: string): { conversationId?: string; messageId?: string } {
+  knowledgeSource(sessionId: string, conversationId?: string, messageId?: string): { conversationId?: string; messageId?: string; answer?: string | null } {
     if (messageId) {
       const row = this.db.prepare(`SELECT c.id FROM messages m JOIN conversations c ON c.id = m.conversation_id
         WHERE m.id = ? AND c.session_id = ? AND (? IS NULL OR c.id = ?)`)
         .get(messageId, sessionId, conversationId ?? null, conversationId ?? null)
       if (typeof row?.id !== 'string') throw notFound()
-      return { conversationId: row.id, messageId }
+      const runRow = this.db.prepare(`SELECT answer FROM runs WHERE message_id = ? AND status = 'completed' ORDER BY rowid DESC LIMIT 1`)
+        .get(messageId) as { answer?: string | null } | undefined
+      return { conversationId: row.id, messageId, answer: runRow?.answer ?? null }
     }
     if (conversationId) {
       if (!this.db.prepare('SELECT 1 FROM conversations WHERE id = ? AND session_id = ?').get(conversationId, sessionId)) throw notFound()

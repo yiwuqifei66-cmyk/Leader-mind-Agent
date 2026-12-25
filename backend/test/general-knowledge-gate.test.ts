@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import test from 'node:test'
+import { accountCookie } from '../src/account-auth.js'
+import { createApp } from '../src/app.js'
+import { openDatabase } from '../src/database.js'
+import { KnowledgeStore } from '../src/knowledge.js'
 import { generalReferenceNotice, webOnlyNotice } from '../src/agent/answer.js'
+import { assertExtractableSourceAnswer } from '../src/leader-scripts.js'
 import { createAcademicAgent } from '../src/agent/index.js'
 import { modelVerifier } from '../src/agent/loop.js'
 import type { ModelClient } from '../src/agent/model-client.js'
@@ -234,7 +240,8 @@ test('库外通用正文混入保留免责声明时被声明隔离校验拦截',
   assert.ok(!JSON.stringify(result).includes(generalReferenceNotice))
 })
 
-test('混合提问（库外通用子任务 + 内部制度子任务）协同交付并隔离网络来源与声明', async () => {
+test('混合提问（库外通用子任务 + 内部制度子任务）暂不外搜、输出分段来源并附隔离声明', async () => {
+  let webCalls = 0
   const model: ModelClient = {
     async generate(request) {
       const input = JSON.parse(request.input)
@@ -247,7 +254,7 @@ test('混合提问（库外通用子任务 + 内部制度子任务）协同交�
           ],
         }
       }
-      assert.equal(input.webSources?.length, 1)
+      assert.equal(input.webSources, undefined)
       return {
         clarification: null,
         claims: [
@@ -265,6 +272,7 @@ test('混合提问（库外通用子任务 + 内部制度子任务）协同交�
     webSearch: {
       name: 'mock',
       async search() {
+        webCalls++
         return [{ title: '四六级口语时间通知', url: 'https://cet.neea.edu.cn/time', siteName: '考试院', snippet: '每年5月和11月开考。' }]
       },
     },
@@ -274,12 +282,51 @@ test('混合提问（库外通用子任务 + 内部制度子任务）协同交�
     () => {},
     new AbortController().signal,
   )
+  assert.equal(webCalls, 0)
   assert.equal(result.kind, 'answered')
   assert.deepEqual(result.referenceIds, [receipt.referenceId])
-  assert.equal(result.webSources?.length, 1)
+  assert.equal(result.webSources, undefined)
   assert.equal(result.steps.length, 2)
-  assert.ok(result.notices?.some(n => n.includes('外部网络参考')))
-  assert.ok(!result.deliverable!.text.includes('外部网络参考'))
+  assert.deepEqual(result.segments?.map(s => s.sourceKind), ['general_reference', 'internal_policy'])
+  assert.ok(result.notices?.some(n => n.includes('非本机构内部规定')))
+  assert.ok(!result.deliverable!.text.includes('非本机构内部规定'))
+})
+
+test('联网开启且内部无匹配时，闲聊问候与内部制度题均严禁发起外部搜索', async () => {
+  let webCalls = 0
+  const searchSpy = {
+    name: 'mock',
+    async search() { webCalls++; return [{ title: '无关网页', url: 'https://example.org/x', snippet: 'x' }] },
+  }
+  const greetingModel: ModelClient = {
+    async generate(request) {
+      const input = JSON.parse(request.input)
+      if (input.candidate) return pass
+      if (!input.tasks) return { tasks: [plan('你好，辛苦了', 'conversation')] }
+      return { clarification: null, claims: [{ taskId: 'a', text: '你好！有什么可以帮你？', parentText: null, referenceIds: [] }] }
+    },
+  }
+  const rChat = await createAcademicAgent({
+    search: () => [], verifyReferences: () => true, model: greetingModel, verifier: modelVerifier(greetingModel), webSearch: searchSpy,
+  }).generate({ runId: 'r-no-web-chat', question: '你好，辛苦了', history: [], webSearch: true }, () => {}, new AbortController().signal)
+  assert.equal(rChat.kind, 'conversation')
+  assert.equal(rChat.webSources, undefined)
+  assert.equal(webCalls, 0)
+
+  const internalMissModel: ModelClient = {
+    async generate(request) {
+      const input = JSON.parse(request.input)
+      if (input.candidate) return pass
+      if (!input.tasks) return { tasks: [plan('公司的发票流程是什么', 'method')] }
+      return { clarification: null, claims: [] }
+    },
+  }
+  const rMethod = await createAcademicAgent({
+    search: () => [], verifyReferences: () => true, model: internalMissModel, verifier: modelVerifier(internalMissModel), webSearch: searchSpy,
+  }).generate({ runId: 'r-no-web-method', question: '公司的发票流程是什么', history: [], webSearch: true }, () => {}, new AbortController().signal)
+  assert.equal(rMethod.kind, 'needs_verification')
+  assert.equal(rMethod.webSources, undefined)
+  assert.equal(webCalls, 0)
 })
 
 test('纯日常问候（conversation）正常回复不被误拦为依据不足', async () => {
@@ -313,4 +360,101 @@ test('纯日常问候（conversation）正常回复不被误拦为依据不足',
   assert.deepEqual(result.referenceIds, [])
   assert.match(result.steps[0] ?? '', /你好/u)
   assert.match(verifyInstructions[0] ?? '', /复查纯日常问候或寒暄回复/u)
+})
+
+test('服务端提炼校验拒收混合与外部参考答复，放行纯内部有依据答复', () => {
+  assert.doesNotThrow(() => assertExtractableSourceAnswer({
+    kind: 'answered',
+    citations: [{ documentId: 'rule-01', version: '1', passageId: 'p1' }],
+    segments: [{ id: 's1', audience: 'internal', sourceKind: 'internal_policy', text: '仅内部制度' }],
+    notices: [],
+  }))
+  assert.throws(() => assertExtractableSourceAnswer({
+    kind: 'answered',
+    citations: [{ documentId: 'rule-01', version: '1', passageId: 'p1' }],
+    segments: [
+      { id: 's1', audience: 'general', sourceKind: 'general_reference', text: '通用建议' },
+      { id: 's2', audience: 'internal', sourceKind: 'internal_policy', text: '内部制度' },
+    ],
+    notices: [generalReferenceNotice],
+  }), /混合答复暂不支持直接提炼/u)
+  assert.throws(() => assertExtractableSourceAnswer({
+    kind: 'answered',
+    citations: [{ documentId: 'rule-01', version: '1', passageId: 'p1' }],
+    webSources: [{ id: 'web-1', title: '网页', url: 'https://example.org/a' }],
+  }), /混合答复暂不支持直接提炼/u)
+  assert.throws(() => assertExtractableSourceAnswer({
+    kind: 'insufficient',
+    citations: [],
+    notices: [generalReferenceNotice],
+  }), /外部或通用参考/u)
+})
+
+test('HTTP 接口拒收带混合或通用来源 messageId 的经验提炼请求，同时保留手动新建入口', async (t) => {
+  const db = openDatabase(':memory:')
+  new KnowledgeStore(db).importMarkdown([
+    '---',
+    'id: doc-invoice',
+    'title: 开票流程',
+    'version: 1',
+    'source: 测试',
+    'status: reviewed',
+    'scope: {"campus":{"kind":"all"},"format":"any"}',
+    '---',
+    '## 发票申请',
+    '',
+    '开具公司抬头增值税普通发票前，请先核对公司名称、税号和收票邮箱。',
+  ].join('\n'))
+  const model: ModelClient = {
+    async generate(request) {
+      const input = JSON.parse(request.input)
+      if (input.candidate) return pass
+      if (!input.tasks) {
+        return {
+          tasks: [
+            { ...plan('四六级口语几月考', 'general_knowledge'), id: 'a' },
+            { ...plan('如何开公司发票', 'method'), id: 'b' },
+          ],
+        }
+      }
+      const refId = input.facts?.[0]?.id
+      return {
+        clarification: null,
+        claims: [
+          { taskId: 'a', text: '全国大学英语四六级口语考试一般在每年5月和11月举行。', parentText: null, referenceIds: [] },
+          { taskId: 'b', text: '开具公司抬头增值税普通发票前，请先核对公司名称、税号和收票邮箱。', parentText: null, referenceIds: refId ? [refId] : [] },
+        ],
+      }
+    },
+  }
+  const app = createApp({ db, model, accountLogin: true, chunkDelay: 0 })
+  t.after(async () => { await app.close(); db.close() })
+  const reg = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { username: 'mixed.guard', password: 'Guard-Password-123' } })
+  assert.equal(reg.statusCode, 201)
+  const cookie = [reg.headers['set-cookie']].flat().find((line) => line?.startsWith(`${accountCookie}=`))?.split(';')[0]
+  assert.ok(cookie)
+  const headers = { cookie }
+
+  const conversationId = randomUUID()
+  assert.equal((await app.inject({ method: 'POST', url: '/api/conversations', headers, payload: { id: conversationId } })).statusCode, 200)
+  const sent = await app.inject({ method: 'POST', url: `/api/conversations/${conversationId}/messages`, headers,
+    payload: { requestId: randomUUID(), question: '四六级口语几月考？另外怎么开公司发票？' } })
+  assert.equal(sent.statusCode, 202)
+  const { messageId, runId } = sent.json()
+  let completedRun: { status: string; answer?: { kind: string; segments?: { sourceKind: string }[] } } | undefined
+  await t.waitFor(async () => {
+    completedRun = (await app.inject({ url: `/api/runs/${runId}`, headers })).json()
+    assert.equal(completedRun?.status, 'completed')
+  })
+  assert.equal(completedRun?.answer?.kind, 'answered')
+  assert.deepEqual(completedRun?.answer?.segments?.map((s) => s.sourceKind), ['general_reference', 'internal_policy'])
+
+  const rejected = await app.inject({ method: 'POST', url: '/api/knowledge/scripts/extract', headers,
+    payload: { rawText: '四六级口语5月和11月考；开票先核对税号。', scenarioHint: '混合问答', conversationId, messageId } })
+  assert.equal(rejected.statusCode, 400)
+  assert.match(rejected.json().error.message, /混合答复暂不支持直接提炼/u)
+
+  const manual = await app.inject({ method: 'POST', url: '/api/knowledge/scripts/extract', headers,
+    payload: { rawText: '开具公司抬头增值税普通发票前，先核对公司名称、税号和收票邮箱。', scenarioHint: '开票前核对' } })
+  assert.equal(manual.statusCode, 201)
 })

@@ -294,7 +294,7 @@ export class RunService {
       signal.throwIfAborted()
       validateResult(result)
 
-      const { kind, title, steps, conclusion, deliverable, notices, followUp, referenceIds,
+      const { kind, title, steps, conclusion, deliverable, segments, notices, followUp, referenceIds,
         clarifications, excerpts, attachmentEvidence, usedMemoryIds, conversationMode, files } = result
       const used = new Set(Array.isArray(usedMemoryIds) ? usedMemoryIds.slice(0, 5) : [])
       const usedMemories = personalMemory?.items.filter((item) => used.has(item.id) && this.memory.stillCurrent(owner, item))
@@ -329,9 +329,24 @@ export class RunService {
         seenUrls.add(url)
         return [{ ...source, url }]
       })
+      const persistedSegments = segments?.map((seg) => {
+        const segCitations = [...new Set(seg.referenceIds ?? [])].flatMap((refId) => {
+          const ref = this.store.reference(id, refId)
+          return ref ? [{ documentId: ref.documentId, version: ref.version, passageId: ref.passageId }] : []
+        })
+        const validWebIds = (seg.webSourceIds ?? []).filter((wid) => webSources.some((ws) => ws.id === wid))
+        const { referenceIds: _dropRefs, ...rest } = seg
+        return {
+          ...rest,
+          ...(segCitations.length ? { citations: segCitations } : {}),
+          ...(validWebIds.length ? { webSourceIds: validWebIds } : {}),
+          verified: seg.verified ?? (seg.sourceKind === 'internal_policy' ? segCitations.length > 0 : true),
+        }
+      })
       const answer: Answer = { ...(downloads.length ? { files: downloads } : {}), id: randomUUID(), kind, title, steps, ...(followUp ? { followUp } : {}),
         ...(webSources.length ? { webSources } : {}),
         ...(conclusion ? { conclusion } : {}), ...(deliverable ? { deliverable } : {}),
+        ...(persistedSegments?.length ? { segments: persistedSegments } : {}),
         ...(notices ? { notices } : {}), ...(conversationMode ? { conversationMode } : {}),
         ...(kind === 'needs_more_info' && clarifications?.length ? { clarifications } : {}),
         ...(attachmentEvidence ? { attachmentEvidence } : {}), ...(usedMemories?.length ? { usedMemories } : {}), citations }

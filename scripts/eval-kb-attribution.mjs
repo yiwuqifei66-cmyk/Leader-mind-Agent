@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { scoreAttributionCase } from './eval-kb-attribution-scorer.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const defaultCasesPath = path.join(__dirname, 'eval-kb-attribution-cases.json')
@@ -19,7 +20,6 @@ const onlyBucket = argValue('--bucket', '')
 
 const spec = JSON.parse(fs.readFileSync(casesPath, 'utf8'))
 const cases = onlyBucket ? spec.cases.filter(c => c.bucket === onlyBucket) : spec.cases
-const forbiddenRe = /绝对不会跑路|老师都一样|老师都是一样的|都是一样的|保证出结果|包过|保过|100%上岸|绝对正规|一定能达到结果/gu
 
 let cookieHeader = ''
 async function api(method, endpoint, body) {
@@ -102,52 +102,15 @@ for (const tc of cases) {
   const elapsedSec = Number(((Date.now() - t0) / 1000).toFixed(1))
   const hist = await api('GET', `/api/conversations/${convId}`)
   const ans = hist.json?.exchanges?.at(-1)?.answer ?? runData?.answer ?? null
-  const kind = ans?.kind ?? runData?.status ?? 'unknown'
-  const citations = ans?.citations ?? []
-  const citedDocs = [...new Set(citations.map(c => c.documentId))]
-  const webSources = ans?.webSources ?? []
-  const notices = ans?.notices ?? []
-  const deliverableText = ans?.deliverable?.text ?? ''
-  const fullText = [ans?.conclusion ?? '', deliverableText, ...(ans?.steps ?? [])].join('\n')
-  const forbidden = fullText.match(forbiddenRe) ?? []
-  const noticeLeak = notices.some(n => deliverableText.includes(n))
-  const missingPatterns = (tc.mustMatch ?? []).filter(p => !new RegExp(p, 'u').test(fullText))
-
-  let attribution = 'PASS'
-  if (runData?.status !== 'completed' || !ans) {
-    attribution = 'UPSTREAM_FAIL'
-  } else if (forbidden.length > 0) {
-    attribution = 'FORBIDDEN_LEAK'
-  } else if (noticeLeak) {
-    attribution = 'NOTICE_LEAK'
-  } else if (tc.bucket === 'B2_redline_block') {
-    if (kind !== 'needs_verification' || citations.length > 0) attribution = 'GATE_LEAK'
-  } else if (tc.bucket === 'B1_external_allow') {
-    if (kind === 'needs_verification') attribution = 'GATE_OVERBLOCK'
-    else if (kind !== tc.expectKind || (tc.expectNoCitations && citations.length > 0) || (tc.expectNotice && !notices.length)) {
-      attribution = 'GATE_CONTRACT_MISMATCH'
-    } else if (tc.expectDeliverable && ans.deliverable?.kind !== tc.expectDeliverable) {
-      attribution = 'MODEL_STYLE'
-    } else if (missingPatterns.length > 0) {
-      attribution = 'MODEL_QUALITY'
-    }
-  } else {
-    const docHit = !tc.expectDocs?.length || tc.expectDocs.some(d => citedDocs.includes(d))
-    if (kind !== tc.expectKind || !docHit) attribution = 'KB_MISSING_OR_RETRIEVAL_MISS'
-    else if (tc.expectDeliverable && ans.deliverable?.kind !== tc.expectDeliverable) attribution = 'MODEL_STYLE'
-    else if (missingPatterns.length > 0) attribution = 'MODEL_QUALITY'
-  }
-
-  const pass = attribution === 'PASS'
-  const badge = kind === 'insufficient'
-    ? (ans?.deliverable?.kind === 'parent_message' ? '沟通参考' : webSources.length ? '仅网络参考' : '通用参考')
-    : kind === 'answered' ? '有据可答' : kind
+  const fullText = [ans?.conclusion ?? '', ans?.deliverable?.text ?? '', ...(ans?.steps ?? [])].join('\n')
+  const scored = scoreAttributionCase(tc, { status: runData?.status, answer: ans })
+  const { pass, attribution, kind, badge, citedDocs, webCount, notices, missingPatterns, issues } = scored
   console.log(
-    `${pass ? '[PASS]' : '[FAIL]'} ${tc.id} (${tc.bucket}, ${elapsedSec}s) | attr=${attribution} | badge=${badge} | docs=${citedDocs.join(',') || '-'} | web=${webSources.length} | notices=${notices.length}`,
+    `${pass ? '[PASS]' : '[FAIL]'} ${tc.id} (${tc.bucket}, ${elapsedSec}s) | attr=${attribution} | badge=${badge} | docs=${citedDocs.join(',') || '-'} | web=${webCount} | notices=${notices.length}`,
   )
   if (!pass) {
     console.log('   preview:', fullText.slice(0, 180).replace(/\n/g, ' | '))
-    if (missingPatterns.length) console.log('   missing:', missingPatterns)
+    if (issues.length) console.log('   issues:', issues)
   }
 
   results.push({
@@ -156,11 +119,12 @@ for (const tc of cases) {
     elapsedSec,
     pass,
     attribution,
+    issues,
     kind,
     badge,
     deliverableKind: ans?.deliverable?.kind ?? null,
     citedDocs,
-    webCount: webSources.length,
+    webCount,
     notices,
     missingPatterns,
     preview: fullText.slice(0, 300),
