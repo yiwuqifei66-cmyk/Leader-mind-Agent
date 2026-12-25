@@ -198,15 +198,22 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
   const cited = ids.map(id => observed.get(id)!)
   const notices = noticesForReferences(cited, ids)
   const internal: string[] = []
+  let usedGeneral = false
   const steps = claims.map(claim => {
     const task = tasks.find(item => item.id === claim.taskId)!
     const hits = claim.referenceIds.map(id => observed.get(id)!)
     if (task.intent === 'conversation' && tasks.length === 1 && !hits.length) return claim.text
+    if (isGeneralIntent(task.intent) && !hits.length) {
+      usedGeneral = true
+      return claim.text
+    }
     if (!hits.length || hits.some(hit => !fitsKnownScope(task.scope, hit))) throw Error('Missing source')
     if (task.intent !== 'reference' && task.intent !== 'file' && hits.some(hit => !applicable(task.scope, hit))) {
       throw Error('Untrusted policy')
     }
-    if (task.intent !== 'method' && (hits.length !== 1 || !hits[0]!.text.includes(claim.text))) throw Error('Expected exact quote')
+    if (task.intent !== 'method' && !isGeneralIntent(task.intent) && (hits.length !== 1 || !hits[0]!.text.includes(claim.text))) {
+      throw Error('Expected exact quote')
+    }
     switch (task.intent) {
       case 'checklist': return '□ ' + claim.text
       case 'parent_message':
@@ -216,6 +223,7 @@ function render(tasks: Task[], claims: Claim[], observed: Map<string, SearchMatc
       default: return claim.text
     }
   }).filter((step): step is string => Boolean(step))
+  if (usedGeneral && !notices.includes(generalReferenceNotice)) notices.push(generalReferenceNotice)
   const parentDraft = tasks.every(task => task.intent === 'parent_message')
   if (parentDraft) {
     const salutation = /^(?:(?:同学|家长)(?:您好|你好)?|您好|你好)[，,！!。]/
@@ -507,9 +515,10 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         signal.throwIfAborted()
         const facts = [...observed].map(([id, hit]) => ({ ...hit, id }))
         let webSources: AgentResult['webSources']
-        if (input.webSearch && options.webSearch && !file && !observed.size && tasks.every(task => task.intent === 'method' || task.intent === 'conversation')) {
+        const generalSubtask = tasks.find(task => isGeneralIntent(task.intent))
+        if (input.webSearch && options.webSearch && !file && (generalSubtask || (!observed.size && tasks.every(task => task.intent === 'method' || task.intent === 'conversation')))) {
           onPhase?.('searching_web')
-          const query = (tasks[0]!.query || input.question).replace(/[\r\n]+/gu, ' ').trim().slice(0, 120)
+          const query = (generalSubtask?.query || tasks[0]!.query || input.question).replace(/[\r\n]+/gu, ' ').trim().slice(0, 120)
           try {
             const normalized = normalizeWebSearchHits(query ? await options.webSearch.search(query, signal) : [])
               .map((hit, i) => ({ ...hit, id: 'web-' + (i + 1) }))
@@ -584,7 +593,8 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         record('ok')
         if (webSources?.length) {
           candidate.webSources = webSources
-          candidate.notices = [...(candidate.notices ?? []), webReferenceNotice]
+          const baseNotices = (candidate.notices ?? []).filter(n => n !== generalReferenceNotice)
+          candidate.notices = [...baseNotices, webReferenceNotice]
         }
         if (selectedFile) candidate.files = [selectedFile]
       }

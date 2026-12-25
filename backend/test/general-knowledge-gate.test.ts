@@ -233,3 +233,84 @@ test('库外通用正文混入保留免责声明时被声明隔离校验拦截',
   assert.equal(result.kind, 'needs_verification')
   assert.ok(!JSON.stringify(result).includes(generalReferenceNotice))
 })
+
+test('混合提问（库外通用子任务 + 内部制度子任务）协同交付并隔离网络来源与声明', async () => {
+  const model: ModelClient = {
+    async generate(request) {
+      const input = JSON.parse(request.input)
+      if (input.candidate) return pass
+      if (!input.tasks) {
+        return {
+          tasks: [
+            { ...plan('四六级口语考试时间', 'general_knowledge'), id: 'a' },
+            { ...plan('如何开公司发票', 'method'), id: 'b' },
+          ],
+        }
+      }
+      assert.equal(input.webSources?.length, 1)
+      return {
+        clarification: null,
+        claims: [
+          { taskId: 'a', text: '全国大学英语四六级口语考试一般在每年5月和11月举行。', parentText: null, referenceIds: [] },
+          { taskId: 'b', text: receipt.text, parentText: null, referenceIds: [receipt.referenceId] },
+        ],
+      }
+    },
+  }
+  const agent = createAcademicAgent({
+    search: () => [receipt],
+    verifyReferences: () => true,
+    model,
+    verifier: modelVerifier(model),
+    webSearch: {
+      name: 'mock',
+      async search() {
+        return [{ title: '四六级口语时间通知', url: 'https://cet.neea.edu.cn/time', siteName: '考试院', snippet: '每年5月和11月开考。' }]
+      },
+    },
+  })
+  const result = await agent.generate(
+    { runId: 'r-mixed', question: '四六级口语几月考？另外怎么开公司发票？', history: [], webSearch: true },
+    () => {},
+    new AbortController().signal,
+  )
+  assert.equal(result.kind, 'answered')
+  assert.deepEqual(result.referenceIds, [receipt.referenceId])
+  assert.equal(result.webSources?.length, 1)
+  assert.equal(result.steps.length, 2)
+  assert.ok(result.notices?.some(n => n.includes('外部网络参考')))
+  assert.ok(!result.deliverable!.text.includes('外部网络参考'))
+})
+
+test('纯日常问候（conversation）正常回复不被误拦为依据不足', async () => {
+  const verifyInstructions: string[] = []
+  const model: ModelClient = {
+    async generate(request) {
+      const input = JSON.parse(request.input)
+      if (input.candidate) {
+        verifyInstructions.push(request.instructions)
+        return pass
+      }
+      if (!input.tasks) return { tasks: [plan('你好呀，今天辛苦啦', 'conversation')] }
+      return {
+        clarification: null,
+        claims: [{ taskId: 'a', text: '你好呀，有什么教务问题随时找我帮忙！', parentText: null, referenceIds: [] }],
+      }
+    },
+  }
+  const agent = createAcademicAgent({
+    search: () => [],
+    verifyReferences: () => true,
+    model,
+    verifier: modelVerifier(model),
+  })
+  const result = await agent.generate(
+    { runId: 'r-chat', question: '你好呀，今天辛苦啦', history: [] },
+    () => {},
+    new AbortController().signal,
+  )
+  assert.equal(result.kind, 'conversation')
+  assert.deepEqual(result.referenceIds, [])
+  assert.match(result.steps[0] ?? '', /你好/u)
+  assert.match(verifyInstructions[0] ?? '', /复查纯日常问候或寒暄回复/u)
+})

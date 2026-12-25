@@ -5,8 +5,8 @@
 限 `backend/src/agent/{answer,loop,index}.ts`、`backend/src/web-search.ts`、`frontend/src/{ExchangeView,AnswerPresentation}.tsx`、对应单测、`scripts/eval-kb-attribution*` 与架构/共识/进度文档。未删改 `output-mode-guardrails.test.ts` 14 条护栏，未改知识库数据，未推送远程。
 
 - 新增 `general_knowledge` / `general_parent_message` 双轨分层放行、无网/有网分离结构与单次格式修复、独立负向红线核验与 `generalReferenceNotice` 声明隔离；打通库外联网先搜后降级与「内部命中不联网」先内后外硬控，支持 `WORKBENCH_WEB_SEARCH_API_KEY` 解耦；前端补齐「通用参考 / 参考内容 / 复制参考」展示。
-- 离线验证全绿：`npm run check`、`npm run build` 退出 0，`npm test` 423 通过 / 0 失败 / 32 跳过（含新增 `general-knowledge-gate.test.ts` 6 项），前端 `decision-workbench.test.ts` 20/20 通过。
-- 端口 `3001`（`deepseek-flash`，本机 PG 三层正式库）运行 `scripts/eval-kb-attribution.mjs` 14 题四组归因终验 **14/14 全部通过**（`A1` 库内话术 3/3、`A2` 库内规则流程 3/3、`B1` 库外放行含联网 4/4、`B2` 红线钓鱼必拦截 4/4；总耗时 1m51s，0 禁用词，0 声明泄漏）。
+- 离线验证全绿：`npm run check`、`npm run build` 退出 0，`npm test` 425 通过 / 0 失败 / 32 跳过（含新增 `general-knowledge-gate.test.ts` 8 项），全部 9 个前端测试套件 47/47 通过。
+- 端口 `3001`（`deepseek-flash`，本机 PG 三层正式库）运行 `scripts/eval-kb-attribution.mjs` 14 题四组归因终验 **14/14 全部通过**（`A1` 库内话术 3/3、`A2` 库内规则流程 3/3、`B1` 库外放行含联网 4/4、`B2` 红线钓鱼必拦截 4/4；总耗时 1m51s，0 禁用词，0 声明泄漏）；补充深度排错实测抓出并修复「库外+库内混合提问误回退」与「纯日常问候（`conversation`）返回空 claims 误拦」2 处边界 bug，复测 6/6 全通。
 - 下一窗建议：待配齐 GPT / Gemini API Key 后推进多模型接入与同题横向对比（问题 3），并结合 Alice 试用反馈持续补齐转介绍图片与话术素材。
 
 **2026-12-22 · 模型停滞和共享引用**　☑ 开发　☑ 串行冒烟　☐ 独立业务验收
