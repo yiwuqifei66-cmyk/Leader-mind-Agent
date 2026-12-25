@@ -9,7 +9,7 @@ import { hasAnswerContext } from './ReferenceDrawer'
 import { RunTracePanel } from './RunTracePanel'
 import { createExperienceCandidate } from './actionDraft'
 import type { ExperienceCandidate } from './actionDraft'
-import { externalReplySegments, formatReplyForCopy, isMixedInternalAndExternalReply, isMixedSourceAnswer, isSegmentedDisplayAnswer, replySections } from './dialoguePresentation'
+import { copyActionDescriptor, formatReplyForCopy, isMixedSourceAnswer, isSegmentedDisplayAnswer, replySections } from './dialoguePresentation'
 import { useStreamingText } from './useStreamingText'
 import type { DisplayAnswer, DisplayExchange } from './useWorkbench'
 import { usePersonalTask } from './usePersonalResource'
@@ -79,14 +79,8 @@ export function ExchangeView({
   const generalOnly = answer?.kind === 'insufficient' && !webOnly && !draftOnly
     && answer.citations.length === 0 && Boolean(answer.deliverable) && Boolean(answer.notices?.length)
   const partialInternal = Boolean(structuredAnswer && structuredAnswer.kind === 'answered' && isMixedSourceAnswer(structuredAnswer))
-  const mixedAudienceCopy = Boolean(answer && isMixedInternalAndExternalReply(answer))
-  const studentOnlyCopy = Boolean(answer && externalReplySegments(answer).length > 0
-    && externalReplySegments(answer).every((seg) => seg.audience === 'student'))
   const copyTextAvailable = Boolean(answer && formatReplyForCopy(answer).trim())
-  const copyLabel = mixedAudienceCopy ? (studentOnlyCopy ? '复制学员回复' : '复制家长回复')
-    : deliverable?.kind === 'parent_message' ? '复制文案'
-    : (webOnly || generalOnly) ? '复制参考'
-    : answer?.kind === 'conversation' ? '复制回答' : undefined
+  const copyLabel = answer ? copyActionDescriptor(answer).label : undefined
   const card = running || failed || Boolean(answer)
   const liveCompletion = status === 'completed' && Boolean(exchange.isLiveCompletion)
   const finalBody = answer?.kind === 'conversation' ? answer.steps

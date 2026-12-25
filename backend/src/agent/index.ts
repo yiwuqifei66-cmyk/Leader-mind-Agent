@@ -96,6 +96,26 @@ function unverifiedInternalGuidance(): AgentResult {
   }
 }
 
+function momentsMixedGuidance(momentsTask: Task, otherTask?: Task): AgentResult {
+  const otherLabel = otherTask?.query
+    ? (/发票|开票/u.test(otherTask.query) ? '开票流程' : otherTask.query.replace(/[？?。！!]+$/gu, '').slice(0, 24))
+    : '业务流程'
+  const prompt = `建议分两次处理，你想先写朋友圈还是先查${otherLabel}？`
+  return {
+    kind: 'needs_more_info',
+    title: '建议分两次处理',
+    conclusion: prompt,
+    steps: [prompt],
+    followUp: '两项需求已为你保留，点下方选项即可分别处理。',
+    clarifications: [
+      { id: 'moments-first', label: '先写朋友圈', fill: momentsTask.query },
+      ...(otherTask ? [{ id: 'other-first', label: `先查${otherLabel}`, fill: otherTask.query }] : []),
+    ],
+    segments: [{ id: 's1', audience: 'internal', sourceKind: 'verification', text: prompt, verified: true }],
+    referenceIds: [],
+  }
+}
+
 function momentsGuidance(): AgentResult {
   const title = '请先核实宣传内容'
   const text = '请提供已确认的服务细节，去掉优惠金额和结果承诺后再写朋友圈。'
@@ -582,7 +602,12 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         return draft
       }
       if (tasks.some(task => task.intent === 'moments')) {
-        if (!moments || !observed.size) return fallback()
+        if (!moments) {
+          const momentsTask = tasks.find(task => task.intent === 'moments')!
+          const otherTask = tasks.find(task => task.intent !== 'moments')
+          return momentsMixedGuidance(momentsTask, otherTask)
+        }
+        if (!observed.size) return fallback()
         const draft = await composeMoments()
         if (!draft) return fallback()
         candidate = draft

@@ -8,7 +8,6 @@ import {
   Bot,
   Brain,
   BookOpen,
-  CalendarClock,
   ClipboardCheck,
   Clock3,
   Globe,
@@ -22,15 +21,17 @@ import {
   Send,
   Settings,
   ShieldCheck,
+  Sparkles,
   UserRound,
   X,
 } from 'lucide-react'
 import { requestsPractice } from './demo'
+import { clearAccountDrafts, clearConversationDraft, draftKey, loadDraft, saveDraft, shouldConfirmAttachmentSwitch, shouldConfirmDraftOverwrite } from './draftStore'
 import { experienceCandidateEvent } from './actionDraft'
 import type { ExperienceCandidate } from './actionDraft'
 import { BrandMark } from './BrandMark'
 import { ConversationHistory } from './ConversationHistory'
-import { formatReplyForCopy, pendingClarification } from './dialoguePresentation'
+import { copyActionDescriptor, formatReplyForCopy, pendingClarification } from './dialoguePresentation'
 import { ExchangeView } from './ExchangeView'
 import { KnowledgeWorkspace } from './KnowledgeWorkspace'
 import { LeaderScriptDialog } from './LeaderScriptDialog'
@@ -58,10 +59,11 @@ const textFile = /\.(?:md|txt)$/iu
 const workspaceTitles = { chat: '问答', knowledge: '知识库', review: '知识审核', memory: '我的记忆', feedback: '试用反馈' } as const
 type WorkspacePage = keyof typeof workspaceTitles
 
-const exampleQuestions = [
-  { icon: ClipboardCheck, question: '预约试听前要核对什么？' },
-  { icon: CalendarClock, question: '线上试听能直接安排吗？' },
-  { icon: BookOpen, question: '来一道咨询审核练习题' },
+export const exampleQuestions = [
+  { icon: MessageSquare, label: '回复微信', question: '家长觉得费用太高想再对比看看，帮我写一段微信回复' },
+  { icon: Sparkles, label: '写朋友圈', question: '帮我写一条今天带学员突破不敢开口的朋友圈' },
+  { icon: ClipboardCheck, label: '查制度', question: '查一下现行线上和线下课程的报价与优惠时限制度' },
+  { icon: BookOpen, label: '新人练习', question: '来一道咨询审核练习题' },
 ]
 
 function isNearLatest(scroller: HTMLDivElement) {
@@ -108,9 +110,27 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
     window.addEventListener('resize', resize)
     return () => window.removeEventListener('resize', resize)
   }, [])
+  const draftsRef = useRef<Map<string, string>>(new Map())
+  const previousAccountRef = useRef(accountId)
   const [draft, setDraft] = useState('')
   const [draftAttachment, setDraftAttachment] = useState<File>()
   const [attachmentPreview, setAttachmentPreview] = useState<{ file: File; url: string }>()
+  const currentDraftKey = draftKey(accountId, workbench.view, workbench.activeId)
+  const updateDraft = (next: string | ((current: string) => string)) => {
+    setDraft((current) => {
+      const value = typeof next === 'function' ? next(current) : next
+      saveDraft(draftsRef.current, currentDraftKey, value)
+      return value
+    })
+  }
+  useEffect(() => {
+    if (previousAccountRef.current !== accountId) {
+      clearAccountDrafts(draftsRef.current, previousAccountRef.current)
+      previousAccountRef.current = accountId
+      setDraftAttachment(undefined)
+    }
+    setDraft(loadDraft(draftsRef.current, currentDraftKey))
+  }, [accountId, currentDraftKey])
   const fileInput = useRef<HTMLInputElement>(null)
   const [candidate, setCandidate] = useState<LeaderScriptInput>()
   const [sendPulse, setSendPulse] = useState<{ left: number; top: number; key: number } | null>(null)
@@ -344,17 +364,17 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
       setToast({ message: '内容超过输入长度限制。' })
       return
     }
-    if (draft.trim() && draft !== value && !window.confirm('用这条追问替换当前草稿？')) return
-    setDraft(value)
+    if (shouldConfirmDraftOverwrite(draft, value) && !window.confirm('用这条追问替换当前草稿？')) return
+    updateDraft(value)
     setDrawer(null)
     window.requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }))
   }
 
-  function resetChatView() {
+  function resetChatView(clearDraftText = false) {
     stickToBottom.current = false
     lastScrollTop.current = 0
     setShowLatest(false)
-    setDraft('')
+    if (clearDraftText) updateDraft('')
     setDraftAttachment(undefined)
     setReferenceSelection(null)
     referenceTriggerRef.current = null
@@ -372,30 +392,41 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
     setShowLatest(false)
   }
 
+  function confirmLeaveAttachment(isSame: boolean): boolean {
+    if (!shouldConfirmAttachmentSwitch(Boolean(draftAttachment), isSame)) return true
+    return window.confirm('切换对话会移除当前未发送的附件，确认切换吗？')
+  }
+
   function startConversation(temporary = false) {
+    if (!confirmLeaveAttachment(false)) return
+    saveDraft(draftsRef.current, currentDraftKey, draft)
     navigateReview(() => {
       changePage('chat')
       workbench.newConversation(temporary)
-      resetChatView()
+      resetChatView(false)
       window.requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }))
     })
   }
 
   function openConversation(id: string, kind: 'server' | 'legacy') {
+    const isSame = workbench.activeId === id && workbench.view === kind
+    if (!confirmLeaveAttachment(isSame)) return
+    saveDraft(draftsRef.current, currentDraftKey, draft)
     navigateReview(() => {
       changePage('chat')
       setDrawer(null)
-      if (workbench.activeId === id && workbench.view === kind) return
+      if (isSame) return
       workbench.selectConversation(id, kind)
-      resetChatView()
+      resetChatView(false)
     })
   }
 
   async function confirmDeleteConversation(id: string) {
+    clearConversationDraft(draftsRef.current, accountId, id)
     const clearedActive = await workbench.deleteConversation(id)
     setSourceJump((current) => current?.conversationId === id ? undefined : current)
     if (clearedActive) {
-      resetChatView()
+      resetChatView(true)
     }
     setToast({ message: '对话已删除' })
     window.requestAnimationFrame(() => {
@@ -422,7 +453,7 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
   function send() {
     if (sendDisabled || !workbench.sendQuestion(questionToSend, draftAttachment)) return
     stickToBottom.current = true
-    setDraft('')
+    updateDraft('')
     setDraftAttachment(undefined)
   }
 
@@ -465,14 +496,10 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
   async function copyAnswer(id: string, answer: DisplayAnswer) {
     const text = formatReplyForCopy(answer)
     if (!text.trim()) {
-      setToast({ message: '当前回答包含混合受众，请手动选中需要发送的文字复制。' })
+      setToast({ message: '当前回答包含混合受众或失效依据，请手动选中需要发送的文字复制。' })
       return
     }
-    const toastMessage = answer.kind === 'conversation' ? '回答已复制'
-      : answer.deliverable?.kind === 'parent_message' || answer.segments?.some((seg) => seg.audience === 'parent' || seg.audience === 'student') ? '回复已复制'
-      : answer.kind === 'insufficient' ? '参考已复制'
-      : '清单已复制'
-    await copyText(text, toastMessage, id)
+    await copyText(text, copyActionDescriptor(answer).toast, id)
   }
 
   async function copyText(text: string, message: string, copiedId?: string) {
@@ -490,7 +517,7 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
     if (updated.length > questionLimit) {
       setToast({ message: '输入已达长度上限，请缩短草稿后补充。' })
     } else if (!draft.split('\n').includes(value)) {
-      setDraft(updated)
+      updateDraft(updated)
     }
     revealColumn(chatViewRef.current)
     composerRef.current?.focus({ preventScroll: true })
@@ -722,7 +749,7 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
                       if (workbench.resendExchange(exchange.id)) stickToBottom.current = true
                     }}
                     onDiscard={() => {
-                      if (workbench.discardUnacceptedSend(exchange.id)) setDraft((current) => current || exchange.question)
+                      if (workbench.discardUnacceptedSend(exchange.id)) updateDraft((current) => current || exchange.question)
                     }}
                     onRemember={workbench.view === 'server' && !workbench.temporary && exchange.runId && exchange.question.trim()
                       ? () => setRemember({ id: exchange.id, text: exchange.question }) : undefined}
@@ -736,16 +763,17 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
                     <div className="welcome-panel">
                       <span className="welcome-mark"><Bot aria-hidden="true" /></span>
                       <h2>开始新的对话</h2>
-                      <p>可以问教务流程、试听核对和新人练习。</p>
+                      <p>可以回复微信、写朋友圈、查制度或做新人练习。</p>
                     </div>
                     <div className="example-questions">
-                      {exampleQuestions.map(({ icon: Icon, question }) => (
+                      {exampleQuestions.map(({ icon: Icon, label, question }) => (
                         <button key={question} type="button" className="example-question" onClick={() => {
-                          setDraft(question)
+                          if (shouldConfirmDraftOverwrite(draft, question) && !window.confirm('用这条示例替换当前草稿？')) return
+                          updateDraft(question)
                           composerRef.current?.focus()
                         }}>
                           <Icon size={20} aria-hidden="true" />
-                          <span>{question}</span>
+                          <span><strong>{label}</strong> · {question}</span>
                           <ArrowUpRight className="example-arrow" size={16} aria-hidden="true" />
                         </button>
                       ))}
@@ -778,7 +806,7 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
                 ref={composerRef}
                 id="question"
                 value={draft}
-                onChange={(event) => setDraft(event.target.value)}
+                onChange={(event) => updateDraft(event.target.value)}
                 onKeyDown={typeQuestion}
                 placeholder="输入问题…"
                 maxLength={questionLimit}
@@ -834,7 +862,7 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
                   ? '请在发送前切换到支持图片的模型。' : '目前没有已配置的视觉模型。你可以移除图片并补充文字。'}
               </div>}
               {hasModelPicker && !modelHint && <small className="text-[var(--subtle)]">
-                {workbench.selectedModel?.id === 'local-rules' ? '本轮仅用本地规则，不调用远程模型或网页搜索。'
+                {workbench.selectedModel?.id === 'local-rules' ? '当前为本地规则模式，无法生成分析答复；请切换可用模型或直接查阅资料库手册。'
                   : workbench.webSearchEnabled ? '远程模型可使用对话上下文和附件，并可搜索网页。'
                     : '远程模型可使用对话上下文和附件，不搜索网页。'}
               </small>}
@@ -882,7 +910,12 @@ export function App({ initialPreferences, accountId, accountName, accountRole, o
           initialSection={personalCenterSection}
           nickname={nickname}
           accountName={accountName}
-          onLogout={onLogout}
+          onLogout={onLogout ? async () => {
+            clearAccountDrafts(draftsRef.current, accountId)
+            setDraft('')
+            setDraftAttachment(undefined)
+            await onLogout()
+          } : undefined}
           rememberSidebars={rememberSidebars}
           theme={theme}
           onSaveNickname={(value) => setPreferences((current) => ({ ...current, nickname: value }))}

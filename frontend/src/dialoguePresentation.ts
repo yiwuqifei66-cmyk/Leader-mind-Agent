@@ -69,6 +69,30 @@ export function hasAmbiguousLegacyMixedAudience(answer: DisplayAnswer): boolean 
   return Boolean(answer.followUp?.startsWith('内部核对：'))
 }
 
+export function copyActionDescriptor(answer: DisplayAnswer): { label: string; toast: string } {
+  const isMoments = answer.title === '朋友圈文案'
+    || Boolean(answer.segments?.some((seg) => seg.audience === 'public_moments'))
+  if (isMoments) return { label: '复制朋友圈正文', toast: '朋友圈正文已复制' }
+  const external = externalReplySegments(answer)
+  if (external.length > 0) {
+    const studentOnly = external.every((seg) => seg.audience === 'student')
+    return studentOnly
+      ? { label: '复制学员回复', toast: '学员回复已复制' }
+      : { label: '复制家长回复', toast: '家长回复已复制' }
+  }
+  if (answer.deliverable?.kind === 'parent_message') {
+    const studentText = /^同学[，,！!。]/u.test(answer.deliverable.text.trim())
+    return studentText
+      ? { label: '复制学员回复', toast: '学员回复已复制' }
+      : { label: '复制家长回复', toast: '家长回复已复制' }
+  }
+  const hasWebOrGeneral = answer.kind === 'insufficient' && !answer.citations.length
+    && Boolean(answer.webSources?.length || (answer.deliverable && answer.notices?.length))
+  if (hasWebOrGeneral) return { label: '复制参考', toast: '参考已复制' }
+  if (answer.kind === 'conversation') return { label: '复制回答', toast: '回答已复制' }
+  return { label: '复制清单', toast: '清单已复制' }
+}
+
 export function formatReplyForCopy(answer: DisplayAnswer): string {
   if (hasAmbiguousLegacyMixedAudience(answer)) return ''
   const external = externalReplySegments(answer)

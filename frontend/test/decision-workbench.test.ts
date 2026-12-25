@@ -5,7 +5,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { tsImport } from 'tsx/esm/api'
 import { createActionDraft, createExperienceCandidate } from '../src/actionDraft.ts'
-import { formatReplyForCopy, pendingClarification } from '../src/dialoguePresentation.ts'
+import { copyActionDescriptor, formatReplyForCopy, pendingClarification } from '../src/dialoguePresentation.ts'
+import { clearAccountDrafts, clearConversationDraft, draftKey, loadDraft, saveDraft, shouldConfirmAttachmentSwitch, shouldConfirmDraftOverwrite } from '../src/draftStore.ts'
 import { availableReplyModels, canResendWithModel, createReplyStream, updateRun } from '../src/useWorkbench.ts'
 import type { DisplayAnswer, DisplayExchange } from '../src/useWorkbench.ts'
 import { advanceStreamingPosition, streamingCharacterInterval, streamingPosition } from '../src/useStreamingText.ts'
@@ -274,7 +275,7 @@ test('structured replies display the exact deliverable and keep notices with sou
   const steps = '先核对校区，再确认时段。'
   const answers: [DisplayAnswer, string, string][] = [
     [{ ...base, conclusion: '预约前先核对拟约信息', deliverable: { kind: 'checklist', text: checklist } }, checklist, '复制清单'],
-    [{ ...base, conclusion: '先了解家长想看到的变化', deliverable: { kind: 'parent_message', text: parentMessage } }, parentMessage, '复制文案'],
+    [{ ...base, conclusion: '先了解家长想看到的变化', deliverable: { kind: 'parent_message', text: parentMessage } }, parentMessage, '复制家长回复'],
     [{ ...base, conclusion: '先核对预约条件', deliverable: { kind: 'steps', text: steps } }, steps, '复制清单'],
   ]
 
@@ -454,6 +455,66 @@ test('mixed internal and parent segments copy only the external reply, and mixed
   assert.ok(cand)
   assert.ok(cand!.situation.length <= 120)
   assert.doesNotMatch(cand!.situation, /13800138000/u)
+})
+
+test('draftStore retains drafts per account and conversation, guards overwrite and attachment switch, and clears on delete or logout', () => {
+  const store = new Map<string, string>()
+  const kA1 = draftKey('acct-a', 'server', 'conv-1')
+  const kA2 = draftKey('acct-a', 'server', 'conv-2')
+  const kANew = draftKey('acct-a', 'server', '')
+  const kB1 = draftKey('acct-b', 'server', 'conv-1')
+  saveDraft(store, kA1, '第一条草稿')
+  saveDraft(store, kA2, '第二条草稿')
+  saveDraft(store, kANew, '新对话草稿')
+  saveDraft(store, kB1, '另一账号草稿')
+  assert.equal(loadDraft(store, kA1), '第一条草稿')
+  assert.equal(loadDraft(store, kA2), '第二条草稿')
+  assert.equal(loadDraft(store, kANew), '新对话草稿')
+  assert.equal(loadDraft(store, kB1), '另一账号草稿')
+
+  assert.equal(shouldConfirmDraftOverwrite('', '示例'), false)
+  assert.equal(shouldConfirmDraftOverwrite('已有草稿', '示例'), true)
+  assert.equal(shouldConfirmDraftOverwrite('示例', '示例'), false)
+  assert.equal(shouldConfirmAttachmentSwitch(true, false), true)
+  assert.equal(shouldConfirmAttachmentSwitch(true, true), false)
+  assert.equal(shouldConfirmAttachmentSwitch(false, false), false)
+
+  clearConversationDraft(store, 'acct-a', 'conv-1')
+  assert.equal(loadDraft(store, kA1), '')
+  assert.equal(loadDraft(store, kA2), '第二条草稿')
+  assert.equal(loadDraft(store, kB1), '另一账号草稿')
+
+  clearAccountDrafts(store, 'acct-a')
+  assert.equal(loadDraft(store, kA2), '')
+  assert.equal(loadDraft(store, kANew), '')
+  assert.equal(loadDraft(store, kB1), '另一账号草稿')
+})
+
+test('copyActionDescriptor distinguishes parent, student, moments, checklist, and reference consistently', () => {
+  assert.deepEqual(copyActionDescriptor({
+    kind: 'answered', title: '家长沟通草稿', steps: ['您好，这边确认。'],
+    deliverable: { kind: 'parent_message', text: '您好，这边确认。' }, citations: [],
+  }), { label: '复制家长回复', toast: '家长回复已复制' })
+  assert.deepEqual(copyActionDescriptor({
+    kind: 'answered', title: '家长沟通草稿', steps: ['同学，这边先帮你核对。'],
+    deliverable: { kind: 'parent_message', text: '同学，这边先帮你核对。' },
+    segments: [{ id: 's1', audience: 'student', sourceKind: 'internal_policy', text: '同学，这边先帮你核对。', verified: true }],
+    citations: [],
+  }), { label: '复制学员回复', toast: '学员回复已复制' })
+  assert.deepEqual(copyActionDescriptor({
+    kind: 'answered', title: '朋友圈文案', steps: ['今天很开心\n\n继续加油[爱心]'],
+    deliverable: { kind: 'steps', text: '今天很开心\n\n继续加油[爱心]' },
+    segments: [{ id: 's1', audience: 'public_moments', sourceKind: 'internal_policy', text: '今天很开心\n\n继续加油[爱心]', verified: true }],
+    citations: [],
+  }), { label: '复制朋友圈正文', toast: '朋友圈正文已复制' })
+  assert.deepEqual(copyActionDescriptor({
+    kind: 'answered', title: '办理清单', steps: ['□ 核对信息'],
+    deliverable: { kind: 'checklist', text: '□ 核对信息' }, citations: [],
+  }), { label: '复制清单', toast: '清单已复制' })
+  assert.deepEqual(copyActionDescriptor({
+    kind: 'insufficient', title: '通用参考', steps: ['每天跟读十分钟。'],
+    deliverable: { kind: 'steps', text: '每天跟读十分钟。' }, notices: ['仅供参考'], citations: [],
+  }), { label: '复制参考', toast: '参考已复制' })
 })
 
 test('general-only reference answers show the general badge, keep notice out of copy, and block team candidate creation', () => {

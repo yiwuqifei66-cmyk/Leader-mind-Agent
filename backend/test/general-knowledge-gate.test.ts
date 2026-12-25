@@ -405,6 +405,29 @@ test('排课核实不混入退款步骤、无模型模式返回明确提示、�
   }).generate({ runId: 'r-empty-internal', question: '国庆内部特惠活动价是多少', history: [] }, () => {}, new AbortController().signal)
   assert.equal(emptyInternalRes.kind, 'needs_verification')
   assert.match(emptyInternalRes.conclusion ?? '', /未在现行已审核制度中查到/u)
+
+  const momentsMixedModel: ModelClient = {
+    async generate(request) {
+      const input = JSON.parse(request.input)
+      if (!input.tasks) {
+        return {
+          tasks: [
+            { ...plan('写一条口语练习朋友圈', 'moments'), id: 'a' },
+            { ...plan('公司的发票流程是什么', 'method'), id: 'b' },
+          ],
+        }
+      }
+      return { claims: [] }
+    },
+  }
+  const mixedMomentsRes = await createAcademicAgent({
+    search: () => [receipt], verifyReferences: () => true, model: momentsMixedModel, verifier: async () => pass,
+  }).generate({ runId: 'r-moments-mix', question: '帮我写一条口语练习朋友圈，再查一下公司发票流程', history: [] }, () => {}, new AbortController().signal)
+  assert.equal(mixedMomentsRes.kind, 'needs_more_info')
+  assert.match(mixedMomentsRes.steps[0] ?? '', /建议分两次处理，你想先写朋友圈还是先查开票流程？/u)
+  assert.equal(mixedMomentsRes.clarifications?.length, 2)
+  assert.equal(mixedMomentsRes.clarifications?.[0]?.fill, '写一条口语练习朋友圈')
+  assert.equal(mixedMomentsRes.clarifications?.[1]?.fill, '公司的发票流程是什么')
 })
 
 test('联网开启且内部无匹配时，闲聊问候与内部制度题均严禁发起外部搜索', async () => {

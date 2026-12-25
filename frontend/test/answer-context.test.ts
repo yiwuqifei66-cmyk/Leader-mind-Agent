@@ -107,7 +107,7 @@ test('the same question uses compact, paragraph or highlight layout based on the
   }
   assert.match(renderCard({ ...conversation, conversationMode: 'draft' }), /data-layout="highlight".*参考文案/su)
   const message = renderCard({ ...reply, kind: 'answered', deliverable: { kind: 'parent_message', text: '请问哪天方便？' } })
-  assert.match(message, /家长话术.*请问哪天方便？.*复制文案.*反馈有误/su)
+  assert.match(message, /家长话术.*请问哪天方便？.*复制家长回复.*反馈有误/su)
   assert.match(renderCard({ ...reply, kind: 'needs_verification' }), /核实提醒/u)
 })
 

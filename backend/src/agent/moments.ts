@@ -36,5 +36,7 @@ export function momentsDraft(raw: unknown, hits: SearchMatch[]): AgentResult | u
     || /保过|包过|必过|稳过|保证|承诺|提分|全退|退款|退费|立减|优惠|免费|[¥￥]|[\d一二两三四五六七八九十百千万]+[元块折]|\d{7}/u.test(compact)
     || hits.some(hit => hit.text.normalize('NFKC').replace(/\s/g, '').includes(compact))) return
   return { kind: 'answered', title: '朋友圈文案', conclusion: '朋友圈文案', steps: [text],
-    referenceIds: [source.referenceId], deliverable: { kind: 'steps', text }, notices: [] }
+    referenceIds: [source.referenceId], deliverable: { kind: 'steps', text },
+    segments: [{ id: 's1', audience: 'public_moments', sourceKind: 'internal_policy', text, referenceIds: [source.referenceId], verified: true }],
+    notices: [] }
 }
