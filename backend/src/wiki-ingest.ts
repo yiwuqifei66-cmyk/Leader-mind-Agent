@@ -4,8 +4,16 @@ import { RequestError } from './contracts.js'
 import { isUsableKnowledgePassage, type KnowledgeStore } from './knowledge.js'
 import { WikiStore, type WikiPage, type WikiSource } from './wiki-store.js'
 
-const priceSourceId = 'team-edu-v1-course-pricing'
+const priceSourceIds = ['rule-01-course-pricing-schedule', 'team-edu-v1-course-pricing'] as const
 export const priceScenarioId = 'scenario-price-objection'
+
+function resolvePricingSource(corpus: ReadonlyMap<string, SourceRow[]>): { documentId: string; rows: SourceRow[] } | undefined {
+  for (const id of priceSourceIds) {
+    const rows = corpus.get(id)
+    if (rows?.length) return { documentId: id, rows }
+  }
+  return undefined
+}
 
 interface SourceRow extends WikiSource {
   title: string
@@ -39,7 +47,7 @@ function inventory(db: DatabaseSync) {
   return documents
 }
 
-function pricePages(sources: WikiSource[]): WikiPage[] {
+function pricePages(sources: WikiSource[], priceDocId?: string): WikiPage[] {
   const policy = sources.length ? ['policy-course-pricing'] : []
   const pages: WikiPage[] = [
     {
@@ -62,7 +70,7 @@ function pricePages(sources: WikiSource[]): WikiPage[] {
   if (sources.length) pages.push({
     id: policy[0]!, kind: 'policy', title: '课程报价与优惠时限', aliases: ['课程价格', '优惠时限', '学费'],
     body: '先核对线上或线下班型。具体金额、课时、优惠起算点和截止条件逐项查阅现行报价原文。',
-    sources, links: ['source-' + priceSourceId],
+    sources, links: ['source-' + (priceDocId ?? priceSourceIds[1])],
   })
   return pages
 }
@@ -98,9 +106,12 @@ export function scanWiki(db: DatabaseSync, wiki: WikiStore, actor: string) {
     created++
   }
 
-  const pricing = corpus.get(priceSourceId)?.filter(row =>
-    row.status === 'reviewed' && row.passageId === 'p1' && isUsableKnowledgePassage(row.text)) ?? []
-  for (const page of pricePages(pricing.map(sourceKey))) stage(page)
+  const resolvedPrice = resolvePricingSource(corpus)
+  const pricing = resolvedPrice
+    ? resolvedPrice.rows.filter(row => row.status === 'reviewed' && isUsableKnowledgePassage(row.text)
+      && (resolvedPrice.documentId === 'rule-01-course-pricing-schedule' ? /报价|优惠|课时|排班/u.test(row.section + row.text) : row.passageId === 'p1'))
+    : []
+  for (const page of pricePages(pricing.map(sourceKey), resolvedPrice?.documentId)) stage(page)
   for (const [documentId, rows] of corpus) {
     const pageId = 'source-' + documentId
     const valid = rows.filter(row => isUsableKnowledgePassage(row.text))
@@ -136,8 +147,10 @@ export function wikiIssues(db: DatabaseSync, wiki: WikiStore) {
     }
   }
   const corpus = inventory(db)
-  const pricing = corpus.get(priceSourceId)
-  if (!pricing?.some(row => row.passageId === 'p1' && row.status === 'reviewed')) {
+  const resolvedPrice = resolvePricingSource(corpus)
+  const hasReviewedPrice = resolvedPrice?.rows.some(row => row.status === 'reviewed'
+    && (resolvedPrice.documentId === 'rule-01-course-pricing-schedule' ? isUsableKnowledgePassage(row.text) : row.passageId === 'p1'))
+  if (!hasReviewedPrice) {
     issues.push({ pageId: priceScenarioId, message: '没有可核验的现行报价页，只能提供沟通参考。' })
   }
   if (![...corpus.values()].some(rows => rows.some(row => row.status === 'reviewed' && row.text.includes('分期')))) {
