@@ -80,8 +80,16 @@ test('read enforces version and binds pagination to service identity', async t =
 })
 
 const password = process.env.KNOWLEDGE_TOOLS_TEST_PASSWORD
-test('loopback HTTP and PostgreSQL enforce the same visibility on all three tools', { skip: !password }, async t => {
-  const pool = new Pool({ host: '127.0.0.1', port: 56681, database: 'postgres', user: 'postgres', password })
+const testUrl = process.env.WORKBENCH_PG_TEST_URL
+test('loopback HTTP and PostgreSQL enforce the same visibility on all three tools', { skip: !password && !testUrl }, async t => {
+  if (testUrl) {
+    const url = new URL(testUrl)
+    assert.ok(['postgres:', 'postgresql:'].includes(url.protocol))
+    assert.equal(url.host, '127.0.0.1:56547')
+    assert.equal(url.pathname, '/leader_pg_test')
+    assert.ok(!url.search && !url.hash)
+  }
+  const pool = new Pool(testUrl ? { connectionString: testUrl } : { host: '127.0.0.1', port: 56681, database: 'postgres', user: 'postgres', password })
   const client = await pool.connect()
   const app = Fastify()
   t.after(async () => {
@@ -152,4 +160,16 @@ test('standalone workbench client calls all three routes on loopback', async t =
   assert.equal((await tools.readKnowledge({ documentId, version })).passages.length, 2)
   await assert.rejects(tools.readKnowledge({ documentId, version: 'old' }),
     error => error instanceof KnowledgeError && error.status === 409 && !!error.requestId)
+})
+
+test('demo credentials cannot mix documents or reach a database', async () => {
+  const ref = { documentId: 'integration-demo', version: '1' }
+  assert.throws(() => config({ ...grant, documents: [ref, ...grant.documents] }))
+  assert.throws(() => config({ ...grant, documents: [{ ...ref, version: '2' }] }))
+  const reader = postgresReader(async () => { throw new Error('unexpected database access') })([ref])
+  assert.equal((await reader.list()).length, 1)
+  assert.equal((await reader.search('续班', 1)).length, 1)
+  assert.deepEqual(await reader.search('quartz', 1), [])
+  assert.deepEqual(await reader.read('other'), [])
+  assert.equal((await reader.read(ref.documentId, 'p1')).length, 1)
 })

@@ -29,8 +29,28 @@ const visible = `
 const columns = `d.document_id AS "documentId", d.version, d.title,
   p.passage_id AS "passageId", p.section, p.text`
 
+// Reserved synthetic document for partner onboarding. This reader never opens a database connection.
+export const demoDocument = { documentId: 'integration-demo', version: '1', title: '联调样例 · 续班沟通' }
+const example = {
+  ...demoDocument, passageId: 'p1', section: '需求确认',
+  text: '【虚构联调样例】续班沟通时，先确认家长最关心的学习目标，再结合课堂反馈讨论下一阶段计划。',
+}
+const demoReader: KnowledgeReader = {
+  list: async () => [demoDocument],
+  read: async (id, passageId) => id === demoDocument.documentId && (!passageId || passageId === example.passageId)
+    ? [example] : [],
+  search: async query => query.split(/\s+/u).some(word =>
+    [example.title, example.section, example.text].some(value => value.includes(word))) ? [example] : [],
+}
+
 export function postgresReader(transaction: Transaction): ReaderFactory {
   return documents => {
+    if (documents.some(doc => doc.documentId === demoDocument.documentId)) {
+      if (documents.length !== 1 || documents[0]?.version !== demoDocument.version) {
+        throw new Error('Demo document must be granted alone at its pinned version.')
+      }
+      return demoReader
+    }
     const grants = [documents.map(d => d.documentId), documents.map(d => d.version)]
     return {
       list: () => transaction(async client => {

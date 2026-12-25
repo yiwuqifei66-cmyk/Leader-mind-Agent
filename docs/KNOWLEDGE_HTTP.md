@@ -4,6 +4,10 @@
 
 本版完成本机隔离联调。云端尚未启用，天关个人身份与授权协议尚未接入。**持有同一服务令牌的调用者能读取相同的资料**，联调仅配置脱敏样例。请勿给教师浏览器或模型传令牌。
 
+## 首次联调
+
+使用独立凭证，服务端仅配置 `{"documentId":"integration-demo","version":"1"}`。此保留编号必须单独授权，固定返回一份虚构样例，不查询业务库。可调用 list、搜索“续班”、再读取 p1。查询其他文档返回 404。正式资料需另行授权。
+
 ## 工作台怎么调
 
 工作台插件负责识别任务、选择工具、生成回答并标明依据。工具只返回已发布的文本段落和引用信息。工作台后端负责固定服务地址和凭证，模型只能提供工具入参。可先注册搜索和读取，确实需要浏览文档时再开放目录。
@@ -60,4 +64,4 @@ $env:WORKBENCH_KNOWLEDGE_GRANTS = ConvertTo-Json -InputObject @($grant) -Depth 5
 2. 用两位不同权限的测试账号核对搜索、目录、读取和旧引用，验证撤权与资料下架后工作台缓存同步失效。
 3. 确认网关转发、HTTPS、日志脱敏、限流和错误降级。通过后再启用业务资料。工作台执行实际业务操作需另行设计写入权限。
 
-本地测试命令为 `node --import tsx --test backend/test/knowledge-tools.test.ts`。默认含真实回环 HTTP 客户端测试。数据库用例仅在提供 KNOWLEDGE_TOOLS_TEST_PASSWORD 时连接 127.0.0.1 的 56681 端口，使用隔离 PostgreSQL 实例的 postgres 测试账户与临时表。不要填业务库凭证。
+本地测试命令为 `node --import tsx --test backend/test/knowledge-tools.test.ts`。默认含真实回环 HTTP 客户端测试。数据库用例优先使用发布检查的 127.0.0.1:56547/leader_pg_test 隔离测试库。未指定 WORKBENCH_PG_TEST_URL 时，仅在提供 KNOWLEDGE_TOOLS_TEST_PASSWORD 时连接 127.0.0.1 的 56681 端口，使用隔离 PostgreSQL 实例的 postgres 测试账户与临时表。不要填业务库凭证。

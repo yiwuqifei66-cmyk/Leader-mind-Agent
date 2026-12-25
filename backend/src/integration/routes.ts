@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
-import type { DocumentGrant, ReaderFactory } from './knowledge.js'
+import { demoDocument, type DocumentGrant, type ReaderFactory } from './knowledge.js'
 
 const base = '/api/integration/v1/knowledge'
 const actions = ['list', 'read', 'search'] as const
@@ -55,6 +55,8 @@ export function parseGrants(raw: string | undefined): Grant[] {
         return { documentId: identifier(doc.documentId), version: identifier(doc.version) }
       })
       if (new Set(documents.map(doc => doc.documentId)).size !== documents.length) invalid()
+      if (documents.some(doc => doc.documentId === demoDocument.documentId &&
+          (documents.length !== 1 || doc.version !== demoDocument.version))) invalid()
       return { clientId, tokenSha256, documents, actions: g.actions }
     })
   } catch {
