@@ -34,15 +34,15 @@ async function owned(client: PoolClient, actor: AccountSession, id: string, allo
   return draft
 }
 
-async function checkExtractableMessage(client: PoolClient, ownerId: string, messageId?: string) {
-  if (!messageId) return
+async function checkExtractableMessage(client: PoolClient, ownerId: string, messageId?: string, segmentId?: string): Promise<string | undefined> {
+  if (!messageId) return undefined
   const { rows } = await client.query<{ answer: string | null }>(
     `SELECT r.answer FROM runs r JOIN conversations c ON c.id = r.conversation_id
      WHERE r.message_id = $1 AND c.session_id = $2 AND r.status = 'completed'
      ORDER BY r.rowid DESC LIMIT 1`,
     [messageId, ownerId],
   )
-  assertExtractableSourceAnswer(rows[0]?.answer)
+  return assertExtractableSourceAnswer(rows[0]?.answer, segmentId)
 }
 
 export function registerScriptRoutes(
@@ -54,31 +54,39 @@ export function registerScriptRoutes(
 
   app.post('/api/knowledge/scripts/extract', async (request, reply) => {
     const actor = await requireAccount(request)
-    const rawText = input(field(request.body, 'rawText'), 12000)
+    const rawTextInput = input(field(request.body, 'rawText'), 12000)
     const hint = field(request.body, 'scenarioHint')
     const conversation = field(request.body, 'conversationId')
     const message = field(request.body, 'messageId')
+    const segField = field(request.body, 'segmentId')
+    const segmentId = segField === undefined ? undefined : input(segField, 40)
+    if (segmentId && message === undefined) {
+      throw new RequestError(400, 'INVALID_INPUT', '按段提炼必须附带来源消息编号。')
+    }
     const links = {
       conversationId: conversation === undefined ? undefined : uuid(conversation, '来源对话'),
       messageId: message === undefined ? undefined : uuid(message, '来源消息'),
     }
+    let authoritativeSegmentText: string | undefined
     // Never keep a database lock while the model runs. Check the source again before saving.
     if (links.messageId || links.conversationId) {
       await transaction(async client => {
         const checked = await checkedLinks(client, actor.ownerId, links)
-        await checkExtractableMessage(client, actor.ownerId, checked.messageId)
+        authoritativeSegmentText = await checkExtractableMessage(client, actor.ownerId, checked.messageId, segmentId)
       })
     }
+    const rawText = authoritativeSegmentText ?? rawTextInput
     const draft = await extractFields({ rawText, scenarioHint: hint === undefined ? undefined : input(hint, 600) }, model)
     const saved = await transaction(async client => {
       const source = await checkedLinks(client, actor.ownerId, links)
-      await checkExtractableMessage(client, actor.ownerId, source.messageId)
+      const latestText = await checkExtractableMessage(client, actor.ownerId, source.messageId, segmentId)
+      const persistedRaw = latestText ?? rawText
       const { rows } = await client.query<DraftRow>(`INSERT INTO leader_script_drafts
         (id, owner_id, status, title, scenario, scope_json, script_body, boundaries, raw_input,
           source_conversation_id, source_message_id, target_visibility, created_at, updated_at)
         VALUES ($1,$2,'draft',$3,$4,$5,$6,$7,$8,$9,$10,'personal',$11,$11) RETURNING ${columns}`,
       [randomUUID(), actor.user.id, draft.title, draft.scenario, JSON.stringify(draft.scope), draft.scriptBody,
-        draft.boundaries, rawText, source.conversationId, source.messageId, new Date().toISOString()])
+        draft.boundaries, persistedRaw, source.conversationId, source.messageId, new Date().toISOString()])
       return describeScriptDraft(rows[0]!)
     })
     return reply.code(201).send(saved)

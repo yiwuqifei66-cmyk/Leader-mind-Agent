@@ -161,17 +161,29 @@ export class RunService {
 
   visibleRun(run: Run, owner: string): Run {
     if (!run.answer) return this.withPendingText(run)
-    const { usedMemories, files, ...answer } = run.answer
+    const { usedMemories, files, segments, ...answer } = run.answer
     const citations = answer.citations.flatMap((cite) => {
       const passage = this.knowledge.preview(cite.documentId, cite.version, cite.passageId, owner)
       return passage ? [this.citationDownload(owner, { ...cite, category: passage.category ?? 'policy' })] : []
     })
-    if (citations.length !== answer.citations.length) {
+    const staleCitations = citations.length !== answer.citations.length
+    if (staleCitations) {
       answer.notices = ['原引用已失效或不可用，请重新核实。', ...(answer.notices ?? [])]
     }
+    const validKey = new Set(citations.map((c) => `${c.documentId}|${c.version}|${c.passageId}`))
+    const checkedSegments = segments?.map((seg) => {
+      if (seg.sourceKind !== 'internal_policy') return seg
+      if (seg.citations?.length) {
+        const stillValid = seg.citations.every((c) => validKey.has(`${c.documentId}|${c.version}|${c.passageId}`))
+        return stillValid ? seg : { ...seg, verified: false }
+      }
+      return staleCitations ? { ...seg, verified: false } : seg
+    })
     const current = usedMemories?.filter((item) => this.memory.stillCurrent(owner, item))
     const downloads = this.visibleFiles(owner, files, citations)
-    return { ...run, answer: { ...answer, citations, ...(downloads.length ? { files: downloads } : {}),
+    return { ...run, answer: { ...answer, citations,
+      ...(checkedSegments?.length ? { segments: checkedSegments } : {}),
+      ...(downloads.length ? { files: downloads } : {}),
       ...(current?.length ? { usedMemories: current } : {}) } }
   }
 

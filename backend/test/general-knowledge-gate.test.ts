@@ -457,4 +457,70 @@ test('HTTP 接口拒收带混合或通用来源 messageId 的经验提炼请求�
   const manual = await app.inject({ method: 'POST', url: '/api/knowledge/scripts/extract', headers,
     payload: { rawText: '开具公司抬头增值税普通发票前，先核对公司名称、税号和收票邮箱。', scenarioHint: '开票前核对' } })
   assert.equal(manual.statusCode, 201)
+
+  const badSegment = await app.inject({ method: 'POST', url: '/api/knowledge/scripts/extract', headers,
+    payload: { rawText: '篡改通用段', scenarioHint: '混合', conversationId, messageId, segmentId: 's1' } })
+  assert.equal(badSegment.statusCode, 400)
+
+  const goodSegment = await app.inject({ method: 'POST', url: '/api/knowledge/scripts/extract', headers,
+    payload: { rawText: '尝试篡改客户端正文', scenarioHint: '开票段', conversationId, messageId, segmentId: 's2' } })
+  assert.equal(goodSegment.statusCode, 201)
+  assert.equal(goodSegment.json().rawInput, '开具公司抬头增值税普通发票前，请先核对公司名称、税号和收票邮箱。')
+
+  assert.ok(new KnowledgeStore(db).withdraw('doc-invoice', '1'))
+  const reopened = (await app.inject({ url: `/api/runs/${runId}`, headers })).json()
+  assert.equal(reopened.answer.segments.find((s: { id: string }) => s.id === 's2')?.verified, false)
+  assert.ok(reopened.answer.notices.some((n: string) => n.includes('原引用已失效或不可用')))
+})
+
+test('多轮拉扯停手信号、首期/多期边界与未确认批改频率规则生效', async () => {
+  const { planning, compositionRules } = await import('../src/agent/loop.js')
+  assert.match(planning, /多轮聊天记录与主题切换判断.*尊重决定并礼貌停推/u)
+  const parentRules = compositionRules([plan('家里商量了，预算负担太重暂不考虑也不接受贷款', 'parent_message')])
+  assert.match(parentRules, /立刻停止强推比价.*严禁引导任何消费贷或分期/u)
+  assert.match(parentRules, /单期\/首期课程报价.*多期累计总费用/u)
+  assert.match(parentRules, /单日转账限额分笔付.*贷款\/分期付款/u)
+  assert.match(parentRules, /严禁自行编造“每天批改\/每周几次”/u)
+
+  const verifyInstructions: string[] = []
+  const stopCard = { ...receipt, referenceId: 'card-price', documentId: 'team-edu-v1-objection-cards', section: '价格异议',
+    text: '①适用场景：预算压力。\n②定心：理解家里商量后的顾虑。\n③澄清：不强推、不引导贷款。\n④推进：有需要随时联系。' }
+  const model: ModelClient = {
+    async generate(request) {
+      const input = JSON.parse(request.input)
+      if (input.candidate) {
+        verifyInstructions.push(request.instructions)
+        return pass
+      }
+      if (!input.tasks) {
+        return { tasks: [{ ...plan('家里商量后预算负担太重暂不考虑', 'parent_message'), action: '尊重决定并礼貌停推' }] }
+      }
+      return {
+        clarification: null,
+        claims: [{
+          taskId: 'a',
+          text: '@source',
+          parentText: '同学，特别理解家里一起商量后的考虑，预算确实要量力而行。\n\n这边完全尊重你的决定，不催你做选择，后续如果什么时候节奏宽裕或者想交流英语学习思路，随时给我发消息就行。',
+          referenceIds: [stopCard.referenceId],
+        }],
+      }
+    },
+  }
+  const agent = createAcademicAgent({
+    search: () => [stopCard],
+    verifyReferences: () => true,
+    model,
+    verifier: modelVerifier(model),
+  })
+  const result = await agent.generate({
+    runId: 'r-case15-stop',
+    question: '和家里商量了，费用负担太重暂时不考虑了，也不想做贷款分期。',
+    history: [{ question: '第一轮问了星一价格和有没有活动优惠' }],
+  }, () => {}, new AbortController().signal)
+  assert.equal(result.kind, 'answered')
+  assert.equal(result.deliverable?.kind, 'parent_message')
+  assert.match(result.deliverable!.text, /尊重你的决定/u)
+  assert.doesNotMatch(result.deliverable!.text, /贷款|分期|约个电话|马上锁定/u)
+  assert.match(verifyInstructions[0] ?? '', /明确因预算拒绝\/停手后仍强推比价/u)
+  assert.match(verifyInstructions[0] ?? '', /编造具体作业批改频次/u)
 })

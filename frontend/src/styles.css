@@ -1079,6 +1079,51 @@ button > svg { flex: none; }
   font-size: 13px;
   color: var(--accent-strong);
 }
+.answer-segments {
+  display: grid;
+  gap: 10px;
+}
+.answer-segment {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.answer-segment[data-source="internal_policy"] {
+  background: linear-gradient(110deg, var(--accent-wash), var(--sidebar));
+}
+.answer-segment-tag {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--subtle);
+  background: var(--wash);
+}
+.answer-segment-tag[data-tone="ok"] { color: var(--accent-strong); }
+.answer-segment-tag[data-tone="warn"] { color: var(--warning); }
+.answer-segment-links {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+.answer-segment-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .booking-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

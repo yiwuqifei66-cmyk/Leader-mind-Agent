@@ -28,8 +28,22 @@ export function replySections(answer: DisplayAnswer) {
 
 export function externalReplySegments(answer: DisplayAnswer) {
   return (answer.segments ?? []).filter(
-    (seg) => (seg.audience === 'parent' || seg.audience === 'student') && Boolean(seg.text.trim()),
+    (seg) => (seg.audience === 'parent' || seg.audience === 'student')
+      && !(seg.sourceKind === 'internal_policy' && seg.verified === false)
+      && Boolean(seg.text.trim()),
   )
+}
+
+export function hasStalePolicySegment(answer: DisplayAnswer): boolean {
+  return Boolean(answer.segments?.some((seg) => seg.sourceKind === 'internal_policy' && seg.verified === false))
+}
+
+export function isSegmentedDisplayAnswer(answer: DisplayAnswer): boolean {
+  const segs = answer.segments ?? []
+  if (segs.length < 2) return false
+  const sourceKinds = new Set(segs.map((seg) => seg.sourceKind))
+  const audiences = new Set(segs.map((seg) => seg.audience))
+  return sourceKinds.size > 1 || audiences.size > 1
 }
 
 export function isMixedInternalAndExternalReply(answer: DisplayAnswer): boolean {
@@ -61,6 +75,7 @@ export function formatReplyForCopy(answer: DisplayAnswer): string {
   if (external.length > 0) {
     return external.map((seg) => seg.text.trim()).join('\n\n')
   }
+  if (hasStalePolicySegment(answer)) return ''
   if (answer.deliverable) return answer.deliverable.text
   const { steps } = replySections(answer)
   if (answer.kind === 'conversation') return steps.join('\n\n')

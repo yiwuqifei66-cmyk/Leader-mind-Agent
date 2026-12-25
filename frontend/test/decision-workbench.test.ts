@@ -422,8 +422,38 @@ test('mixed internal and parent segments copy only the external reply, and mixed
   }
   const srcHtml = renderExchange({ id: 'm2', question: '口语怎么练？开票怎么走？', status: 'completed', answer: mixedSource })
   assert.match(srcHtml, /部分有内部依据/u)
+  assert.match(srcHtml, /通用参考 · 非公司制度/u)
+  assert.match(srcHtml, /内部依据 · 公司制度/u)
   assert.doesNotMatch(srcHtml, /有据可答|沉淀为候选经验/u)
   assert.equal(createExperienceCandidate(mixedSource, '口语与开票', 'conv'), undefined)
+
+  const stalePolicy: DisplayAnswer = {
+    id: 'stale-1', kind: 'answered', title: '旧口径',
+    steps: ['家长您好，按旧方案执行。'],
+    deliverable: { kind: 'parent_message', text: '家长您好，按旧方案执行。' },
+    segments: [
+      { id: 's1', audience: 'parent', sourceKind: 'internal_policy', text: '家长您好，按旧方案执行。', verified: false },
+    ],
+    citations: [],
+    notices: ['原引用已失效或不可用，请重新核实。'],
+  }
+  assert.equal(formatReplyForCopy(stalePolicy), '')
+  assert.equal(createExperienceCandidate(stalePolicy, '旧口径', 'conv'), undefined)
+  const staleHtml = renderExchange({ id: 'stale-ex', question: '旧口径', status: 'completed', answer: stalePolicy })
+  assert.doesNotMatch(staleHtml, /复制/u)
+
+  const longChatQuestion = '家长：第一句很长的聊天记录\n老师：回复了一段\n家长：13800138000 微信号 abcdefg ' + '很长的内容'.repeat(40)
+  const cleanInternal: DisplayAnswer = {
+    id: 'clean-1', kind: 'answered', title: '开票指引',
+    steps: ['公对公转账可开专票。'],
+    deliverable: { kind: 'steps', text: '公对公转账可开专票。' },
+    segments: [{ id: 's1', audience: 'internal', sourceKind: 'internal_policy', text: '公对公转账可开专票。', verified: true }],
+    citations: [{ documentId: 'r02', version: '1', passageId: 'p1', title: '开票规则', section: '发票', status: 'reviewed' }],
+  }
+  const cand = createExperienceCandidate(cleanInternal, longChatQuestion, 'conv', 'run1')
+  assert.ok(cand)
+  assert.ok(cand!.situation.length <= 120)
+  assert.doesNotMatch(cand!.situation, /13800138000/u)
 })
 
 test('general-only reference answers show the general badge, keep notice out of copy, and block team candidate creation', () => {

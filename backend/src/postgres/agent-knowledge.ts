@@ -166,6 +166,15 @@ export class AgentKnowledge {
     })
     const downloads = [...new Set(wanted?.map(file => file.documentId))].filter(id => allowed.has(id))
       .slice(0, 5).map(id => files.get(id)!)
-    return { ...run, answer: { ...body, citations: current, ...(downloads.length ? { files: downloads } : {}) } }
+    const validKey = new Set(current.filter(c => !retired.has(c.documentId)).map(c => `${c.documentId}|${c.version}|${c.passageId}`))
+    const segments = body.segments?.map(seg => {
+      if (seg.sourceKind !== 'internal_policy') return seg
+      if (seg.citations?.length) {
+        const stillValid = seg.citations.every(c => validKey.has(`${c.documentId}|${c.version}|${c.passageId}`))
+        return stillValid ? seg : { ...seg, verified: false }
+      }
+      return retired.size ? { ...seg, verified: false } : seg
+    })
+    return { ...run, answer: { ...body, ...(segments?.length ? { segments } : {}), citations: current, ...(downloads.length ? { files: downloads } : {}) } }
   }
 }

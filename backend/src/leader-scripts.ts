@@ -59,20 +59,41 @@ export function describeScriptDraft({ scopeJson, ...row }: DraftRow) {
   return { ...row, scope: decodeScope(scopeJson) }
 }
 
-export function assertExtractableSourceAnswer(rawAnswer: unknown): void {
-  if (rawAnswer == null) return
+export function assertExtractableSourceAnswer(rawAnswer: unknown, segmentId?: string): string | undefined {
+  if (rawAnswer == null) {
+    if (segmentId) throw new RequestError(400, 'INVALID_INPUT', '找不到对应的已核实内部段落，无法提炼。')
+    return undefined
+  }
   let answer: Record<string, unknown> | undefined
   if (typeof rawAnswer === 'string') {
     try {
       const parsed = JSON.parse(rawAnswer) as unknown
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) answer = parsed as Record<string, unknown>
     } catch {
-      return
+      if (segmentId) throw new RequestError(400, 'INVALID_INPUT', '找不到对应的已核实内部段落，无法提炼。')
+      return undefined
     }
   } else if (typeof rawAnswer === 'object' && !Array.isArray(rawAnswer)) {
     answer = rawAnswer as Record<string, unknown>
   }
-  if (!answer) return
+  if (!answer) {
+    if (segmentId) throw new RequestError(400, 'INVALID_INPUT', '找不到对应的已核实内部段落，无法提炼。')
+    return undefined
+  }
+  const segments = Array.isArray(answer.segments) ? answer.segments : []
+  if (segmentId) {
+    if (answer.kind !== 'answered') {
+      throw new RequestError(400, 'INVALID_INPUT', '仅支持从已核实的内部依据段落提炼经验。')
+    }
+    const target = segments.find((seg) =>
+      seg && typeof seg === 'object' && (seg as { id?: unknown }).id === segmentId) as
+      { sourceKind?: unknown; verified?: unknown; text?: unknown } | undefined
+    if (!target || target.sourceKind !== 'internal_policy' || target.verified === false
+      || typeof target.text !== 'string' || !target.text.trim()) {
+      throw new RequestError(400, 'INVALID_INPUT', '所选段落不是已核实的内部依据，暂不支持提炼。')
+    }
+    return target.text.trim()
+  }
   if (answer.kind === 'insufficient') {
     throw new RequestError(400, 'INVALID_INPUT', '包含外部或通用参考的答复暂不支持直接提炼，请手动整理已核实的内部内容。')
   }
@@ -80,15 +101,20 @@ export function assertExtractableSourceAnswer(rawAnswer: unknown): void {
   const referenceIds = Array.isArray(answer.referenceIds) ? answer.referenceIds : []
   const webSources = Array.isArray(answer.webSources) ? answer.webSources : []
   const notices = Array.isArray(answer.notices) ? answer.notices.filter((n): n is string => typeof n === 'string') : []
-  const segments = Array.isArray(answer.segments) ? answer.segments : []
   const hasNonInternalSegment = segments.some((seg) =>
     seg && typeof seg === 'object' && (seg as { sourceKind?: unknown }).sourceKind !== 'internal_policy')
+  const hasUnverifiedSegment = segments.some((seg) =>
+    seg && typeof seg === 'object' && (seg as { verified?: unknown }).verified === false)
   const hasExternalNotice = notices.some((notice) =>
     notice.includes('外部网络参考') || notice.includes('非本机构内部规定'))
+  if (hasUnverifiedSegment) {
+    throw new RequestError(400, 'INVALID_INPUT', '该条答复引用的内部资料已失效或不可用，暂不支持提炼，请重新核实。')
+  }
   if (webSources.length > 0 || hasNonInternalSegment || hasExternalNotice
     || (answer.kind === 'answered' && !citations.length && !referenceIds.length)) {
     throw new RequestError(400, 'INVALID_INPUT', '包含外部或通用参考的混合答复暂不支持直接提炼，请手动整理已核实的内部内容。')
   }
+  return undefined
 }
 
 export function requireLeader(actor: Actor) {

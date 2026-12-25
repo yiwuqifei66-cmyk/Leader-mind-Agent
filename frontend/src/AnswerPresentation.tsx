@@ -1,5 +1,64 @@
-import { CircleAlert, ListChecks, Quote } from 'lucide-react'
+import { ArrowUpRight, CircleAlert, ListChecks, Quote } from 'lucide-react'
+import { isSegmentedDisplayAnswer } from './dialoguePresentation'
 import type { DisplayAnswer } from './useWorkbench'
+import type { AnswerSegment, WebSource } from './workbenchApi'
+
+function segmentBadgeLabel(segment: AnswerSegment): string {
+  if (segment.sourceKind === 'internal_policy') {
+    if (segment.verified === false) return '依据已失效 · 需重新核实'
+    if (segment.audience === 'parent') return '家长回复 · 公司依据'
+    if (segment.audience === 'student') return '学员回复 · 公司依据'
+    return '内部依据 · 公司制度'
+  }
+  if (segment.sourceKind === 'web_reference') return '网络参考 · 非公司制度'
+  if (segment.sourceKind === 'general_reference') return '通用参考 · 非公司制度'
+  if (segment.sourceKind === 'verification') return '待核实说明'
+  return '对话回复'
+}
+
+function segmentTone(segment: AnswerSegment): 'ok' | 'warn' | 'accent' {
+  if (segment.sourceKind === 'internal_policy') return segment.verified === false ? 'warn' : 'ok'
+  if (segment.sourceKind === 'web_reference') return 'accent'
+  return 'warn'
+}
+
+function SegmentedBody({ segments, webSources }: { segments: AnswerSegment[]; webSources?: WebSource[] }) {
+  const byWebId = new Map((webSources ?? []).filter(({ url }) => /^https?:\/\//iu.test(url) && URL.canParse(url)).map((w) => [w.id, w]))
+  return (
+    <div className="answer-segments">
+      {segments.map((segment) => {
+        const scopedWeb = (segment.webSourceIds ?? []).flatMap((id) => {
+          const hit = byWebId.get(id)
+          return hit ? [hit] : []
+        })
+        return (
+          <section
+            key={segment.id}
+            className="answer-segment"
+            data-source={segment.sourceKind}
+            data-audience={segment.audience}
+          >
+            <span className="answer-segment-tag" data-tone={segmentTone(segment)}>
+              {segmentBadgeLabel(segment)}
+            </span>
+            <p className="answer-paragraph">{segment.text}</p>
+            {scopedWeb.length > 0 && (
+              <ul className="answer-segment-links" aria-label="本段网络参考">
+                {scopedWeb.map((source) => (
+                  <li key={source.id}>
+                    <a href={source.url} target="_blank" rel="noopener noreferrer">
+                      <span>{source.title}</span><ArrowUpRight size={14} aria-hidden="true" />
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )
+      })}
+    </div>
+  )
+}
 
 // Only the named rows emitted by trialChecklistFields have a field/value contract.
 const bookingLabels = new Set(['校区', '形式', '可用时段', '场次', '已约名额'])
@@ -79,6 +138,9 @@ export function AnswerBody({ answer, steps, presentation }: {
   const { deliverable, kind } = answer
   if (presentation.layout === 'checklist' && deliverable) {
     return <BookingChecklist rows={presentation.rows} text={deliverable.text} />
+  }
+  if (isSegmentedDisplayAnswer(answer) && answer.segments?.length) {
+    return <SegmentedBody segments={answer.segments} webSources={answer.webSources} />
   }
   const plainText = deliverable && (deliverable.kind !== 'steps' || steps.join('\n') !== deliverable.text)
   const numbered = !plainText && kind !== 'conversation' && steps.length > 1

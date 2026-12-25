@@ -893,13 +893,17 @@ export function createApp(options: AppOptions = {}) {
 
   app.post('/api/knowledge/scripts/extract', async (request, reply) => {
     const actor = requireAccount(request)
-    const rawText = requiredText(objectField(request.body, 'rawText'), '原话', 12_000)
+    const rawTextInput = requiredText(objectField(request.body, 'rawText'), '原话', 12_000)
     const hint = objectField(request.body, 'scenarioHint')
     const conversation = objectField(request.body, 'conversationId')
     const message = objectField(request.body, 'messageId')
+    const segField = objectField(request.body, 'segmentId')
+    const segmentId = segField === undefined ? undefined : requiredText(segField, '段落编号', 40)
+    if (segmentId && message === undefined) throw badInput('来源消息')
     const source = store.knowledgeSource(actor.ownerId, conversation === undefined ? undefined : uuid(conversation, '来源对话'),
       message === undefined ? undefined : uuid(message, '来源消息'))
-    if (source.messageId) assertExtractableSourceAnswer(source.answer)
+    const authoritativeSegmentText = source.messageId ? assertExtractableSourceAnswer(source.answer, segmentId) : undefined
+    const rawText = authoritativeSegmentText ?? rawTextInput
     const draft = await scripts.extract(actor, { rawText, conversationId: source.conversationId, messageId: source.messageId,
       ...(hint === undefined ? {} : { scenarioHint: requiredText(hint, '适用场景提示', 600) }) })
     return reply.code(201).send(draft)

@@ -245,6 +245,7 @@ export class PostgresEvidenceStore {
       }
       const citations: Answer['citations'] = []
       const checked: SearchMatch[] = []
+      const refToKey = new Map<string, PassageKey>()
       for (const id of new Set(ids)) {
         const result = await client.query<PassageKey>(
           `UPDATE run_references SET published = 1 WHERE id = $1 AND run_id = $2
@@ -258,17 +259,32 @@ export class PostgresEvidenceStore {
         if (expected && (!sameSource(expected, passage) || expected.documentId !== key.documentId ||
             expected.version !== key.version || expected.passageId !== key.passageId)) throw stale()
         checked.push({ ...passage, referenceId: id })
+        refToKey.set(id, key)
         const { title, section, status, category, visibility } = passage
         const highlights = [...new Set(excerpts.filter(e => e.referenceId === id && e.quote.trim() &&
           passage.text.includes(e.quote)).map(e => e.quote))]
         citations.push({ ...key, title, section, status, category, ...(visibility ? { visibility } : {}),
           ...(highlights.length ? { highlights } : {}) })
       }
+      const persistedSegments = answer.segments?.map((seg) => {
+        const segCitations = [...new Set(seg.referenceIds ?? [])].flatMap((refId) => {
+          const key = refToKey.get(refId)
+          return key ? [key] : []
+        })
+        const validWebIds = (seg.webSourceIds ?? []).filter((wid) => answer.webSources?.some((ws) => ws.id === wid))
+        const { referenceIds: _dropRefs, ...rest } = seg
+        return {
+          ...rest,
+          ...(segCitations.length ? { citations: segCitations } : {}),
+          ...(validWebIds.length ? { webSourceIds: validWebIds } : {}),
+          verified: seg.verified ?? (seg.sourceKind === 'internal_policy' ? segCitations.length > 0 : true),
+        }
+      })
       const notices = [...new Set([...(answer.notices ?? []), ...noticesForReferences(checked, ids)])]
       const completed = await client.query(
         `UPDATE runs SET status = 'completed', sequence = sequence + 1, answer_id = $1, answer = $2, text = $3
          WHERE id = $4 AND sequence = $5 AND status = 'running'`,
-        [answer.id, JSON.stringify({ ...answer, citations, ...(notices.length ? { notices } : {}) }), text, runId, sequence],
+        [answer.id, JSON.stringify({ ...answer, ...(persistedSegments?.length ? { segments: persistedSegments } : {}), citations, ...(notices.length ? { notices } : {}) }), text, runId, sequence],
       )
       if (completed.rowCount !== 1) throw stale()
     })
