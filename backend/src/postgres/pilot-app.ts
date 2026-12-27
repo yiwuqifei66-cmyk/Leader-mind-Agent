@@ -8,7 +8,8 @@ import { registerWorkbenchRoutes, type AppOptions } from '../app.js';
 import { registerWikiReviewRoutes } from '../wiki-routes.js';
 import { createStaticHosting } from '../static-hosting.js';
 import { postgresReader } from '../integration/knowledge.js';
-import { parseGrants, registerKnowledgeTools } from '../integration/routes.js';
+import { createStatelessAcademicAnswerRunner } from '../integration/academic-answer.js';
+import { parseGrants, registerAcademicAnswerRoute, registerKnowledgeTools } from '../integration/routes.js';
 import { registerRemainingWorkbenchRoutes, workspaceTransaction } from './workbench-routes.js';
 import { registerCanonicalRoutes } from './canonical-routes.js';
 import { registerDocumentRoutes } from './document-routes.js';
@@ -95,7 +96,12 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
 
     const address = profile.production ? productionAddress(process.env)
       : profile.local ? localAddress(process.env) : rehearsalAddress(process.env);
-    const allowedHosts = profile.production ? new Set(['jiaowu.luisclaw.cloud', '127.0.0.1:3001'])
+    const configuredHosts = (process.env.WORKBENCH_ALLOWED_HOSTS ?? '')
+      .split(',')
+      .map(item => item.trim())
+      .filter(item => /^[a-z0-9.-]+(?::\d{1,5})?$/iu.test(item));
+    const allowedHosts = profile.production
+      ? new Set(['jiaowu.luisclaw.cloud', '127.0.0.1:3001', ...configuredHosts])
       : workbenchHosts(address.port, process.env);
     const pending = new Set<Promise<void>>();
     const active = new Map<string, { owner: string; conversationId: string; controller: AbortController }>();
@@ -407,9 +413,16 @@ export async function createPostgresPilot(schema: string, options: PostgresAppOp
       items: await workbench.listFeedback(await requireOwner(request)),
     }));
     registerDocumentRoutes(app, store.pool, schema, requireOwner, store, requireAccount, canonical.search);
-    registerKnowledgeTools(app, postgresReader(workspaceTransaction(store, schema)),
-      parseGrants(process.env.WORKBENCH_KNOWLEDGE_GRANTS));
+    const integrationGrants = parseGrants(process.env.WORKBENCH_KNOWLEDGE_GRANTS);
     const wikiEnabled = options.wikiEnabled ?? process.env.WORKBENCH_WIKI_ENABLED === 'true';
+    registerKnowledgeTools(app, postgresReader(workspaceTransaction(store, schema)), integrationGrants);
+    registerAcademicAnswerRoute(app, integrationGrants, createStatelessAcademicAnswerRunner({
+      store,
+      schema,
+      models: local,
+      wikiEnabled,
+      webSearch: options.webSearch,
+    }));
     const autoReview = wikiEnabled && (options.autoReview ?? process.env.WORKBENCH_WIKI_AUTO_REVIEW === 'true');
     const reviewers = new Set(options.wikiReviewerIds ?? (process.env.WORKBENCH_WIKI_REVIEWER_IDS ?? '')
       .split(',').map(id => id.trim()).filter(Boolean));

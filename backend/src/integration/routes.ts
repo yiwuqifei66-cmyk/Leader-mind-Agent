@@ -1,11 +1,14 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
+import { RequestError, type Answer } from '../contracts.js'
 import { demoDocument, type DocumentGrant, type ReaderFactory } from './knowledge.js'
+import type { AcademicAnswerHistoryTurn, AcademicAnswerRunner } from './academic-answer.js'
 
 const base = '/api/integration/v1/knowledge'
-const actions = ['list', 'read', 'search'] as const
+const academicAnswerPath = '/api/integration/v1/academic/answer'
+const actions = ['list', 'read', 'search', 'answer'] as const
 type Action = typeof actions[number]
-type Grant = { clientId: string; tokenSha256: string; documents: DocumentGrant[]; actions: Action[] }
+export type Grant = { clientId: string; tokenSha256: string; documents: DocumentGrant[]; actions: Action[] }
 type Audit = { requestId: string; clientId?: string; action: Action; status: number; elapsedMs: number }
 
 class Failure extends Error {
@@ -155,4 +158,110 @@ export function registerKnowledgeTools(app: FastifyInstance, factory: ReaderFact
       }
     })
   }
+}
+
+function parseAnswerHistory(raw: unknown): AcademicAnswerHistoryTurn[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw) || raw.length > 12) invalid()
+  return raw.map(item => {
+    const turn = fields(item, ['question', 'answer'])
+    if (typeof turn.question !== 'string' || !turn.question.trim() ||
+        turn.question.length > 4000 || turn.question.includes('\0')) invalid()
+    if (turn.answer === undefined) return { question: turn.question.trim() }
+    if (!turn.answer || typeof turn.answer !== 'object' || Array.isArray(turn.answer)) invalid()
+    const ans = turn.answer as Record<string, unknown>
+    if (typeof ans.kind !== 'string' || typeof ans.title !== 'string' || !Array.isArray(ans.steps) ||
+        !Array.isArray(ans.citations)) invalid()
+    return { question: turn.question.trim(), answer: ans as unknown as Answer }
+  })
+}
+
+function mapAnswerError(error: unknown): Failure {
+  if (error instanceof Failure) return error
+  if (error instanceof Error && error.name === 'TimeoutError') {
+    return new Failure(504, 'AGENT_TIMEOUT', '教务模型响应超时，请稍后重试。')
+  }
+  if (error instanceof RequestError) {
+    if (error.code === 'AGENT_TIMEOUT') return new Failure(504, 'AGENT_TIMEOUT', error.message)
+    if (error.code === 'WIKI_CHANGED' || error.code === 'STALE_REFERENCE') {
+      return new Failure(409, 'STALE_REFERENCE', error.message)
+    }
+    if (error.code === 'MODEL_QUOTA_EXCEEDED') return new Failure(402, 'MODEL_QUOTA_EXCEEDED', error.message)
+    if (error.code === 'MODEL_RATE_LIMITED') return new Failure(429, 'MODEL_RATE_LIMITED', error.message)
+    if (['MODEL_AUTH_FAILED', 'MODEL_UPSTREAM_ERROR', 'MODEL_CONNECTION_FAILED', 'INVALID_AGENT_RESULT'].includes(error.code)) {
+      return new Failure(502, error.code, error.message)
+    }
+    if (error.statusCode === 400 || error.statusCode === 403 || error.statusCode === 404 || error.statusCode === 409) {
+      return new Failure(error.statusCode, error.code, error.message)
+    }
+  }
+  return new Failure(503, 'UNAVAILABLE', '教务问答服务暂不可用。')
+}
+
+export function registerAcademicAnswerRoute(
+  app: FastifyInstance,
+  grants: Grant[],
+  runner: AcademicAnswerRunner,
+  audit: (event: Audit) => void = event => console.info(JSON.stringify({ tool: 'academic-answer', ...event })),
+) {
+  if (!grants.length) return
+  const buckets = new Map<string, { since: number; calls: number }>()
+  app.post(academicAnswerPath, {
+    bodyLimit: 65536,
+    errorHandler(error, _request, reply) {
+      const status = (error as { statusCode?: number }).statusCode
+      const denied = status === 403
+      const requestId = randomUUID()
+      const http = denied ? 403 : status && status >= 400 && status < 500 ? 400 : 503
+      audit({ requestId, action: 'answer', status: http, elapsedMs: 0 })
+      return reply.code(http).send({
+        requestId,
+        code: denied ? 'FORBIDDEN' : http === 400 ? 'INVALID_INPUT' : 'UNAVAILABLE',
+        message: '请求无法受理。',
+      })
+    },
+  }, async (request, reply) => {
+    const requestId = randomUUID()
+    const start = Date.now()
+    const grant = authorize(request.headers.authorization, grants)
+    reply.header('cache-control', 'no-store')
+    let status = 200
+    const controller = new AbortController()
+    const onClose = () => {
+      if (!reply.raw.writableEnded) controller.abort()
+    }
+    reply.raw.on('close', onClose)
+    try {
+      if (!grant) throw new Failure(401, 'UNAUTHORIZED', '需提供有效服务凭证。')
+      if (!grant.actions.includes('answer')) throw new Failure(403, 'FORBIDDEN', '未授权使用教务问答接口。')
+      let bucket = buckets.get(grant.clientId)
+      if (!bucket || start - bucket.since >= 60000) {
+        bucket = { since: start, calls: 0 }
+        buckets.set(grant.clientId, bucket)
+      }
+      if (++bucket.calls > 60) throw new Failure(429, 'RATE_LIMITED', '请求过于频繁。')
+      const body = fields(request.body, ['question', 'history', 'webSearch'])
+      if (typeof body.question !== 'string' || !body.question.trim() ||
+          body.question.length > 4000 || body.question.includes('\0')) invalid()
+      if (body.webSearch !== undefined && typeof body.webSearch !== 'boolean') invalid()
+      const history = parseAnswerHistory(body.history)
+      const result = await runner(
+        {
+          question: body.question.trim(),
+          history,
+          ...(body.webSearch !== undefined ? { webSearch: body.webSearch } : {}),
+        },
+        grant.documents,
+        controller.signal,
+      )
+      return { requestId, ...result }
+    } catch (error) {
+      const failure = mapAnswerError(error)
+      status = failure.status
+      return reply.code(status).send({ requestId, code: failure.code, message: failure.message })
+    } finally {
+      reply.raw.off('close', onClose)
+      audit({ requestId, clientId: grant?.clientId, action: 'answer', status, elapsedMs: Date.now() - start })
+    }
+  })
 }
