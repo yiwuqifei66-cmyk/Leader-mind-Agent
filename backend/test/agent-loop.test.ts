@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict'
+import assert from 'node:assert/strict'
 import test from 'node:test'
 import { modelVerifier, planning, readTasks } from '../src/agent/loop.js'
 import { exercise, plan, receipt, pass, reject, fixtureModel } from './structured-fixture.js'
@@ -38,11 +38,23 @@ for (const [env, override, deadline] of [
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const ready = Promise.withResolvers<AbortSignal>()
     const retry = Promise.withResolvers<AbortSignal>()
-    const pending = exercise({ verifierTimeoutMs: override, verifier: async (_, signal, compact) => {
-      if (compact) retry.resolve(signal)
-      ready.resolve(signal)
-      return new Promise(() => {})
-    } })
+    const stream: string[] = []
+    const thinking: string[] = []
+    const agent = createAcademicAgent({
+      search: () => [receipt], verifyReferences: () => true,
+      model: { async generate(request, signal) {
+        request.onThinking?.('秘密')
+        return fixtureModel('method').generate(request, signal)
+      } },
+      verifierTimeoutMs: override,
+      verifier: async (_, signal, compact) => {
+        if (compact) retry.resolve(signal)
+        ready.resolve(signal)
+        return new Promise(() => {})
+      },
+    })
+    const pending = agent.generate({ runId: 'run', question: '公司发票', history: [] },
+      delta => stream.push(delta), new AbortController().signal, undefined, delta => thinking.push(delta))
     const signal = await ready.promise
     t.mock.timers.tick(deadline - 1)
     assert.equal(signal.aborted, false)
@@ -50,11 +62,10 @@ for (const [env, override, deadline] of [
     const second = await retry.promise
     t.mock.timers.tick(deadline)
     assert.equal(second.aborted, true)
-    const { result, stream, thinking } = await pending
+    await assert.rejects(pending, { code: 'AGENT_TIMEOUT' })
     assert.equal(signal.aborted, true)
-    assert.equal(result.kind, 'needs_verification')
-    assert.deepEqual(result.referenceIds, [])
-    assert.deepEqual([...stream, ...thinking], [])
+    assert.deepEqual(stream, [])
+    assert.deepEqual(thinking, [])
   })
 }
 

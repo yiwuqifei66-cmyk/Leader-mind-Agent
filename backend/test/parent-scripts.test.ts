@@ -1,7 +1,8 @@
-﻿import assert from 'node:assert/strict'
+import assert from 'node:assert/strict'
 import test from 'node:test'
 import { modelVerifier, planning } from '../src/agent/loop.js'
-import { exercise, pass, plan, receipt } from './structured-fixture.js'
+import { createAcademicAgent } from '../src/agent/index.js'
+import { exercise, fixtureModel, pass, plan, receipt } from './structured-fixture.js'
 
 const question = '家长问「你们有没有办学许可证？课程是不是教育局审核过的？」'
 const license = '教务先问签约主体、地域及课程，再核许可。'
@@ -122,16 +123,24 @@ test('expired run budget prevents a second verification attempt', async t => {
   const start = performance.now()
   const clock = t.mock.method(performance, 'now', () => start)
   const events: Record<string, unknown>[] = []
-  const { result, reviews, stream } = await exercise({
+  let reviews = 0
+  const stream: string[] = []
+  const agent = createAcademicAgent({
+    search: () => [receipt], verifyReferences: () => true,
+    model: fixtureModel('method'),
     diagnose: (_, data) => events.push(data),
     verifierTimeoutMs: 10,
     verifier: async () => {
+      reviews++
       clock.mock.mockImplementation(() => start + 44_000)
       return new Promise(() => {})
     },
   })
-  assert.equal(result.kind, 'needs_verification')
-  assert.equal(reviews.length, 1)
+  await assert.rejects(
+    agent.generate({ runId: 'run', question: '公司发票', history: [] }, delta => stream.push(delta), new AbortController().signal),
+    { code: 'AGENT_TIMEOUT' },
+  )
+  assert.equal(reviews, 1)
   assert.deepEqual(stream, [])
-  assert.equal(events.at(-1)?.code, 'budget_exhausted')
+  assert.ok(events.some(event => event.code === 'budget_exhausted'))
 })

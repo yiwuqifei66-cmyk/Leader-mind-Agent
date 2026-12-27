@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { compositionRules, bindCardDraft, compactReview, modelVerifier, planning, type Claim } from '../src/agent/loop.js'
 import { ModelOutputError } from '../src/agent/model-client.js'
-import { exercise, pass, plan, receipt } from './structured-fixture.js'
+import { createAcademicAgent } from '../src/agent/index.js'
+import { exercise, fixtureModel, pass, plan, receipt } from './structured-fixture.js'
 
 const deny = { pass: false, issues: [{ field: 'deliverable.text', reason: 'private' }] }
 const trial = '填写申请表并回传，语音审核后核场次，通知地点时间，确认到课。'
@@ -145,10 +146,23 @@ test('first review is compact and model timings contain no source text', async (
 })
 
 test('two timeouts stop before publication', async () => {
-  const run = await exercise({ verifierTimeoutMs: 10, verifier: async () => new Promise(() => {}) })
-  assert.equal(run.reviews.length, 2)
-  assert.deepEqual(run.stream, [])
-  assert.equal(run.result.kind, 'needs_verification')
+  let reviews = 0
+  const stream: string[] = []
+  const agent = createAcademicAgent({
+    search: () => [receipt], verifyReferences: () => true,
+    model: fixtureModel('method'),
+    verifierTimeoutMs: 10,
+    verifier: async () => {
+      reviews++
+      return new Promise(() => {})
+    },
+  })
+  await assert.rejects(
+    agent.generate({ runId: 'run', question: '公司发票', history: [] }, delta => stream.push(delta), new AbortController().signal),
+    { code: 'AGENT_TIMEOUT' },
+  )
+  assert.equal(reviews, 2)
+  assert.deepEqual(stream, [])
 })
 
 test('one courtesy greeting is allowed, repeated greetings and promises remain reviewable', async () => {
