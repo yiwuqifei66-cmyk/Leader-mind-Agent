@@ -1,4 +1,4 @@
-import { ModelConnectionError, trackFirstPacket, ModelOutputError, type ModelClient, type ModelRequest } from './agent/model-client.js'
+import { ModelConnectionError, ModelHttpError, trackFirstPacket, ModelOutputError, type ModelClient, type ModelRequest } from './agent/model-client.js'
 
 export const deepSeekModelIds = ['deepseek-flash', 'deepseek-v4-pro'] as const
 type DeepSeekModelId = typeof deepSeekModelIds[number]
@@ -217,6 +217,7 @@ export function createResponsesModel(
       if (!response.ok || response.redirected) {
         await response.body?.cancel().catch(() => undefined)
         signal.throwIfAborted()
+        if (!response.ok) throw new ModelHttpError(response.status)
         throw new Error(`模型服务请求失败（HTTP ${response.status}）。`)
       }
       const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''

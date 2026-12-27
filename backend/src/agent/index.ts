@@ -1,5 +1,5 @@
 import { momentsId, momentsRequest, momentsDraft } from './moments.js'
-﻿import { ModelConnectionError, ModelOutputError } from './model-client.js'
+import { ModelConnectionError, ModelHttpError, ModelOutputError } from './model-client.js'
 import { RequestError, validateResult, type AgentAdapter, type AgentInput, type AgentResult, type AnswerAudience, type AnswerSegment, type DownloadableFile } from '../contracts.js'
 import { isUsableKnowledgePassage } from '../knowledge.js'
 import type { WikiContext } from '../wiki-query.js'
@@ -19,6 +19,9 @@ type Options = {
   search: Search
   model?: ModelClient
   verifier?: Verifier
+  runTimeoutMs?: number
+  webSearchRunTimeoutMs?: number
+  stepTimeoutMs?: number
   verifierTimeoutMs?: number
   diagnose?: Diagnose
   rankEvidence?: EvidenceRanker
@@ -27,6 +30,43 @@ type Options = {
   readDocument?: (runId: string, documentId: string, signal: AbortSignal) => SearchMatch[] | Promise<SearchMatch[]>
   fileCatalog?: (runId: string) => DownloadableFile[] | Promise<DownloadableFile[]>
   verifyReferences?: (runId: string, ids: readonly string[], signal: AbortSignal, hits: SearchMatch[]) => boolean | Promise<boolean>
+}
+
+export function resolveRunBudget(modelId?: string, hasWebSearch = false, env: NodeJS.ProcessEnv = process.env) {
+  const rawEnv = env.WORKBENCH_RUN_TIMEOUT_MS?.trim()
+  const envMs = rawEnv && /^\d+$/.test(rawEnv) ? Number(rawEnv) : 0
+  const validEnv = Number.isInteger(envMs) && envMs >= 10_000 && envMs <= 300_000 ? envMs : 0
+  const slowRelay = Boolean(modelId?.startsWith('configured-'))
+  if (!validEnv && !slowRelay) {
+    return {
+      runTimeoutMs: hasWebSearch ? 60_000 : 45_000,
+      stepTimeoutMs: timeoutMs(env.AGENT_MODEL_STEP_TIMEOUT_MS, 25_000),
+      verifierTimeoutMs: timeoutMs(env.AGENT_VERIFIER_TIMEOUT_MS, 15_000),
+    }
+  }
+  const baseRun = validEnv || 90_000
+  const runTimeoutMs = hasWebSearch ? Math.min(300_000, baseRun + (validEnv ? 15_000 : 30_000)) : baseRun
+  const stepTimeoutMs = timeoutMs(env.AGENT_MODEL_STEP_TIMEOUT_MS,
+    slowRelay ? Math.min(45_000, Math.max(15_000, Math.floor(baseRun * 0.4))) : 25_000)
+  const verifierMs = timeoutMs(env.AGENT_VERIFIER_TIMEOUT_MS,
+    Math.min(30_000, Math.max(15_000, Math.floor(baseRun * 0.28))))
+  return { runTimeoutMs, stepTimeoutMs, verifierTimeoutMs: verifierMs }
+}
+
+function modelHttpRequestError(status: number): RequestError {
+  if (status === 402) {
+    return new RequestError(502, 'MODEL_QUOTA_EXCEEDED', '模型服务余额不足或配额已用尽，请联系管理员充值或切换其他模型后再试。')
+  }
+  if (status === 401 || status === 403) {
+    return new RequestError(502, 'MODEL_AUTH_FAILED', '模型服务鉴权失败，请联系管理员检查 API Key 或权限配置。')
+  }
+  if (status === 429) {
+    return new RequestError(503, 'MODEL_RATE_LIMITED', '模型服务当前请求过于频繁，请稍后重试。')
+  }
+  if (status >= 500) {
+    return new RequestError(502, 'MODEL_UPSTREAM_ERROR', `模型服务暂时异常（HTTP ${status}），请稍后重试或切换模型。`)
+  }
+  return new RequestError(502, 'MODEL_UPSTREAM_ERROR', `模型服务请求失败（HTTP ${status}），请检查模型配置或稍后重试。`)
 }
 
 function timeoutMs(raw: string | undefined, fallback: number, override?: number) {
@@ -450,7 +490,11 @@ export function createAcademicAgent(options: Options): AgentAdapter {
     signal.throwIfAborted()
     const { model, verifier, verifyReferences } = options
     if (!model || !verifier) return noModelGuidance()
-    const deadline = performance.now() + (input.webSearch && options.webSearch ? 60_000 : 45_000)
+    const totalTimeoutMs = input.webSearch && options.webSearch
+      ? (options.webSearchRunTimeoutMs ?? (options.runTimeoutMs ? options.runTimeoutMs + 15_000 : 60_000))
+      : (options.runTimeoutMs ?? 45_000)
+    const stepTimeoutMs = timeoutMs(process.env.AGENT_MODEL_STEP_TIMEOUT_MS, 25_000, options.stepTimeoutMs)
+    const deadline = performance.now() + totalTimeoutMs
     let stage = 'planning'
     let started = performance.now()
     let timing: Record<string, number | string | null> = {}
@@ -497,12 +541,11 @@ export function createAcademicAgent(options: Options): AgentAdapter {
     let moments = false
     let activeTasks: Task[] = []
     let candidate: AgentResult
-    const stepTimeout = timeoutMs(process.env.AGENT_MODEL_STEP_TIMEOUT_MS, 25_000)
     const generate: ModelClient['generate'] = async (request, abort) => {
       abort.throwIfAborted()
       const originalStage = stage
       for (let attempt = 0; ; attempt++) {
-        const limit = AbortSignal.timeout(stepTimeout)
+        const limit = AbortSignal.timeout(stepTimeoutMs)
         const combined = AbortSignal.any([abort, limit])
         try {
           const result = await measure(model).generate(request, combined)
@@ -515,8 +558,17 @@ export function createAcademicAgent(options: Options): AgentAdapter {
             && error instanceof ModelOutputError && !limit.aborted) {
             throw Error('Invalid structure')
           }
+          if (error instanceof ModelHttpError) {
+            throw modelHttpRequestError(error.status)
+          }
           const transient = limit.aborted || error instanceof ModelConnectionError
-          if (!transient || attempt || deadline - performance.now() < 18_000) {
+          if (!transient || attempt || deadline - performance.now() < stepTimeoutMs + 3_000) {
+            if (limit.aborted) {
+              throw new RequestError(504, 'AGENT_TIMEOUT', '模型响应超时，请稍后重试。')
+            }
+            if (error instanceof ModelConnectionError) {
+              throw new RequestError(502, 'MODEL_CONNECTION_FAILED', '无法连接模型服务，请检查网络或稍后重试。')
+            }
             throw new RequestError(502, 'INVALID_AGENT_RESULT', '回复格式暂时无法校验，请重试。')
           }
           record(limit.aborted ? 'timeout' : 'connection')
@@ -603,7 +655,7 @@ export function createAcademicAgent(options: Options): AgentAdapter {
         const budget = Math.floor(deadline - performance.now()) - timeout - 1000
         if (corrections && budget < 3000) return
         const raw = corrections
-          ? await measure(model).generate(request, AbortSignal.any([signal, AbortSignal.timeout(Math.min(stepTimeout, budget))]))
+          ? await measure(model).generate(request, AbortSignal.any([signal, AbortSignal.timeout(Math.min(stepTimeoutMs, budget))]))
           : await generate(request, signal)
         signal.throwIfAborted()
         const draft = momentsDraft(raw, hits)
@@ -859,11 +911,14 @@ export function createAcademicAgent(options: Options): AgentAdapter {
           const remaining = Math.floor(deadline - performance.now()) - 1000
           if (remaining < 1000) {
             record('budget_exhausted')
-            return fallback()
+            throw new RequestError(504, 'AGENT_TIMEOUT', '回复核验超时，请重试。')
           }
           begin('verifyRetry')
           verdict = await verify(verifier, review, signal, Math.min(timeout, remaining), true, measure)
           record(verdict.code, { issues: verdict.issues })
+          if (verdict.code === 'timeout') {
+            throw new RequestError(504, 'AGENT_TIMEOUT', '回复核验超时，请重试。')
+          }
         }
         signal.throwIfAborted()
         if (verdict.code === 'commitmentRisk') return guidance()
@@ -900,13 +955,17 @@ export function createAcademicAgent(options: Options): AgentAdapter {
       const code = error instanceof Error && failures.includes(error.message) ? error.message : 'exception'
       record(signal.aborted ? abortCode : code)
       signal.throwIfAborted()
+      if (error instanceof ModelHttpError) throw modelHttpRequestError(error.status)
+      if (error instanceof RequestError && [
+        'INVALID_AGENT_RESULT', 'ATTACHMENT_UNREADABLE', 'MODEL_IMAGE_UNSUPPORTED',
+        'MODEL_QUOTA_EXCEEDED', 'MODEL_AUTH_FAILED', 'MODEL_RATE_LIMITED', 'MODEL_UPSTREAM_ERROR',
+        'MODEL_CONNECTION_FAILED', 'AGENT_TIMEOUT',
+      ].includes(error.code)) throw error
       if (stage === 'verify' || stage === 'verifyRetry' || stage === 'currentBefore' || stage === 'currentAfter') return fallback()
       if ((code === 'Missing claim' || code === 'Invalid claims') && activeTasks.length > 0
         && activeTasks.every(task => task.intent === 'method' || task.intent === 'trial_rule')) {
         return unverifiedInternalGuidance()
       }
-      if (error instanceof RequestError &&
-        ['INVALID_AGENT_RESULT', 'ATTACHMENT_UNREADABLE', 'MODEL_IMAGE_UNSUPPORTED'].includes(error.code)) throw error
       return fallback()
     }
     signal.throwIfAborted()

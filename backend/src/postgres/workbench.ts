@@ -641,7 +641,17 @@ export class PostgresWorkbench {
 
   async failPendingRun(ownerId: string, runId: string, sequence: number, code = 'LOCAL_RUN_FAILED') {
     return this.withTransaction(async client => {
-      const error = { code, message: code === 'WIKI_CHANGED' ? '请核对适用制度和原文版本。' : '本地回复未完成，请核实资料后重试。' };
+      const defaultMessages: Record<string, string> = {
+        WIKI_CHANGED: '请核对适用制度和原文版本。',
+        AGENT_TIMEOUT: '回复超时，请重试。',
+        MODEL_QUOTA_EXCEEDED: '模型服务余额不足或配额已用尽，请联系管理员充值或切换其他模型后再试。',
+        MODEL_AUTH_FAILED: '模型服务鉴权失败，请联系管理员检查 API Key 或权限配置。',
+        MODEL_RATE_LIMITED: '模型服务当前请求过于频繁，请稍后重试。',
+        MODEL_UPSTREAM_ERROR: '模型服务暂时异常，请稍后重试或切换模型。',
+        MODEL_CONNECTION_FAILED: '无法连接模型服务，请检查网络或稍后重试。',
+        INVALID_AGENT_RESULT: '回复格式暂时无法校验，请重试。',
+      };
+      const error = { code, message: Object.hasOwn(defaultMessages, code) ? defaultMessages[code] : '本地回复未完成，请核实资料后重试。' };
       await client.query(
         `UPDATE runs r SET status = 'failed', sequence = sequence + 1, error = $4
          FROM conversations c WHERE c.id = r.conversation_id AND c.session_id = $1

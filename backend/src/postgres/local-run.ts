@@ -7,7 +7,7 @@ import type { KnowledgePassage } from '../knowledge.js'
 import type { SearchMatch } from '../agent/retrieval.js'
 import { randomUUID } from 'node:crypto'
 import { ModelCatalog } from '../model-catalog.js'
-import { createAcademicAgent } from '../agent/index.js'
+import { createAcademicAgent, resolveRunBudget } from '../agent/index.js'
 import { validateAttachment } from '../attachment.js'
 import { isSocialAnswer, RequestError, validateResult, type AgentInput, type Answer } from '../contracts.js'
 import type { PostgresRehearsalHandle } from './connection.js'
@@ -75,8 +75,10 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
     const { modelId } = await workbench.ownedRun(owner, job.runId, id => { retryOf = id })
     const diagnose = runDiagnostics(job.runId, retryOf)
     diagnose('input', { history, model: modelId ?? 'local-rules', ...diagnosticVersions() })
-    const model = models.resolve(modelId ?? "local-rules").client
+    const resolvedModelId = modelId ?? 'local-rules'
+    const model = models.resolve(resolvedModelId).client
     if (!model) input.webSearch = false
+    const budget = resolveRunBudget(resolvedModelId, Boolean(input.webSearch && webSearch))
     const observed = new Map<string, SearchMatch>()
     const register = async (hits: KnowledgePassage[]) => {
       if (!hits.length) return []
@@ -87,6 +89,10 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
     const guides: WikiGuide[] = []
     const agent = createAcademicAgent({
       diagnose,
+      runTimeoutMs: budget.runTimeoutMs,
+      webSearchRunTimeoutMs: budget.runTimeoutMs,
+      stepTimeoutMs: budget.stepTimeoutMs,
+      verifierTimeoutMs: budget.verifierTimeoutMs,
       webSearch: model ? webSearch : undefined,
       readDocument: async (_runId, documentId) => register(await store.knowledge.readDocument(owner, documentId, undefined)),
       fileCatalog: () => store.knowledge.fileCatalog(owner),
@@ -114,7 +120,7 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
       },
     })
     const chunks: string[] = []
-    const timeout = AbortSignal.timeout(input.webSearch && webSearch ? 60000 : 45000)
+    const timeout = AbortSignal.timeout(budget.runTimeoutMs)
     const signal = cancellation ? AbortSignal.any([cancellation, timeout]) : timeout
     signal.throwIfAborted()
     let length = 0
@@ -160,6 +166,9 @@ export async function executeLocalRun(store: PostgresRehearsalHandle, owner: str
     await workbench.complete(owner, job.runId, sequence, answer.id, answer)
   } catch (error) {
     await progress.finish().catch(() => undefined)
-    await workbench.failPendingRun(owner, job.runId, sequence, error instanceof RequestError ? error.code : 'LOCAL_RUN_FAILED')
+    const isTimeout = (error instanceof Error && error.name === 'TimeoutError')
+      || (error instanceof RequestError && error.code === 'AGENT_TIMEOUT')
+    const code = isTimeout ? 'AGENT_TIMEOUT' : error instanceof RequestError ? error.code : 'LOCAL_RUN_FAILED'
+    await workbench.failPendingRun(owner, job.runId, sequence, code)
   }
 }

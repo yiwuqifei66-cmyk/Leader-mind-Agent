@@ -17,6 +17,14 @@ export interface ModelClient {
 
 export class ModelConnectionError extends Error {}
 export class ModelOutputError extends Error {}
+export class ModelHttpError extends Error {
+  readonly status: number
+  constructor(status: number, message = `模型服务请求失败（HTTP ${status}）。`) {
+    super(message)
+    this.name = 'ModelHttpError'
+    this.status = status
+  }
+}
 
 type ChatCompletionsConfig = {
   url: string
@@ -128,11 +136,12 @@ export function createChatCompletionsModel(
         })
       } catch {
         signal.throwIfAborted()
-        throw new Error('无法连接模型服务。')
+        throw new ModelConnectionError('无法连接模型服务。')
       }
       if (!response.ok || response.redirected) {
         await response.body?.cancel().catch(() => undefined)
         signal.throwIfAborted()
+        if (!response.ok) throw new ModelHttpError(response.status)
         throw new Error(`模型服务请求失败（HTTP ${response.status}）。`)
       }
       return decodeAnswer(trackFirstPacket(response, request), signal)
